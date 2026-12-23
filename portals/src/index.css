@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@source not './shared/dev';
 
 @theme {
   --color-royal-midnight: #192b46;
@@ -10,6 +11,13 @@
   --color-accessible-muted: #556579;
   --color-control-border: #768396;
   --color-error: #b91c1c;
+  --color-heritage-gold: #c5a059;
+  --color-muted-slate: #64748b;
+  --color-success: #15803d;
+  --color-warning: #b45309;
+  --color-information: #2563eb;
+  --radius-card: 0.75rem;
+  --radius-control: 0.5rem;
   --font-sans: Inter, system-ui, sans-serif;
 }
 
@@ -18,7 +26,7 @@
     @apply bg-ivory-mist font-sans text-ink-slate;
   }
 
-  body:has(#portal-mobile-navigation[open]) {
+  body:has(#portal-mobile-navigation[open], dialog[data-portal-modal][open]) {
     overflow: hidden;
   }
 
@@ -38,5 +46,9 @@
 
   .portal-input {
     @apply min-h-11 w-full rounded-lg border border-control-border bg-porcelain px-3 py-2 aria-invalid:border-error;
+  }
+
+  .portal-field {
+    @apply min-h-11 w-full rounded-control border border-control-border bg-porcelain px-3 py-2 text-base text-ink-slate aria-invalid:border-error disabled:cursor-not-allowed disabled:bg-ivory-mist;
   }
 }
