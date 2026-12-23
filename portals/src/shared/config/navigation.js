@@ -1,6 +1,65 @@
-import { portalRoles } from '../constants/roles.js'
+import {
+  Bell, BookOpen, CalendarCheck, CalendarDays, ClipboardList, FileText, GraduationCap,
+  LayoutDashboard, MessageSquare, Receipt, School, TrendingUp, UserRound, Users, Wallet,
+} from 'lucide-react'
 
-export const navigation = Object.fromEntries(portalRoles.map((role) => [role, {
-  label: role === 'admin' ? 'Administrator' : role[0].toUpperCase() + role.slice(1),
-  dashboard: `/${role}/dashboard`,
-}]))
+export const academics = [
+  { path: 'sessions', label: 'Sessions', icon: CalendarDays },
+  { path: 'classes', label: 'Classes', icon: School },
+  { path: 'sections', label: 'Sections', icon: Users },
+  { path: 'subjects', label: 'Subjects', icon: BookOpen },
+  { path: 'enrollments', label: 'Enrollments', icon: ClipboardList },
+  { path: 'allocations', label: 'Allocations', icon: Users },
+  { path: 'timetables', label: 'Timetables', icon: CalendarDays },
+  { path: 'exams', label: 'Exams', icon: GraduationCap },
+]
+
+const attendance = { path: 'attendance', label: 'Attendance', icon: CalendarCheck }
+const timetable = { path: 'timetable', label: 'Timetable', icon: CalendarDays }
+const assignments = { path: 'assignments', label: 'Assignments', icon: ClipboardList }
+const results = { path: 'results', label: 'Results', icon: FileText }
+const leaves = { path: 'leaves', label: 'Leave Requests', icon: FileText }
+const communication = { path: 'communication', label: 'Communication', icon: MessageSquare }
+const profile = { path: 'profile', label: 'Profile', icon: UserRound }
+
+function section(role, label, entries) {
+  return {
+    label,
+    dashboard: `/${role}/dashboard`,
+    links: [
+      { path: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      ...entries,
+    ].map((entry) => ({ ...entry, to: `/${role}/${entry.path}` })),
+  }
+}
+
+export const navigation = {
+  admin: section('admin', 'Administrator', academics.map((entry) => ({
+    ...entry,
+    path: `academics/${entry.path}`,
+  }))),
+  student: section('student', 'Student', [
+    attendance, timetable, assignments,
+    { path: 'examinations', label: 'Examinations', icon: GraduationCap },
+    results, profile,
+  ]),
+  teacher: section('teacher', 'Teacher', [
+    { path: 'classes', label: 'My Classes', icon: School },
+    attendance, timetable, assignments,
+    { path: 'exams', label: 'Examinations and Marks', icon: GraduationCap },
+    leaves, communication,
+    { path: 'notifications', label: 'Notifications', icon: Bell },
+    profile,
+  ]),
+  parent: section('parent', 'Parent', [
+    { path: 'children', label: 'My Children', icon: Users },
+    attendance, timetable, results,
+    { path: 'progress', label: 'Academic Progress', icon: TrendingUp },
+    assignments, leaves,
+    { path: 'fees', label: 'Fees and Payments', icon: Wallet },
+    { path: 'receipts', label: 'Receipts', icon: Receipt },
+    communication,
+    { path: 'policy', label: 'Policy Assistance', icon: BookOpen },
+    profile,
+  ]),
+}

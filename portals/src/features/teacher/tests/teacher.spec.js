@@ -181,6 +181,11 @@ test('protects teacher pages when signed out or signed in with the wrong role', 
 
 test('renders each guarded placeholder and preserves the unknown-route page', async ({ page, teacher }) => {
   await signIn(page)
+  await expect(card(page, 'Subject allocations').getByText('3', { exact: true })).toBeVisible()
+  await expect(card(page, 'Pending leave requests').getByText('2', { exact: true })).toBeVisible()
+  await expect(card(page, 'Active assignments').getByText('7', { exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'Section Cedar' })).toHaveCount(2)
+  await expect(page.getByRole('rowheader', { name: 'Section Maple' })).toBeVisible()
   const pages = [
     ['attendance', 'Attendance'], ['timetable', 'Timetable'], ['assignments', 'Assignments'],
     ['exams', 'Examinations and Marks'], ['leaves', 'Leave Requests'],
@@ -275,7 +280,8 @@ for (const [label, width, columns] of [['phone', 375, 1], ['tablet', 820, 2], ['
     const positions = await Promise.all(titles.map((title) => card(page, title).boundingBox()))
     expect(new Set(positions.map(({ x }) => x)).size).toBe(columns)
 
-    const tableRegion = page.getByRole('region', { name: 'Assigned sections and subjects' })
+    const tableRegion = page.getByRole('region', { name: 'Assigned sections and subjects', exact: true })
+      .and(page.locator('[tabindex="0"]'))
     await page.getByRole('link', { name: 'Open My Classes' }).focus()
     await page.keyboard.press('Tab')
     await expect(tableRegion).toBeFocused()

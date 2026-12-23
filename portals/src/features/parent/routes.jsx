@@ -1,6 +1,8 @@
 import { Route, Routes } from 'react-router-dom'
 import ParentLayout from '../../layouts/ParentLayout.jsx'
 import NotFoundPage from '../../shared/components/common/NotFoundPage.jsx'
+import WorkflowPlaceholder from '../../shared/components/common/WorkflowPlaceholder.jsx'
+import { navigation } from '../../shared/config/navigation.js'
 import RoleRoute from '../../shared/components/common/RoleRoute.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
 
@@ -9,6 +11,9 @@ export default function ParentRoutes() {
     <Routes>
       <Route element={<RoleRoute role="parent"><ParentLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
+        {navigation.parent.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
+          <Route key={path} path={path} element={<WorkflowPlaceholder title={label} />} />
+        ))}
       </Route>
       <Route path="*" element={<NotFoundPage />} />
     </Routes>

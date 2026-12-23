@@ -75,8 +75,11 @@ export default function DashboardPage() {
               <h2 className="text-lg font-semibold">Latest published result</h2>
               <p className="font-semibold text-royal-midnight">{latestResult.name}</p>
               <p className="text-sm text-accessible-muted">
-                {latestResult.subject} · {latestResult.marksObtained}/{latestResult.maxMarks}
-                {' · '}{latestResult.percentage}%{latestResult.grade ? ` · Grade ${latestResult.grade}` : ''}
+                {latestResult.subject && `${latestResult.subject} · `}
+                {latestResult.isAbsent
+                  ? <span>Absent</span>
+                  : `${latestResult.marksObtained}/${latestResult.maxMarks} · ${latestResult.percentage}%`}
+                {` · Grade ${latestResult.grade}`}
               </p>
             </article>
           ) : (

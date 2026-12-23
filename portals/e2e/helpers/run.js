@@ -33,7 +33,7 @@ if (process.argv[2] === 'install') {
   const server = await createServer({ server: { host: 'localhost', port: 5173, strictPort: true } })
   try {
     await server.listen()
-    process.exitCode = await runPlaywright(['test'])
+    process.exitCode = await runPlaywright(['test', ...process.argv.slice(2)])
   } finally {
     await server.close()
   }

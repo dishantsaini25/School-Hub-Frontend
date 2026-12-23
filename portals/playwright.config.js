@@ -9,8 +9,15 @@ if (!live && process.env.SCHOOLHUB_PLAYWRIGHT_MOCK_SERVER !== '1') {
 }
 
 export default defineConfig({
-  testDir: './e2e',
-  testMatch: live ? '**/live/*.spec.js' : ['auth.spec.js', 'navigation.spec.js', 'session.spec.js', 'responsive.spec.js', 'shared-ui.spec.js'],
+  projects: live ? [{
+    name: 'live',
+    testDir: './e2e',
+    testMatch: '**/live/*.spec.js',
+  }] : [{
+    name: 'mocked',
+    testMatch: [/(?:^|[\\/])e2e[\\/].*\.spec\.js$/, /[\\/]src[\\/]features[\\/].*\.spec\.js$/],
+    testIgnore: '**/live/**',
+  }],
   reporter: live ? './e2e/live/reporter.js' : 'list',
   timeout: 30000,
   expect: { timeout: 5000 },

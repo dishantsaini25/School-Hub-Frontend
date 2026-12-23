@@ -24,7 +24,7 @@ const dashboard = {
   assignments: 1,
 }
 
-test('accepts and preserves valid optional result fields from the backend contract', () => {
+test('accepts and preserves published result fields from the backend contract', () => {
   const payload = { ...dashboard, latestResult: { ...result } }
   assert.equal(validateStudentDashboard(payload), payload)
   assert.equal(payload.latestResult.date, result.date)
@@ -47,19 +47,29 @@ test('preserves valid zero attendance, marks and assignment count', () => {
   assert.equal(validateStudentDashboard(payload).attendancePercent, 0)
   assert.equal(validateStudentDashboard(payload).assignments, 0)
   assert.equal(validateStudentDashboard(payload).latestResult.marksObtained, 0)
+  assert.equal(validateStudentDashboard(payload).latestResult.isAbsent, false)
 })
 
-test('allows optional result fields to be omitted without inventing them', () => {
-  const latestResult = {
-    name: result.name,
-    subject: result.subject,
-    marksObtained: 28,
-    maxMarks: 50,
-    percentage: 56,
-  }
+test('allows subject to be omitted without inventing it', () => {
+  const latestResult = { ...result }
+  delete latestResult.subject
   const payload = { ...dashboard, latestResult }
   assert.equal(validateStudentDashboard(payload).latestResult, latestResult)
-  assert.equal(Object.hasOwn(latestResult, 'grade'), false)
+  assert.equal(Object.hasOwn(latestResult, 'subject'), false)
+})
+
+test('accepts a published absence with zero marks, zero percentage and grade F', () => {
+  const latestResult = { ...result, isAbsent: true, marksObtained: 0, percentage: 0, grade: 'F' }
+  assert.equal(validateStudentDashboard({ ...dashboard, latestResult }).latestResult, latestResult)
+})
+
+test('accepts score boundaries and a valid leap-day exam date', () => {
+  for (const maxMarks of [1, 100_000_000]) {
+    const latestResult = {
+      ...result, date: '2028-02-29', marksObtained: maxMarks, maxMarks, percentage: 100, grade: 'A+',
+    }
+    assert.equal(validateStudentDashboard({ ...dashboard, latestResult }).latestResult, latestResult)
+  }
 })
 
 test('rejects malformed successful dashboard payloads with INVALID_RESPONSE', () => {
@@ -85,18 +95,50 @@ test('rejects invalid fields in a latest published result', () => {
   for (const latestResult of [
     { ...result, name: undefined },
     { ...result, subject: '' },
+    { ...result, subject: undefined },
+    { ...result, subject: null },
     { ...result, marksObtained: -1 },
+    { ...result, marksObtained: 0.5 },
+    { ...result, marksObtained: result.maxMarks + 1 },
+    { ...result, marksObtained: Number.MAX_SAFE_INTEGER + 1 },
+    { ...result, marksObtained: '28' },
     { ...result, maxMarks: 0 },
+    { ...result, maxMarks: 50.5 },
+    { ...result, maxMarks: 100_000_001 },
+    { ...result, maxMarks: '50' },
+    { ...result, percentage: -1 },
     { ...result, percentage: 101 },
+    { ...result, percentage: NaN },
+    { ...result, percentage: Infinity },
+    { ...result, percentage: '56' },
     { ...result, grade: 3 },
+    { ...result, grade: 'D' },
     { ...result, date: null },
     { ...result, date: '2026-02-30' },
+    { ...result, date: '2026-12-01T00:00:00.000Z' },
     { ...result, isAbsent: 'false' },
   ]) {
     assert.throws(
       () => validateStudentDashboard({ ...dashboard, latestResult }),
       (error) => error instanceof ApiError && error.code === 'INVALID_RESPONSE',
     )
+  }
+})
+
+test('rejects a published result missing required backend fields', () => {
+  for (const field of ['date', 'isAbsent', 'grade']) {
+    const latestResult = { ...result }
+    delete latestResult[field]
+    assert.throws(() => validateStudentDashboard({ ...dashboard, latestResult }), { code: 'INVALID_RESPONSE' }, field)
+  }
+})
+
+test('rejects each inconsistent absent-result field', () => {
+  const absent = { ...result, isAbsent: true, marksObtained: 0, percentage: 0, grade: 'F' }
+  for (const change of [{ marksObtained: 1 }, { percentage: 1 }, { grade: 'C' }]) {
+    assert.throws(() => validateStudentDashboard({ ...dashboard, latestResult: { ...absent, ...change } }), {
+      code: 'INVALID_RESPONSE',
+    })
   }
 })
 
