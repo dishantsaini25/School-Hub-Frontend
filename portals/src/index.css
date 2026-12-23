@@ -5,5 +5,38 @@
   --color-ivory-mist: #f5f6fa;
   --color-porcelain: #ffffff;
   --color-silver-linen: #dde3eb;
+  --color-scholar-teal: #176b68;
+  --color-ink-slate: #26374a;
+  --color-accessible-muted: #556579;
+  --color-control-border: #768396;
+  --color-error: #b91c1c;
   --font-sans: Inter, system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    @apply bg-ivory-mist font-sans text-ink-slate;
+  }
+
+  body:has(#portal-mobile-navigation[open]) {
+    overflow: hidden;
+  }
+
+  h1, h2 {
+    @apply text-royal-midnight;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-scholar-teal;
+  }
+}
+
+@layer components {
+  .portal-button {
+    @apply inline-flex min-h-11 items-center justify-center rounded-lg bg-scholar-teal px-4 py-2 font-medium text-porcelain hover:bg-royal-midnight disabled:cursor-not-allowed disabled:opacity-70;
+  }
+
+  .portal-input {
+    @apply min-h-11 w-full rounded-lg border border-control-border bg-porcelain px-3 py-2 aria-invalid:border-error;
+  }
 }
