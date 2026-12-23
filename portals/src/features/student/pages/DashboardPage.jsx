@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { DashboardCard } from '../../../shared/components/ui/DashboardCard.jsx'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { getStudentDashboard } from '../api.js'
+import { readStudentDashboard } from '../dashboardRequest.js'
 
 export default function DashboardPage() {
   const [result, setResult] = useState({ status: 'loading', dashboard: null, error: null })
   const [attempt, setAttempt] = useState(0)
+  const requestGeneration = useRef(0)
 
   const reload = useCallback(() => {
     setResult({ status: 'loading', dashboard: null, error: null })
@@ -16,15 +18,24 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const controller = new AbortController()
+    const generation = ++requestGeneration.current
 
-    getStudentDashboard({ signal: controller.signal })
-      .then((dashboard) => setResult({ status: 'success', dashboard, error: null }))
-      .catch((requestError) => {
-        if (requestError.code !== 'CANCELLED')
-          setResult({ status: 'error', dashboard: null, error: requestError })
+    readStudentDashboard({
+      signal: controller.signal,
+      isCurrent: () => requestGeneration.current === generation,
+      request: getStudentDashboard,
+    }).then((outcome) => {
+      if (controller.signal.aborted || requestGeneration.current !== generation || outcome.type === 'ignored') return
+      if (outcome.type === 'success')
+        setResult({ status: 'success', dashboard: outcome.dashboard, error: null })
+      else
+        setResult({ status: 'error', dashboard: null, error: outcome.error })
       })
 
-    return () => controller.abort()
+    return () => {
+      if (requestGeneration.current === generation) requestGeneration.current += 1
+      controller.abort()
+    }
   }, [attempt])
 
   const dashboard = result.dashboard
@@ -35,7 +46,9 @@ export default function DashboardPage() {
     <section className="min-w-0 space-y-6">
       <header>
         <h1 className="text-3xl font-semibold">Student dashboard</h1>
-        <p className="mt-2 text-accessible-muted">Welcome, {dashboard?.name || 'student'}.</p>
+        <p className="mt-2 text-accessible-muted">
+          {dashboard ? `Welcome, ${dashboard.name}.` : 'Welcome.'}
+        </p>
       </header>
 
       {result.status === 'loading' && <LoadingState page label="Loading your student dashboard…" />}
@@ -43,8 +56,8 @@ export default function DashboardPage() {
       {result.status === 'success' && (
         <>
           <div className="grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <DashboardCard title="Section" value={dashboard?.section || 'Not assigned'} />
-            <DashboardCard title="Roll number" value={dashboard?.rollNo || 'Not assigned'} />
+            <DashboardCard title="Section" value={dashboard.section} />
+            <DashboardCard title="Roll number" value={dashboard.rollNo} />
             <DashboardCard
               title="Attendance"
               value={attendance == null ? 'No data' : `${attendance}%`}
@@ -52,7 +65,7 @@ export default function DashboardPage() {
             />
             <DashboardCard
               title="Assignments"
-              value={Number.isInteger(dashboard?.assignments) ? dashboard.assignments : 'No data'}
+              value={dashboard.assignments}
               description="Published assignments for your section"
             />
           </div>
@@ -63,7 +76,7 @@ export default function DashboardPage() {
               <p className="font-semibold text-royal-midnight">{latestResult.name}</p>
               <p className="text-sm text-accessible-muted">
                 {latestResult.subject} · {latestResult.marksObtained}/{latestResult.maxMarks}
-                {' · '}{latestResult.percentage}% · Grade {latestResult.grade}
+                {' · '}{latestResult.percentage}%{latestResult.grade ? ` · Grade ${latestResult.grade}` : ''}
               </p>
             </article>
           ) : (
