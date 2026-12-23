@@ -17,6 +17,8 @@ const roleRoutes = {
   parent: lazy(() => import('../features/parent/routes.jsx')),
 }
 
+const AcademicsRoutes = lazy(() => import('../features/admin/academics/routes.jsx'))
+
 const DevelopmentShowcase = import.meta.env?.DEV
   ? lazy(() => import('../shared/dev/Showcase.jsx'))
   : null
@@ -41,6 +43,7 @@ export function PortalRoutes({ initializeSession = authService.initialize } = {}
               <Route path="/login" element={<LoginPage />} />
             </Route>
           </Route>
+          <Route path="/admin/academics/*" element={<AcademicsRoutes />} />
           {Object.entries(roleRoutes).map(([role, RoleRoutes]) => (
             <Route key={role} path={`/${role}/*`} element={<RoleRoutes />} />
           ))}

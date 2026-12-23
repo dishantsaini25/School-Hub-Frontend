@@ -1,21 +1,21 @@
-import { LayoutDashboard, PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef } from 'react'
 import { NavLink } from 'react-router-dom'
 
-function DashboardLink({ section, collapsed = false, onNavigate }) {
+function NavigationLink({ to, label, icon: Icon, collapsed, onNavigate }) {
   return (
     <NavLink
-      end to={section.dashboard} onClick={onNavigate} aria-label="Dashboard"
+      end to={to} onClick={onNavigate} aria-label={label}
       className={({ isActive }) => `group/route relative flex min-h-11 items-center rounded-lg text-sm font-medium ${
         collapsed ? 'justify-center' : 'gap-3 px-3'
       } ${isActive ? 'bg-scholar-teal text-porcelain' : 'hover:bg-ivory-mist'}`}
     >
-      <LayoutDashboard aria-hidden="true" className="size-5 shrink-0" />
+      <Icon aria-hidden="true" className="size-5 shrink-0" />
       {collapsed ? (
-        <span aria-hidden="true" className="pointer-events-none invisible absolute left-full z-10 ml-2 rounded-lg bg-royal-midnight px-3 py-2 whitespace-nowrap text-porcelain group-hover/route:visible group-focus-visible/route:visible">
-          Dashboard
+        <span aria-hidden="true" className="pointer-events-none invisible absolute left-full z-10 ml-2 w-max max-w-[12rem] rounded-lg bg-royal-midnight px-3 py-2 text-porcelain group-hover/route:visible group-focus-visible/route:visible">
+          {label}
         </span>
-      ) : <span>Dashboard</span>}
+      ) : <span>{label}</span>}
     </NavLink>
   )
 }
@@ -68,8 +68,10 @@ export default function Sidebar({ section, open, collapsed, onDismiss, onToggleC
             <><PanelLeftClose aria-hidden="true" className="size-5" /><span>Collapse sidebar</span></>
           )}
         </button>
-        <nav id="portal-desktop-navigation" aria-label={`${section.label} navigation`}>
-          <DashboardLink section={section} collapsed={collapsed} />
+        <nav id="portal-desktop-navigation" className="space-y-1" aria-label={`${section.label} navigation`}>
+          {section.links.map((link) => (
+            <NavigationLink key={link.to} {...link} collapsed={collapsed} />
+          ))}
         </nav>
       </aside>
       <dialog
@@ -91,8 +93,10 @@ export default function Sidebar({ section, open, collapsed, onDismiss, onToggleC
               <X aria-hidden="true" className="size-5" />
             </button>
           </div>
-          <nav aria-label={`${section.label} mobile navigation`}>
-            <DashboardLink section={section} onNavigate={onDismiss} />
+          <nav className="space-y-1" aria-label={`${section.label} mobile navigation`}>
+            {section.links.map((link) => (
+              <NavigationLink key={link.to} {...link} onNavigate={onDismiss} />
+            ))}
           </nav>
         </div>
       </dialog>
