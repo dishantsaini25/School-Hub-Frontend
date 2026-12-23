@@ -1,0 +1,203 @@
+import { createApiClient, createTransport } from '../../shared/api/client.js'
+import { ApiError, normalizeError } from '../../shared/api/errors.js'
+import { createSession } from '../../shared/api/session.js'
+import { portalRoles } from '../../shared/constants/roles.js'
+import { createAuthApi } from './api.js'
+import { authChanged } from './authSlice.js'
+
+const sameUser = (previous, next) => previous?.id === next.id && previous.role === next.role
+
+function projectUser(user) {
+  const id = user?._id
+  if (typeof id !== 'string' || !id || typeof user.name !== 'string' ||
+      !portalRoles.includes(user.role)) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
+  return { id, name: user.name, role: user.role }
+}
+
+function safeError(error, message = error.message) {
+  return {
+    code: error.code,
+    message,
+    fieldErrors: error.fieldErrors,
+    actionable: error.code !== 'RESTORE_SUPPRESSED',
+  }
+}
+
+export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
+  const session = createSession()
+  const send = createTransport({ getBaseUrl, adapter })
+  const auth = createAuthApi(send)
+  let startup
+  let refreshFlight
+  let restoreBlocked = false
+
+  function publish(status, { user = null, error = null, errorMessage, reset = false } = {}) {
+    store.dispatch(authChanged({ status, user, error: error && safeError(error, errorMessage), reset }))
+  }
+
+  function invalidate(status, error) {
+    session.invalidate()
+    publish(status, { error, reset: true })
+  }
+
+  function report(raw, generation) {
+    const error = normalizeError(raw)
+    if (session.snapshot().generation !== generation) return new ApiError('STALE_SESSION')
+
+    if (error.code === 'RECOVERY_REQUIRED') invalidate('recovery-required', error)
+    else if (error.code === 'DISPLACED') invalidate('displaced', error)
+    else if ((error.definitive && [400, 401].includes(error.status)) ||
+             error.code === 'RESTORE_SUPPRESSED') {
+      invalidate('unauthenticated', error)
+    } else {
+      invalidate('unavailable', error)
+    }
+    return error
+  }
+
+  coordinator.onDisplaced(() => invalidate('displaced', new ApiError('DISPLACED')))
+
+  async function verify(payload, { epoch, generation, signal, expectedUser, explicitLogin }) {
+    coordinator.assertOwner(epoch)
+    session.assertCurrent(generation)
+    if (typeof payload?.accessToken !== 'string' || !payload.accessToken) {
+      throw new ApiError('INVALID_RESPONSE')
+    }
+    const user = projectUser((await auth.me(payload.accessToken, signal)).data)
+    coordinator.assertOwner(epoch)
+    session.assertCurrent(generation)
+    if (signal?.aborted) throw new ApiError('CANCELLED')
+    if (!sameUser(projectUser(payload.user), user) || (expectedUser && !sameUser(expectedUser, user))) {
+      throw new ApiError('DISPLACED')
+    }
+    if (explicitLogin) {
+      coordinator.allowRestore()
+      restoreBlocked = false
+    }
+    session.setBearer(payload.accessToken)
+    publish('authenticated', { user, reset: !expectedUser })
+    return user
+  }
+
+  async function refreshUnderLock(context, passiveRestore = false) {
+    if (restoreBlocked || coordinator.restoreSuppressed()) throw new ApiError('RESTORE_SUPPRESSED')
+    let payload
+    try {
+      payload = await coordinator.mutate(context.epoch, 'refresh', async () => (await auth.refresh()).data)
+    } catch (error) {
+      if (!passiveRestore || !error.definitive || error.status !== 401 || error.code !== 'UNAUTHORIZED') throw error
+      session.assertCurrent(context.generation)
+      invalidate('unauthenticated')
+      return
+    }
+    return verify(payload, context)
+  }
+
+  function refresh(generation = session.snapshot().generation) {
+    session.assertCurrent(generation)
+    if (refreshFlight?.generation === generation) return refreshFlight.promise
+    const epoch = coordinator.currentEpoch()
+    const expectedUser = store.getState().auth.user
+    const { signal } = session.snapshot()
+    const promise = coordinator.coordinate(async () => {
+      session.assertCurrent(generation)
+      if (!epoch) throw new ApiError('DISPLACED')
+      return refreshUnderLock({ epoch, generation, signal, expectedUser })
+    }).catch((error) => { throw report(error, generation) })
+      .finally(() => {
+        if (refreshFlight?.promise === promise) refreshFlight = undefined
+      })
+    refreshFlight = { generation, promise }
+    return promise
+  }
+
+  async function acquireAndRestore(takeover, generation) {
+    const { signal } = session.snapshot()
+    try {
+      return await coordinator.coordinate(async () => {
+        session.assertCurrent(generation)
+        getBaseUrl()
+        const epoch = await coordinator.acquire(takeover)
+        session.assertCurrent(generation)
+        return refreshUnderLock({ epoch, generation, signal }, !takeover)
+      })
+    } catch (error) {
+      throw report(error, generation)
+    }
+  }
+
+  function initialize() {
+    startup ??= acquireAndRestore(false, session.snapshot().generation).catch(() => undefined)
+    return startup
+  }
+
+  async function login({ email, password }, { signal } = {}) {
+    const { status } = store.getState().auth
+    if (status === 'displaced') throw new ApiError('DISPLACED')
+    if (status === 'recovery-required') throw new ApiError('RECOVERY_REQUIRED')
+    if (signal?.aborted) throw new ApiError('CANCELLED')
+    invalidate('initializing')
+    const { generation, signal: localSignal } = session.snapshot()
+    const verificationSignal = signal ? AbortSignal.any([signal, localSignal]) : localSignal
+    try {
+      return await coordinator.coordinate(async () => {
+        session.assertCurrent(generation)
+        getBaseUrl()
+        const epoch = await coordinator.acquire(false)
+        session.assertCurrent(generation)
+        if (verificationSignal.aborted) throw new ApiError('CANCELLED')
+        coordinator.suppressRestore()
+        const payload = await coordinator.mutate(epoch, 'login', async () =>
+          (await auth.login({ email, password }, signal)).data)
+        return verify(payload, { epoch, generation, signal: verificationSignal, explicitLogin: true })
+      })
+    } catch (error) {
+      throw report(error, generation)
+    }
+  }
+
+  async function logout() {
+    const { status } = store.getState().auth
+    if (status === 'recovery-required') throw new ApiError('RECOVERY_REQUIRED')
+    if (status === 'displaced') return { revoked: false }
+    const token = session.bearer()
+    const epoch = coordinator.currentEpoch()
+    restoreBlocked = true
+    invalidate('unauthenticated')
+    const { generation } = session.snapshot()
+    try {
+      if (!epoch) return { revoked: false }
+      coordinator.assertOwner(epoch)
+      coordinator.suppressRestore()
+      if (!token) return { revoked: false }
+      await coordinator.coordinate(async () => {
+        session.assertCurrent(generation)
+        await coordinator.mutate(epoch, 'logout', () => auth.logout(token))
+      })
+      return { revoked: true }
+    } catch (raw) {
+      const error = normalizeError(raw)
+      if (session.snapshot().generation === generation) {
+        if (error.code === 'RECOVERY_REQUIRED') publish('recovery-required', { error })
+        else publish('unauthenticated', {
+          error,
+          errorMessage: 'Signed out on this tab. The server did not confirm sign-out.',
+        })
+      }
+      throw error
+    }
+  }
+
+  function takeover() {
+    if (store.getState().auth.status === 'recovery-required') {
+      return Promise.reject(new ApiError('RECOVERY_REQUIRED'))
+    }
+    invalidate('initializing')
+    return acquireAndRestore(true, session.snapshot().generation)
+  }
+
+  const client = createApiClient({ send, session, refresh })
+  return Object.freeze({ initialize, login, logout, takeover, client })
+}

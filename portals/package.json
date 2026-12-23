@@ -9,14 +9,24 @@
   "scripts": {
     "dev": "vite",
     "lint": "eslint .",
-    "build": "vite build"
+    "build": "vite build",
+    "test:node": "node --test test/*.test.js",
+    "test:browser:install": "node e2e/helpers/run.js install",
+    "test:browser": "node e2e/helpers/run.js",
+    "test:live": "node e2e/live/run.js"
   },
   "dependencies": {
+    "@reduxjs/toolkit": "2.17.0",
+    "axios": "1.23.0",
+    "lucide-react": "1.95.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "react-redux": "9.3.2",
+    "react-router-dom": "7.18.8"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.1",
     "@tailwindcss/vite": "4.3.5",
     "@vitejs/plugin-react": "6.4.0",
     "eslint": "10.17.0",
