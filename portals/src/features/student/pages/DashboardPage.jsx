@@ -1,13 +1,79 @@
-import { useSelector } from 'react-redux'
+import { useCallback, useEffect, useState } from 'react'
+import { DashboardCard } from '../../../shared/components/ui/DashboardCard.jsx'
+import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
+import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
+import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
+import { getStudentDashboard } from '../api.js'
 
 export default function DashboardPage() {
-  const name = useSelector((state) => state.auth.user.name)
+  const [result, setResult] = useState({ status: 'loading', dashboard: null, error: null })
+  const [attempt, setAttempt] = useState(0)
+
+  const reload = useCallback(() => {
+    setResult({ status: 'loading', dashboard: null, error: null })
+    setAttempt((current) => current + 1)
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    getStudentDashboard({ signal: controller.signal })
+      .then((dashboard) => setResult({ status: 'success', dashboard, error: null }))
+      .catch((requestError) => {
+        if (requestError.code !== 'CANCELLED')
+          setResult({ status: 'error', dashboard: null, error: requestError })
+      })
+
+    return () => controller.abort()
+  }, [attempt])
+
+  const dashboard = result.dashboard
+  const attendance = dashboard?.attendancePercent
+  const latestResult = dashboard?.latestResult
 
   return (
-    <section className="max-w-2xl break-words">
-      <h1 className="text-3xl font-semibold">Student dashboard</h1>
-      <p className="mt-3 text-lg">Welcome, {name}.</p>
-      <p className="mt-2 text-accessible-muted">This dashboard is a foundation placeholder for the student portal.</p>
+    <section className="min-w-0 space-y-6">
+      <header>
+        <h1 className="text-3xl font-semibold">Student dashboard</h1>
+        <p className="mt-2 text-accessible-muted">Welcome, {dashboard?.name || 'student'}.</p>
+      </header>
+
+      {result.status === 'loading' && <LoadingState page label="Loading your student dashboard…" />}
+      {result.status === 'error' && <ErrorState message={result.error.message} onRetry={reload} />}
+      {result.status === 'success' && (
+        <>
+          <div className="grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <DashboardCard title="Section" value={dashboard?.section || 'Not assigned'} />
+            <DashboardCard title="Roll number" value={dashboard?.rollNo || 'Not assigned'} />
+            <DashboardCard
+              title="Attendance"
+              value={attendance == null ? 'No data' : `${attendance}%`}
+              description={attendance == null ? 'No daily attendance records yet.' : 'Daily attendance'}
+            />
+            <DashboardCard
+              title="Assignments"
+              value={Number.isInteger(dashboard?.assignments) ? dashboard.assignments : 'No data'}
+              description="Published assignments for your section"
+            />
+          </div>
+
+          {latestResult ? (
+            <article className="space-y-2 rounded-card border border-silver-linen bg-porcelain p-4 shadow-sm">
+              <h2 className="text-lg font-semibold">Latest published result</h2>
+              <p className="font-semibold text-royal-midnight">{latestResult.name}</p>
+              <p className="text-sm text-accessible-muted">
+                {latestResult.subject} · {latestResult.marksObtained}/{latestResult.maxMarks}
+                {' · '}{latestResult.percentage}% · Grade {latestResult.grade}
+              </p>
+            </article>
+          ) : (
+            <EmptyState
+              title="No published results yet"
+              description="Published exam results will appear here when they are available."
+            />
+          )}
+        </>
+      )}
     </section>
   )
 }
