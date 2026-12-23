@@ -17,6 +17,10 @@ const roleRoutes = {
   parent: lazy(() => import('../features/parent/routes.jsx')),
 }
 
+const DevelopmentShowcase = import.meta.env?.DEV
+  ? lazy(() => import('../shared/dev/Showcase.jsx'))
+  : null
+
 function PortalEntry() {
   const { status, user } = useSelector((state) => state.auth)
 
@@ -29,6 +33,7 @@ export function PortalRoutes({ initializeSession = authService.initialize } = {}
   return (
     <Suspense fallback={<p role="status" className="p-6">Loading portal…</p>}>
       <Routes>
+        {DevelopmentShowcase && <Route path="/__dev/ui" element={<DevelopmentShowcase />} />}
         <Route element={<Outlet context={initializeSession} />}>
           <Route element={<SessionInitialization><Outlet /></SessionInitialization>}>
             <Route path="/" element={<PortalEntry />} />

@@ -1,0 +1,15 @@
+@reference '../../index.css';
+
+.showcase-page { @apply mx-auto max-w-6xl space-y-8 px-4 py-8 sm:px-6 md:py-12; }
+.showcase-intro { @apply space-y-2; }
+.showcase-title { @apply text-3xl font-semibold; }
+.showcase-section { @apply min-w-0 space-y-4 rounded-card border border-silver-linen bg-porcelain p-4 shadow-sm sm:p-6; }
+.showcase-section-title { @apply text-xl font-semibold; }
+.showcase-controls { @apply flex flex-wrap items-start gap-2; }
+.showcase-grid { @apply grid min-w-0 gap-4 md:grid-cols-2; }
+.showcase-swatches { @apply grid grid-cols-2 gap-2 text-sm sm:grid-cols-3 md:grid-cols-5; }
+.showcase-swatch { @apply flex min-w-0 items-center gap-2 rounded-control border border-silver-linen p-2; }
+.showcase-swatch-color { @apply size-5 shrink-0 rounded-full border border-control-border; }
+.showcase-row-label { @apply whitespace-nowrap; }
+.showcase-table-controls { @apply w-full max-w-56; }
+.showcase-text { @apply text-sm text-accessible-muted; }

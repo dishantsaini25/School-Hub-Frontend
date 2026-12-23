@@ -25,6 +25,13 @@ out of Vite environment variables.
 
 Run `npm run lint` and `npm run build` from `portals/`.
 
+## Shared portal UI
+
+See the [portal UI guide](docs/PORTAL_UI_GUIDE.md) for component imports,
+props, and integration examples. With `npm run dev` running from
+`portals/`, open the [development showcase](http://localhost:5173/__dev/ui).
+It uses synthetic data and runs without a backend.
+
 ## Portal tests
 
 Run these commands from `portals/` after `npm ci`.
