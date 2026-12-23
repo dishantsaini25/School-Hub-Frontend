@@ -1,0 +1,9 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-royal-midnight: #192b46;
+  --color-ivory-mist: #f5f6fa;
+  --color-porcelain: #ffffff;
+  --color-silver-linen: #dde3eb;
+  --font-sans: Inter, system-ui, sans-serif;
+}

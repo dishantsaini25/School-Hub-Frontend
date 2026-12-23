@@ -4,8 +4,26 @@ Frontend applications for the SchoolHub project.
 
 ## Applications
 
-- website: Public school website.
-- portals: Admin, student, teacher and parent portals.
+- `portals/`: Shared application for admin, teacher, student and parent.
+- Public school website (planned).
+
+## Portal setup
+
+Use Node.js 24.x and run the following from the repository root.
+
+```sh
+cd portals
+npm ci
+npm run dev
+```
+
+Open [http://localhost:5173](http://localhost:5173). Use `localhost` consistently
+for the portal and local API so the portal origin matches the backend settings.
+For later API integration, copy `.env.example` to `.env.local` and set
+`VITE_API_BASE_URL` to the public API URL including `/api/v1`. Keep credentials
+out of Vite environment variables.
+
+Run `npm run lint` and `npm run build` from `portals/`.
 
 ## Branches
 
