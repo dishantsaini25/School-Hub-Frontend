@@ -1,5 +1,22 @@
 import { expect, mockPassword, test } from './fixtures/mock-api.js'
-import { dashboardHeading, fillLogin, logIn, signInButton } from './helpers/portal.js'
+import { apiBase, dashboardHeading, fillLogin, logIn, roles, signInButton } from './helpers/portal.js'
+
+const replacement = 'synthetic-new-password'
+const passwordPath = '/auth/password'
+const marker = (page) => page.evaluate(() => localStorage.getItem('schoolhub.portal.unresolved'))
+
+async function openPasswordDialog(page, role) {
+  await logIn(page, role + '@school.test', mockPassword)
+  await expect(dashboardHeading(page, role)).toBeVisible()
+  await page.getByRole('button', { name: 'Change password', exact: true }).click()
+  return page.getByRole('dialog', { name: 'Change password' })
+}
+
+async function fillPassword(dialog, current = mockPassword, next = replacement, confirmation = next) {
+  await dialog.getByLabel(/^Current password/).fill(current)
+  await dialog.getByLabel(/^New password/).fill(next)
+  await dialog.getByLabel(/^Confirm new password/).fill(confirmation)
+}
 
 test.beforeEach(async ({ page, mock }) => {
   await page.goto('/login')
@@ -85,4 +102,109 @@ test('unconfirmed logout is visibly distinct from successful logout', async ({ p
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByRole('alert')).toHaveText('Signed out on this tab. The server did not confirm sign-out.')
   expect(mock.count('/auth/logout')).toBe(1)
+})
+
+for (const role of roles) {
+  test(`the ${role} portal offers password change and closing clears input before any request`, async ({ page, mock }) => {
+    const dialog = await openPasswordDialog(page, role)
+    await expect(dialog.getByLabel(/^Current password/)).toBeFocused()
+    await expect(dialog).toContainText('Sign in again with your new password')
+    await fillPassword(dialog)
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
+    await page.getByRole('button', { name: 'Change password', exact: true }).click()
+    for (const field of ['Current password', 'New password', 'Confirm new password'])
+      await expect(dialog.getByLabel(new RegExp('^' + field))).toHaveValue('')
+    expect(mock.count(passwordPath)).toBe(0)
+    expect(await marker(page)).toBeNull()
+  })
+}
+
+test('validates policy and confirmation and preserves the session after a wrong current password', async ({ page, mock }) => {
+  const dialog = await openPasswordDialog(page, 'teacher')
+  const submit = dialog.getByRole('button', { name: 'Change password', exact: true })
+  await fillPassword(dialog, mockPassword, 'é'.repeat(37), replacement)
+  await submit.click()
+  await expect(dialog.getByText(/72 UTF-8 bytes/)).toBeVisible()
+  await expect(dialog.getByText('New passwords must match.')).toBeVisible()
+  expect(mock.count(passwordPath)).toBe(0)
+  await fillPassword(dialog, 'wrong-current-password')
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('Check your current password')
+  await expect(dialog.getByLabel(/^Current password/)).toHaveValue('')
+  await expect(dialog.getByLabel(/^New password/)).toHaveValue('')
+  expect(await marker(page)).toBeNull()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dashboardHeading(page, 'teacher')).toBeVisible()
+  expect(mock.count(passwordPath)).toBe(1)
+})
+
+test('holds the password change under coordination and requires fresh sign-in on success', async ({ page, context, mock }) => {
+  const dialog = await openPasswordDialog(page, 'student')
+  await fillPassword(dialog)
+  const held = mock.nextRead(passwordPath, undefined, { pause: true })
+  const request = page.waitForRequest((req) => req.url() === apiBase + passwordPath && req.method() === 'PATCH')
+  const submit = dialog.getByRole('button', { name: 'Change password', exact: true })
+  await submit.click()
+  await held.started
+  const body = (await request).postDataJSON()
+  expect(Object.keys(body).sort()).toEqual(['currentPassword', 'newPassword'])
+  expect(body.currentPassword === mockPassword && body.newPassword === replacement).toBe(true)
+  await expect(submit).toBeDisabled()
+  await dialog.locator('form').evaluate((element) => element.requestSubmit())
+  const operation = JSON.parse(await marker(page))
+  expect(Object.keys(operation).sort()).toEqual(['epoch', 'kind'])
+  expect(operation.kind).toBe('change-password')
+  held.release()
+  await expect(signInButton(page)).toBeEnabled()
+  expect((await context.cookies()).some(({ name }) => name === 'school')).toBe(false)
+  expect(await marker(page)).toBeNull()
+  await page.reload()
+  await expect(signInButton(page)).toBeEnabled()
+  expect(mock.count('/auth/login')).toBe(1)
+  expect(mock.count('/auth/refresh')).toBe(1)
+  await logIn(page, 'student@school.test', mockPassword)
+  await expect(page.getByRole('alert')).toContainText('check your credentials')
+  await logIn(page, 'student@school.test', replacement)
+  await expect(dashboardHeading(page, 'student')).toBeVisible()
+  expect(mock.count(passwordPath)).toBe(1)
+})
+
+test('an unmounted password dialog cannot cancel tab-owned settlement after dispatch', async ({ page, mock }) => {
+  const dialog = await openPasswordDialog(page, 'parent')
+  await fillPassword(dialog)
+  const held = mock.nextRead(passwordPath, undefined, { pause: true })
+  await dialog.getByRole('button', { name: 'Change password', exact: true }).click()
+  await held.started
+  await page.evaluate(() => {
+    globalThis.history.pushState(null, '', '/unknown')
+    globalThis.dispatchEvent(new globalThis.PopStateEvent('popstate'))
+  })
+  const home = page.getByRole('link', { name: 'Go to the portal' })
+  await expect(home).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  expect(await marker(page)).not.toBeNull()
+  held.release()
+  await expect.poll(() => marker(page)).toBeNull()
+  await home.click()
+  await expect(signInButton(page)).toBeEnabled()
+  expect(mock.count(passwordPath)).toBe(1)
+  expect(mock.count('/auth/login')).toBe(1)
+})
+
+test('an uncertain password change requires recovery and never tries either credential', async ({ page, mock }) => {
+  const dialog = await openPasswordDialog(page, 'admin')
+  await fillPassword(dialog)
+  mock.nextRead(passwordPath, { commit: true, disconnect: true })
+  await dialog.getByRole('button', { name: 'Change password', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Session recovery required' })).toBeVisible()
+  const unresolved = await marker(page)
+  expect(JSON.parse(unresolved).kind).toBe('change-password')
+  expect(unresolved.includes(replacement) || unresolved.includes(mockPassword)).toBe(false)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Session recovery required' })).toBeVisible()
+  expect(await marker(page)).toBe(unresolved)
+  expect(mock.count('/auth/login')).toBe(1)
+  expect(mock.count('/auth/refresh')).toBe(1)
+  expect(mock.count(passwordPath)).toBe(1)
 })
