@@ -1,9 +1,11 @@
-import { apiBase } from '../../../../e2e/helpers/portal.js'
+import { apiBase, dashboardHeading, logIn } from '../../../../e2e/helpers/portal.js'
+import { mockPassword } from '../../../../e2e/fixtures/mock-api.js'
 import { workflowFixtures as f, workflowFailure, workflowSuccess } from './response-fixtures.js'
 import { test, expect, fixtureScope, openWorkflow, expectNoPageOverflow } from './workflow-mock.js'
 
 const label = (page, name) => name === 'Attendance date' ? page.getByLabel(/^Attendance date\s*\*?$/) : page.getByRole('combobox', { name, exact: true })
 const save = (page) => page.getByRole('button', { name: 'Save attendance', exact: true })
+const acknowledge = (page) => page.getByRole('button', { name: 'Acknowledge retry risk', exact: true })
 const student = (page, index) => page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: f.students[index].name, exact: true }) })
 const status = (page, index) => student(page, index).getByRole('combobox')
 const rosterRegion = (page) => page.getByRole('region', { name: 'Student attendance marking', exact: true }).and(page.locator('[tabindex="0"]'))
@@ -233,7 +235,9 @@ test('handles an ambiguous network write with a committed record and never repla
   await status(page, 0).selectOption('absent')
   await save(page).click()
   await expect(student(page, 0)).toContainText('Absent (recorded)')
-  await expect(page.getByText(/An empty list does not prove the write failed/)).toBeVisible()
+  await expect(page.getByText('The earlier attendance batch is confirmed in the refreshed records. No retry is needed.')).toBeVisible()
+  await expect(acknowledge(page)).toHaveCount(0)
+  await expect(save(page)).toBeDisabled()
   expect(workflow.count('attendance')).toBe(2)
   expect(workflow.count('bulk')).toBe(1)
 })
@@ -249,10 +253,14 @@ test('blocks a new write until a failed reconciliation is recovered', async ({ p
   await save(page).click()
   await expect(page.getByText(/Reconciliation failed/)).toBeVisible()
   await expect(save(page)).toHaveCount(0)
+  await expect(acknowledge(page)).toHaveCount(0)
   workflow.replies.attendance = read
   await page.getByRole('button', { name: 'Retry attendance', exact: true }).click()
   await expect(status(page, 0)).toHaveValue('late')
   await expect(page.getByText(/An empty list does not prove the write failed/)).toBeVisible()
+  await expect(save(page)).toBeDisabled()
+  await expect(acknowledge(page)).toBeEnabled()
+  await acknowledge(page).click()
   await expect(save(page)).toBeEnabled()
   expect(workflow.count('attendance')).toBe(3)
   expect(workflow.count('bulk')).toBe(1)
@@ -264,6 +272,14 @@ test('keeps writes blocked if saved response is not confirmed by the next read',
   await status(page, 0).selectOption('present')
   await save(page).click()
   await expect(page.getByText('The saved attendance is not yet confirmed by the visible records. Refresh before submitting again.')).toBeVisible()
+  await expect(save(page)).toBeDisabled()
+  await label(page, 'Period').selectOption('2')
+  await expect(page.getByText('An earlier attendance batch still needs reconciliation.')).toBeVisible()
+  await expect(student(page, 0)).toBeVisible()
+  await expect(save(page)).toBeDisabled()
+  await label(page, 'Period').selectOption('1')
+  await expect(page.getByText('The saved attendance is not yet confirmed by the visible records. Refresh before submitting again.')).toBeVisible()
+  await expect(acknowledge(page)).toHaveCount(0)
   await expect(save(page)).toBeDisabled()
   workflow.replies.attendance = () => workflowSuccess(workflow.state.records)
   await page.getByRole('button', { name: 'Refresh attendance', exact: true }).click()
@@ -281,9 +297,233 @@ test('treats a malformed successful write response as uncertain and reconciles a
   await status(page, 0).selectOption('leave')
   await save(page).click()
   await expect(student(page, 0)).toContainText('Leave (recorded)')
-  await expect(page.getByText(/The attendance write outcome is uncertain/)).toBeVisible()
+  await expect(page.getByText('The earlier attendance batch is confirmed in the refreshed records. No retry is needed.')).toBeVisible()
+  await expect(acknowledge(page)).toHaveCount(0)
   await expect(page.getByText('Attendance saved and confirmed in the refreshed records.')).toHaveCount(0)
   expect(workflow.count('attendance')).toBe(2)
+  expect(workflow.count('bulk')).toBe(1)
+})
+
+test('empty reconciliation survives selection changes and each explicit retry needs a new acknowledgement', async ({ page, workflow }) => {
+  const original = workflow.replies.bulk
+  workflow.replies.bulk = 'network-failure'
+  await openRoster(page, workflow)
+  await status(page, 0).selectOption('late')
+  await save(page).click()
+  await expect(page.getByText(/An empty list does not prove the write failed/)).toBeVisible()
+  await expect(acknowledge(page)).toBeEnabled()
+  await expect(save(page)).toBeDisabled()
+  expect(workflow.count('bulk')).toBe(1)
+
+  const anotherDate = new Date(Date.parse(fixtureScope.date) - 86400000).toISOString().slice(0, 10)
+  await label(page, 'Attendance date').fill(anotherDate)
+  await expect(page.getByText('An earlier attendance batch still needs reconciliation.')).toBeVisible()
+  await expect(student(page, 0)).toBeVisible()
+  await expect(status(page, 0)).toHaveValue('')
+  await expect(save(page)).toBeDisabled()
+  await label(page, 'Subject').selectOption(f.mathematics._id)
+  await expect(page.getByText('An earlier attendance batch still needs reconciliation.')).toBeVisible()
+  await expect(student(page, 0)).toBeVisible()
+  await expect(status(page, 0)).toHaveValue('')
+  await expect(save(page)).toBeDisabled()
+  await label(page, 'Period').selectOption('2')
+  await expect(student(page, 0)).toBeVisible()
+  await expect(page.getByText('An earlier attendance batch still needs reconciliation.')).toBeVisible()
+  await expect(status(page, 0)).toHaveValue('')
+  await expect(save(page)).toBeDisabled()
+  await expect(acknowledge(page)).toHaveCount(0)
+  await label(page, 'Class').selectOption(f.otherClassId)
+  await expect(page.getByText('An earlier attendance batch still needs reconciliation.')).toBeVisible()
+  await label(page, 'Section').selectOption(f.birch._id)
+  await label(page, 'Subject').selectOption(f.history._id)
+  await expect(student(page, 2)).toBeVisible()
+  await expect(status(page, 2)).toHaveValue('')
+  await expect(save(page)).toBeDisabled()
+
+  // Restore the original complete scope without dispatching an intermediate roster for another slot.
+  await label(page, 'Class').selectOption(f.classId)
+  await label(page, 'Period').selectOption('1')
+  await label(page, 'Attendance date').fill(fixtureScope.date)
+  await label(page, 'Section').selectOption(f.cedar._id)
+  await label(page, 'Subject').selectOption(f.science._id)
+  await expect(acknowledge(page)).toBeEnabled()
+  await expect(status(page, 0)).toHaveValue('late')
+  await expect(status(page, 0)).toBeDisabled()
+  await expect(status(page, 1)).toHaveValue('')
+  await expect(save(page)).toBeDisabled()
+  await acknowledge(page).click()
+  await expect(save(page)).toBeEnabled()
+  expect(workflow.count('bulk')).toBe(1)
+
+  await label(page, 'Period').selectOption('2')
+  await expect(page.getByText('An earlier attendance batch still needs reconciliation.')).toBeVisible()
+  await label(page, 'Period').selectOption('1')
+  await expect(acknowledge(page)).toBeEnabled()
+  await expect(save(page)).toBeDisabled()
+  await acknowledge(page).click()
+  await save(page).click()
+  await expect(acknowledge(page)).toBeEnabled()
+  await expect(save(page)).toBeDisabled()
+  const sent = workflow.calls.filter((call) => call.key === 'bulk')
+  expect(sent).toHaveLength(2)
+  expect(sent[1].body).toEqual(sent[0].body)
+
+  workflow.replies.bulk = original
+  await acknowledge(page).click()
+  expect(workflow.count('bulk')).toBe(2)
+  await save(page).click()
+  await expect(student(page, 0)).toContainText('Late (recorded)')
+  await expect(page.getByText('Attendance saved and confirmed in the refreshed records.')).toBeVisible()
+  await expect(acknowledge(page)).toHaveCount(0)
+  const final = workflow.calls.filter((call) => call.key === 'bulk')
+  expect(final).toHaveLength(3)
+  expect(final[2].body).toEqual(final[0].body)
+})
+
+test('a rejected acknowledged retry does not establish that the original uncertain write failed', async ({ page, workflow }) => {
+  workflow.replies.bulk = 'network-failure'
+  await openRoster(page, workflow)
+  await status(page, 0).selectOption('present')
+  await save(page).click()
+  await expect(acknowledge(page)).toBeEnabled()
+  workflow.replies.bulk = workflowFailure(409, 'CONFLICT')
+  await acknowledge(page).click()
+  await save(page).click()
+  await expect(page.getByText(/Attendance conflicts with an existing record/)).toBeVisible()
+  await expect(acknowledge(page)).toBeEnabled()
+  await expect(save(page)).toBeDisabled()
+  const calls = workflow.calls.filter((call) => call.key === 'bulk')
+  expect(calls).toHaveLength(2)
+  expect(calls[1].body).toEqual(calls[0].body)
+  await expect(status(page, 0)).toHaveValue('present')
+})
+
+test('partial confirmation remains inconclusive and an acknowledged retry sends only the original missing entry', async ({ page, workflow }) => {
+  const original = workflow.replies.bulk
+  workflow.replies.bulk = () => {
+    workflow.state.records = [f.attendance(fixtureScope, f.students[0]._id, 'present')]
+    return 'network-failure'
+  }
+  await openRoster(page, workflow)
+  await status(page, 0).selectOption('present')
+  await status(page, 1).selectOption('late')
+  await save(page).click()
+  await expect(student(page, 0)).toContainText('Present (recorded)')
+  await expect(page.getByText('1 confirmed · 0 conflicting · 1 unconfirmed')).toBeVisible()
+  await expect(save(page)).toBeDisabled()
+  await expect(status(page, 1)).toHaveValue('late')
+  workflow.replies.bulk = original
+  await acknowledge(page).click()
+  expect(workflow.count('bulk')).toBe(1)
+  await save(page).click()
+  await expect(student(page, 1)).toContainText('Late (recorded)')
+  await expect(page.getByText('Attendance saved and confirmed in the refreshed records.')).toBeVisible()
+  const calls = workflow.calls.filter((call) => call.key === 'bulk')
+  expect(calls).toHaveLength(2)
+  expect(calls[1].body).toEqual({ ...calls[0].body, entries: [{ studentId: f.students[1]._id, status: 'late' }] })
+})
+
+test('conflicting authoritative attendance is protected and never presented as matching success', async ({ page, workflow }) => {
+  const original = workflow.replies.bulk
+  workflow.replies.bulk = () => {
+    workflow.state.records = [f.attendance(fixtureScope, f.students[0]._id, 'absent')]
+    return 'network-failure'
+  }
+  await openRoster(page, workflow)
+  await status(page, 0).selectOption('present')
+  await status(page, 1).selectOption('leave')
+  await save(page).click()
+  await expect(student(page, 0)).toContainText('Absent (recorded)')
+  await expect(status(page, 0)).toHaveCount(0)
+  await expect(page.getByText('0 confirmed · 1 conflicting · 1 unconfirmed')).toBeVisible()
+  await expect(save(page)).toBeDisabled()
+  workflow.replies.bulk = original
+  await acknowledge(page).click()
+  expect(workflow.count('bulk')).toBe(1)
+  await save(page).click()
+  await expect(student(page, 1)).toContainText('Leave (recorded)')
+  await expect(page.getByText('Refreshed attendance conflicts with the earlier batch. Existing records are protected.', { exact: true })).toBeVisible()
+  await expect(page.getByText('Attendance saved and confirmed in the refreshed records.')).toHaveCount(0)
+  await expect(page.getByText('The earlier attendance batch is confirmed in the refreshed records. No retry is needed.')).toHaveCount(0)
+  const calls = workflow.calls.filter((call) => call.key === 'bulk')
+  expect(calls).toHaveLength(2)
+  expect(calls[1].body.entries).toEqual([{ studentId: f.students[1]._id, status: 'leave' }])
+  expect(workflow.state.records.find((row) => row.studentId === f.students[0]._id).status).toBe('absent')
+})
+
+test('an aborted reconciliation cannot unlock a newer scope or resolve the original uncertainty', async ({ page, workflow }) => {
+  await openRoster(page, workflow)
+  const original = workflow.replies.attendance
+  const hold = workflow.hold(workflowSuccess([f.attendance(fixtureScope, f.students[0]._id, 'late')]))
+  workflow.replies.bulk = () => {
+    workflow.replies.attendance = hold.reply
+    return 'network-failure'
+  }
+  try {
+    await status(page, 0).selectOption('late')
+    await save(page).click()
+    const old = await hold.started
+    await expect(page.getByText(/Refreshing authoritative attendance/)).toBeVisible()
+    workflow.replies.attendance = original
+    await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: (request) => request.method() === 'GET' && request.url() === apiBase + '/teacher/attendance' }),
+      label(page, 'Period').selectOption('2'),
+    ])
+    await expect(student(page, 0)).toBeVisible()
+    await expect(page.getByText('An earlier attendance batch still needs reconciliation.')).toBeVisible()
+    hold.release()
+    await old.settled
+    await expect(save(page)).toBeDisabled()
+    await label(page, 'Period').selectOption('1')
+    await expect(acknowledge(page)).toBeEnabled()
+    await expect(status(page, 0)).toHaveValue('late')
+    await expect(save(page)).toBeDisabled()
+    expect(workflow.count('bulk')).toBe(1)
+  } finally { hold.release() }
+})
+
+test('disposing the attendance page clears its unresolved context without retrying', async ({ page, workflow }) => {
+  workflow.replies.bulk = 'network-failure'
+  await openRoster(page, workflow)
+  await status(page, 0).selectOption('late')
+  await save(page).click()
+  await expect(acknowledge(page)).toBeEnabled()
+  await page.getByRole('link', { name: 'My Classes', exact: true }).click()
+  await expect(page.getByRole('rowheader', { name: f.maple.name, exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Attendance', exact: true }).click()
+  await selectSlot(page)
+  await expect(student(page, 0)).toBeVisible()
+  await expect(status(page, 0)).toHaveValue('')
+  await expect(acknowledge(page)).toHaveCount(0)
+  await expect(page.getByText(/outcome is uncertain|earlier attendance batch still needs reconciliation/)).toHaveCount(0)
+  await expect(save(page)).toBeDisabled()
+  expect(workflow.count('bulk')).toBe(1)
+})
+
+test('signing in as another teacher cannot inherit the previous batch or its acknowledgement', async ({ page, workflow }) => {
+  workflow.replies.bulk = 'network-failure'
+  await openRoster(page, workflow)
+  await status(page, 0).selectOption('late')
+  await save(page).click()
+  await expect(acknowledge(page)).toBeEnabled()
+  await acknowledge(page).click()
+  await expect(save(page)).toBeEnabled()
+  await Promise.all([
+    page.waitForResponse((response) => response.request().method() === 'POST' && response.url() === apiBase + '/auth/logout' && response.status() === 200),
+    page.getByRole('button', { name: 'Sign out', exact: true }).click(),
+  ])
+  await logIn(page, 'teacher2@school.test', mockPassword)
+  await expect(dashboardHeading(page, 'teacher')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Welcome, Mock other teacher.', exact: true })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: f.maple.name, exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Attendance', exact: true }).click()
+  await selectSlot(page)
+  await expect(student(page, 0)).toBeVisible()
+  await expect(status(page, 0)).toHaveValue('')
+  await expect(acknowledge(page)).toHaveCount(0)
+  await expect(page.getByText(/outcome is uncertain|earlier attendance batch still needs reconciliation/)).toHaveCount(0)
+  await expect(save(page)).toBeDisabled()
+  expect(workflow.calls.filter((call) => call.key === 'roster').at(-1).actorId).toBe(f.otherTeacherId)
   expect(workflow.count('bulk')).toBe(1)
 })
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { academicOptions, changeAcademicSelection, parsePublicClasses } from './academic-data.js'
-import { buildAttendancePayload, isCalendarDate, matchesAttendanceScope, parseAttendance, parseRoster, recordedStudents, todayIST, validAttendanceScope, validateCreatedAttendance } from './attendance-data.js'
+import { buildAttendancePayload, isCalendarDate, matchesAttendanceScope, occupiedAttendanceSlots, parseAttendance, parseRoster, reconcileAttendanceBatch, recordedStudents, sameAttendanceEntries, sameAttendanceScope, todayIST, validAttendanceScope, validateCreatedAttendance } from './attendance-data.js'
 import { parseAllocations } from './dashboard-data.js'
 import { workflowFixtures as f } from './tests/response-fixtures.js'
 
@@ -97,4 +97,66 @@ test('validates the created response against all submitted students, statuses an
   for (const rows of [[], [{ ...saved, period: 2 }], [{ ...saved, status: 'present' }], [{ ...saved, studentId: roster[0]._id }]]) {
     throws(() => validateCreatedAttendance(rows, payload))
   }
+})
+
+const originalBatch = {
+  actorId: f.teacherId,
+  scope: selected,
+  entries: [{ studentId: roster[0]._id, status: 'present' }, entry],
+  confirmed: [],
+}
+
+test('empty and partial reconciliation remain inconclusive and only missing entries are retry candidates', () => {
+  const empty = reconcileAttendanceBatch(originalBatch, [])
+  assert.equal(empty.kind, 'inconclusive')
+  assert.deepEqual(empty.retryEntries, originalBatch.entries)
+  const partial = reconcileAttendanceBatch(originalBatch, [record])
+  assert.equal(partial.kind, 'inconclusive')
+  assert.deepEqual(partial.matching, [record])
+  assert.deepEqual(partial.missing, [entry])
+  assert.deepEqual(partial.retryEntries, [entry])
+  assert.deepEqual(reconcileAttendanceBatch({ ...originalBatch, confirmed: [record] }, []).retryEntries, [entry])
+})
+
+test('complete matching requires exact status, actor, slot and any previously confirmed record ID', () => {
+  const second = f.attendance(selected, entry.studentId, entry.status, 65)
+  const matching = reconcileAttendanceBatch(originalBatch, [second, record])
+  assert.equal(matching.kind, 'matching')
+  assert.equal(matching.matching.length, 2)
+  assert.deepEqual(matching.missing, [])
+  for (const mismatch of [
+    { ...record, markedBy: f.otherTeacherId }, { ...record, status: 'absent' },
+    { ...record, sectionId: f.maple._id }, { ...record, subjectId: f.mathematics._id },
+  ]) {
+    const result = reconcileAttendanceBatch(originalBatch, [mismatch])
+    assert.equal(result.kind, 'conflicting')
+    assert.deepEqual(result.conflicting, [originalBatch.entries[0]])
+    assert.deepEqual(result.retryEntries, [entry])
+  }
+  const wrongId = reconcileAttendanceBatch({ ...originalBatch, confirmed: [record] }, [{ ...record, _id: f.sessionId }, second])
+  assert.equal(wrongId.kind, 'conflicting')
+  assert.deepEqual(wrongId.missing, [])
+  assert.deepEqual(wrongId.retryEntries, [])
+  for (const changed of [{ ...record, date: today }, { ...record, period: 2 }]) {
+    assert.equal(reconcileAttendanceBatch(originalBatch, [changed]).kind, 'inconclusive')
+  }
+})
+
+test('retry identity requires the same complete scope and exact entries', () => {
+  assert.equal(sameAttendanceScope(selected, { ...selected }), true)
+  for (const patch of [{ classId: f.otherClassId }, { sectionId: f.maple._id }, { subjectId: f.mathematics._id }, { date: today }, { period: 2 }]) {
+    assert.equal(sameAttendanceScope(selected, { ...selected, ...patch }), false)
+  }
+  assert.equal(sameAttendanceEntries(originalBatch.entries, [...originalBatch.entries].reverse()), true)
+  assert.equal(sameAttendanceEntries(originalBatch.entries, [entry]), false)
+  assert.equal(sameAttendanceEntries(originalBatch.entries, [entry, entry]), false)
+  assert.equal(sameAttendanceEntries(originalBatch.entries, [originalBatch.entries[0], { ...entry, status: 'leave' }]), false)
+})
+
+test('visible global slot conflicts are excluded from a new payload without exposing unrelated records', () => {
+  const differentSubject = f.attendance({ ...selected, subjectId: f.mathematics._id }, entry.studentId, 'present', 66)
+  const occupied = occupiedAttendanceSlots([differentSubject, f.attendance(selected, f.students[2]._id, 'present', 67)], roster, selected)
+  assert.deepEqual([...occupied.keys()], [entry.studentId])
+  assert.equal(recordedStudents([differentSubject], roster, selected).size, 0)
+  throws(() => buildAttendancePayload(selected, roster, occupied, [entry], today), 'INVALID')
 })

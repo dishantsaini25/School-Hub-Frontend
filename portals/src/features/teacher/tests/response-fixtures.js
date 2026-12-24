@@ -66,9 +66,10 @@ const students = [
 ]
 const sessionId = id(30)
 const teacherId = id(6)
+const otherTeacherId = id(14)
 
 export const workflowFixtures = {
-  classId, otherClassId, cedar, maple, birch, science, mathematics, history, students, sessionId, teacherId,
+  classId, otherClassId, cedar, maple, birch, science, mathematics, history, students, sessionId, teacherId, otherTeacherId,
   allocations: [...assigned, allocation(13, birch, history)],
   classNames: [{ _id: classId, name: 'Example Grade A' }, { _id: otherClassId, name: 'Example Grade B' }],
   roster(sectionId) {

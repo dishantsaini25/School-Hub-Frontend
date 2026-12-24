@@ -25,14 +25,17 @@ function match(url) {
 
 export const test = authTest.extend({
   workflow: async ({ page, mock }, use) => {
-    let issuedToken
+    // Supply contract-shaped teacher IDs through the per-test shared auth fixture.
+    mock.parent.users['teacher@school.test'] = { _id: f.teacherId, name: 'Mock teacher', role: 'teacher' }
+    mock.parent.users['teacher2@school.test'] = { _id: f.otherTeacherId, name: 'Mock other teacher', role: 'teacher' }
+    let issuedSession
     const calls = []
     const holds = new Set()
     const active = new Set()
     const state = { records: [] }
     let nextId = 100
     const replies = {
-      classes: () => workflowSuccess(f.allocations),
+      classes: ({ actorId }) => workflowSuccess(f.allocations.map((row) => ({ ...row, teacherId: actorId }))),
       classNames: () => workflowSuccess(f.classNames),
       roster: ({ path, query }) => {
         const classId = rosterPath.exec(path)[1]
@@ -40,19 +43,19 @@ export const test = authTest.extend({
           sectionId._id === query.sectionId && subjectId._id === query.subjectId)
         return allowed ? workflowSuccess(f.roster(query.sectionId)) : workflowFailure(403, 'FORBIDDEN')
       },
-      attendance: () => workflowSuccess(state.records),
-      bulk: ({ body }) => {
-        const rows = body.entries.map(({ studentId, status }) => f.attendance(body, studentId, status, nextId++))
+      attendance: ({ actorId }) => workflowSuccess(state.records.filter((row) => row.markedBy === actorId)),
+      bulk: ({ body, actorId }) => {
+        const rows = body.entries.map(({ studentId, status }) => ({ ...f.attendance(body, studentId, status, nextId++), markedBy: actorId }))
         state.records = [...state.records, ...rows]
         return workflowSuccess(rows, 201)
       },
-      timetable: () => workflowSuccess(f.timetable),
+      timetable: ({ actorId }) => workflowSuccess(f.timetable.map((row) => ({ ...row, teacherId: actorId }))),
     }
 
     page.on('response', (response) => {
       if (response.status() === 200 && response.request().method() === 'POST' &&
           [apiBase + '/auth/login', apiBase + '/auth/refresh'].includes(response.url())) {
-        issuedToken = response.json().then((body) => body?.data?.accessToken, () => undefined)
+        issuedSession = response.json().then((body) => body?.data, () => undefined)
       }
     })
 
@@ -63,13 +66,14 @@ export const test = authTest.extend({
       const method = request.method()
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers })
       expect(method).toBe(key === 'bulk' ? 'POST' : 'GET')
-      const token = await issuedToken
-      expect(Boolean(token) && await request.headerValue('authorization') === `Bearer ${token}`).toBe(true)
+      const session = await issuedSession
+      expect(Boolean(session?.accessToken) && await request.headerValue('authorization') === `Bearer ${session.accessToken}`).toBe(true)
+      expect(session?.user?.role).toBe('teacher')
       const query = Object.fromEntries(url.searchParams)
       expect([...url.searchParams.keys()].sort()).toEqual(key === 'roster' ? ['sectionId', 'subjectId'] : [])
       const done = Promise.withResolvers()
       active.add(done.promise)
-      const call = { key, method, path: url.pathname.slice(base.pathname.length), query, body: method === 'POST' ? request.postDataJSON() : undefined, settled: done.promise }
+      const call = { key, method, actorId: session.user._id, path: url.pathname.slice(base.pathname.length), query, body: method === 'POST' ? request.postDataJSON() : undefined, settled: done.promise }
       calls.push(call)
       try {
         const selected = replies[key]

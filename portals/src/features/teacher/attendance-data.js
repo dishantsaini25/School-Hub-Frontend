@@ -69,6 +69,44 @@ export function recordedStudents(records, roster, scope) {
     .map((record) => [record.studentId, record]))
 }
 
+// The database's unique slot is student + date + period, even across subjects.
+export function occupiedAttendanceSlots(records, roster, scope) {
+  const eligible = new Set(roster.map(({ _id }) => _id))
+  return new Map(records.filter((row) => eligible.has(row.studentId) && row.date === scope.date && row.period === scope.period)
+    .map((row) => [row.studentId, row]))
+}
+
+export function sameAttendanceScope(a, b) {
+  return a.classId === b.classId && matchesAttendanceScope(a, b)
+}
+
+export function sameAttendanceEntries(a, b) {
+  const expected = new Map(a.map(({ studentId, status }) => [studentId, status]))
+  return expected.size === a.length && b.length === a.length && new Set(b.map(({ studentId }) => studentId)).size === b.length &&
+    b.every(({ studentId, status }) => expected.get(studentId) === status)
+}
+
+export function reconcileAttendanceBatch(batch, records) {
+  const known = new Map(batch.confirmed.map(({ studentId, _id }) => [studentId, _id]))
+  const slots = new Map(records.filter((row) => row.date === batch.scope.date && row.period === batch.scope.period)
+    .map((row) => [row.studentId, row]))
+  const matching = []
+  const conflicting = []
+  const missing = []
+  for (const entry of batch.entries) {
+    const row = slots.get(entry.studentId)
+    if (!row) missing.push(entry)
+    else if (row.markedBy !== batch.actorId || !matchesAttendanceScope(row, batch.scope) || row.status !== entry.status ||
+        (known.has(entry.studentId) && known.get(entry.studentId) !== row._id)) conflicting.push(entry)
+    else matching.push(row)
+  }
+  return {
+    kind: conflicting.length ? 'conflicting' : missing.length ? 'inconclusive' : 'matching',
+    matching, conflicting, missing,
+    retryEntries: missing.filter(({ studentId }) => !known.has(studentId)),
+  }
+}
+
 export function buildAttendancePayload(scope, roster, recorded, entries, today = todayIST()) {
   const eligible = new Set(roster.map(({ _id }) => _id))
   const seen = new Set()
