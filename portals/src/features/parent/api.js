@@ -1,6 +1,7 @@
 
 import { apiClient } from '../../app/store.js'
 import { ApiError } from '../../shared/api/errors.js'
+import { parseAttendance, parseResults, parseTimetable, studentIdPattern } from './academicData.js'
 
 export async function getLinkedChildren(signal) {
   const { data } = await apiClient.get('/parent/children', {
@@ -32,4 +33,24 @@ export async function getChildDashboard(studentId, signal) {
   }
 
   return data
+}
+
+async function getChildAcademic(studentId, signal, operation, parse) {
+  if (typeof studentId !== 'string' || !studentIdPattern.test(studentId)) {
+    throw new ApiError('INVALID')
+  }
+  const { data } = await apiClient.get(`/parent/children/${studentId}/${operation}`, { signal })
+  return parse(data, studentId)
+}
+
+export function getChildAttendance(studentId, signal) {
+  return getChildAcademic(studentId, signal, 'attendance', parseAttendance)
+}
+
+export function getChildTimetable(studentId, signal) {
+  return getChildAcademic(studentId, signal, 'timetable', parseTimetable)
+}
+
+export function getChildResults(studentId, signal) {
+  return getChildAcademic(studentId, signal, 'results', parseResults)
 }

@@ -2,7 +2,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useTeacherRead } from '../useTeacherRead.js'
 
-export async function mountDeferredTeacherRead(container) {
+export async function mountDeferredTeacherRead(container, { scopeChange = false } = {}) {
   const requests = [Promise.withResolvers(), Promise.withResolvers()]
   let started = 0
 
@@ -22,11 +22,18 @@ export async function mountDeferredTeacherRead(container) {
   }
 
   const root = createRoot(container)
-  await act(async () => root.render(createElement(ReadProbe)))
+  let scope = 0
+  const render = () => root.render(createElement(ReadProbe, { key: scope }))
+  await act(async () => render())
 
   return {
     signals: () => requests.map(({ signal }) => signal?.aborted ?? null),
-    retry: () => act(async () => container.querySelector('button').click()),
+    retry: () => act(async () => {
+      if (scopeChange) {
+        scope += 1
+        render()
+      } else container.querySelector('button').click()
+    }),
     async settle(index, value) {
       const request = requests[index]
       if (!request.signal) throw new Error('Cannot settle a teacher read that has not started')

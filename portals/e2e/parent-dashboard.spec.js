@@ -272,8 +272,18 @@ for (const width of [375, 820, 1440]) {
     await expect(nav.getByRole('link')).toHaveCount(13)
     await nav.getByRole('link', { name: 'My Children' }).click()
     await expect(page.getByRole('heading', { name: 'My Children' })).toBeVisible()
-    await expect(page.getByText('Coming Soon')).toBeVisible()
-    expect(mock.count(children)).toBe(linkReads)
+    await expect(childHeading(page, child.a)).toBeVisible()
+    await expect(childHeading(page, child.b)).toBeVisible()
+    await expect(selector(page)).toHaveValue(child.a)
+    const views = page.getByRole('navigation', { name: 'Child academic views' })
+    await expect(views).toBeVisible()
+    for (const [label, destination] of [['Attendance', 'attendance'], ['Timetable', 'timetable'], ['Results', 'results']]) {
+      await expect(views.getByRole('link', { name: label, exact: true })).toHaveAttribute('href', '/parent/' + destination)
+    }
+    if (width === 375) await expect(page.getByRole('dialog')).toBeHidden()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+    assertLinkMount(mock, linkReads)
     expect(mock.count(path(child.a))).toBe(1)
+    expect(mock.count(path(child.b))).toBe(0)
   })
 }

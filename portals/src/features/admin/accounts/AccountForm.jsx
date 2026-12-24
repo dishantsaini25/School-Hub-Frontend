@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button, Input, Modal, Select } from '../../../shared/components/ui/index.js'
+import {
+  accountMutationContext, accountPayload, accountRoles, accountScopes, archiveAccount, archivePayload,
+  createAccount, reconcileAccount, relatedAccountMutations, updateAccount,
+} from './api.js'
+
+const roles = accountRoles.map((role) => ({ value: role, label: role }))
+const fieldSpecs = [
+  ['name', 'Name', 'text'],
+  ['email', 'Email', 'email'],
+  ['code', 'Code', 'text'],
+  ['phone', 'Phone', 'tel'],
+]
+const titles = { create: 'Add account', edit: 'Edit account', archive: 'Archive account' }
+const buttonLabels = { create: 'Create account', edit: 'Save changes', archive: 'Archive account' }
+const sessionEnded = (error) => error?.code === 'STALE_SESSION' || error?.code === 'DISPLACED'
+
+export default function AccountForm({ mode, scope, account, page, limit, onClose, unresolved, onUncertain }) {
+  const [values, setValues] = useState({
+    name: account?.name ?? '', email: account?.email ?? '', code: account?.code ?? '',
+    phone: account?.phone ?? '', role: '', password: '', reason: '',
+  })
+  const [errors, setErrors] = useState({})
+  const [pending, setPending] = useState(false)
+  const [uncertain, setUncertain] = useState(null)
+  const [findings, setFindings] = useState(() => new Map())
+  const [acknowledged, setAcknowledged] = useState(false)
+  const request = useRef(null)
+  const firstField = useRef(null)
+  const creating = mode === 'create'
+  const archiving = mode === 'archive'
+  const fixedRole = account?.role ?? accountScopes[scope].role
+  const related = relatedAccountMutations(unresolved, account, values.email)
+  const needsAcknowledgement = related.length > 0 && !acknowledged
+
+  useEffect(() => () => request.current?.abort(), [])
+
+  function change(field, value) {
+    setValues((current) => ({ ...current, [field]: value }))
+    setErrors((current) => ({ ...current, [field]: undefined, form: undefined }))
+    if (field === 'email') setAcknowledged(false)
+  }
+
+  async function checkOutcome(operation, signal) {
+    let message
+    try {
+      message = await reconcileAccount(operation, signal)
+    } catch (error) {
+      if (sessionEnded(error)) return
+      message = 'The reconciliation read could not confirm the outcome. Check again before attempting another change.'
+    }
+    if (!signal.aborted) setFindings((current) => new Map(current).set(operation, message))
+  }
+
+  async function checkAgain(operation) {
+    if (request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setPending(true)
+    try {
+      await checkOutcome(operation, controller.signal)
+    } finally {
+      if (!controller.signal.aborted) {
+        request.current = null
+        setPending(false)
+      }
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault()
+    if (request.current || uncertain || needsAcknowledgement) return
+    const submission = archiving ? archivePayload(values.reason) : accountPayload(scope, values, account)
+    if (Object.keys(submission.errors).length) {
+      setErrors(submission.errors)
+      return
+    }
+
+    const controller = new AbortController()
+    const { signal } = controller
+    request.current = controller
+    setPending(true)
+    setErrors({})
+    setAcknowledged(false)
+    try {
+      if (creating) await createAccount(scope, submission.data, signal)
+      else if (archiving) await archiveAccount(scope, account._id, submission.data, signal)
+      else await updateAccount(scope, account._id, submission.data, signal)
+      if (!signal.aborted) onClose(true)
+    } catch (error) {
+      if (signal.aborted || sessionEnded(error)) return
+      if (creating) setValues((current) => ({ ...current, password: '' }))
+      if (error?.definitive && [400, 401, 403, 404, 409, 429].includes(error.status)) {
+        const message = error.status === 409
+          ? archiving
+            ? 'Archive blocked. You cannot archive your own account or an account with active dependencies.'
+            : 'The change conflicts with an existing account or a concurrent update. Check the email and code before retrying.'
+          : error.message
+        setErrors({ ...error.fieldErrors, form: message })
+      } else {
+        const operation = accountMutationContext(mode, scope, account?._id, submission.data, { page, limit })
+        onUncertain(operation)
+        setUncertain(operation)
+        await checkOutcome(operation, signal)
+      }
+    } finally {
+      if (!signal.aborted) {
+        request.current = null
+        setPending(false)
+      }
+    }
+  }
+
+  function dismiss() {
+    if (!request.current) onClose(Boolean(uncertain))
+  }
+
+  const feedback = (field) => errors[field] ?? errors['body.' + field]
+  const fieldProps = (field) => ({
+    value: values[field],
+    disabled: pending || Boolean(uncertain),
+    error: feedback(field),
+    onChange: (event) => change(field, event.target.value),
+  })
+
+  return (
+    <Modal open title={titles[mode]} onClose={dismiss} initialFocusRef={firstField}
+      dismissOnEscape={!pending} dismissOnBackdrop={!pending}
+      description={archiving ? 'Archiving removes this account from active workflows and prevents account access.' : undefined}>
+      <form className="space-y-4" noValidate onSubmit={submit}>
+        {archiving ? (
+          <>
+            <p className="break-words font-semibold">{account.name} ({account.email})</p>
+            <Input {...fieldProps('reason')} ref={firstField} label="Archive reason" required />
+          </>
+        ) : (
+          <>
+            {fieldSpecs.map(([field, label, type]) => (
+              <Input key={field} {...fieldProps(field)} ref={field === 'name' ? firstField : undefined}
+                label={label} type={type} required={field === 'name' || field === 'email'}
+                helperText={mode === 'edit' && ['code', 'phone'].includes(field) && account[field]
+                  ? 'Clearing this value is not supported.' : undefined} />
+            ))}
+            {fixedRole ? (
+              <p>Role: <span className="capitalize">{fixedRole}</span></p>
+            ) : (
+              <Select {...fieldProps('role')} label="Role" placeholder="Select a role" options={roles} required />
+            )}
+            {creating && (
+              <Input {...fieldProps('password')} label="Password" type="password" autoComplete="new-password"
+                helperText="At least 12 characters and at most 72 UTF-8 bytes." required />
+            )}
+          </>
+        )}
+        {errors.form && <p role="alert" className="break-words text-error">{errors.form}</p>}
+        {uncertain && (
+          <div className="space-y-2 rounded-card border border-silver-linen p-3">
+            <p role="alert" className="font-semibold">Outcome unconfirmed. The change may already have been saved.</p>
+            <p aria-live="polite">{pending ? 'Checking active accounts…' : findings.get(uncertain)}</p>
+            <Button variant="outline" disabled={pending} onClick={() => checkAgain(uncertain)}>Check outcome again</Button>
+          </div>
+        )}
+        {!uncertain && related.length > 0 && (
+          <div className="space-y-3 rounded-card border border-silver-linen p-3">
+            <p role="alert" className="font-semibold">A previous change for this account has an unconfirmed outcome.</p>
+            {related.map((operation, index) => (
+              <div key={index} className="space-y-1">
+                <p>{titles[operation.mode]} · {accountScopes[operation.scope].label}</p>
+                <p aria-live="polite">{findings.get(operation)}</p>
+                <Button variant="outline" disabled={pending} onClick={() => checkAgain(operation)}>
+                  Check previous outcome
+                </Button>
+              </div>
+            ))}
+            <label className="flex items-start gap-2">
+              <input type="checkbox" checked={acknowledged} disabled={pending}
+                onChange={(event) => setAcknowledged(event.target.checked)} />
+              <span>I acknowledge the unconfirmed outcome and want to submit a new attempt.</span>
+            </label>
+          </div>
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={pending} onClick={dismiss}>
+            {uncertain ? 'Close and review accounts' : 'Cancel'}
+          </Button>
+          {!uncertain && (
+            <Button type="submit" variant={archiving ? 'destructive' : 'primary'} loading={pending}
+              disabled={needsAcknowledgement}>
+              {buttonLabels[mode]}
+            </Button>
+          )}
+        </div>
+      </form>
+    </Modal>
+  )
+}

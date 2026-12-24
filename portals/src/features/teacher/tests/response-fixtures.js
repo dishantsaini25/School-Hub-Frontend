@@ -55,3 +55,39 @@ export const classesResponses = {
   forbidden,
   serverFailure,
 }
+
+const otherClassId = id(10)
+const birch = { _id: id(11), name: 'Section Birch', classId: otherClassId }
+const history = { _id: id(12), name: 'History', classId: otherClassId }
+const students = [
+  { _id: id(21), name: 'Example Learner One', code: 'EX-01' },
+  { _id: id(22), name: 'Example Learner Two', code: 'EX-02' },
+  { _id: id(23), name: 'Example Learner Three', code: 'EX-03' },
+]
+const sessionId = id(30)
+const teacherId = id(6)
+const otherTeacherId = id(14)
+
+export const workflowFixtures = {
+  classId, otherClassId, cedar, maple, birch, science, mathematics, history, students, sessionId, teacherId, otherTeacherId,
+  allocations: [...assigned, allocation(13, birch, history)],
+  classNames: [{ _id: classId, name: 'Example Grade A' }, { _id: otherClassId, name: 'Example Grade B' }],
+  roster(sectionId) {
+    const members = sectionId === cedar._id ? students.slice(0, 2) : students.slice(2)
+    return members.map((studentId, index) => ({
+      _id: id(40 + students.indexOf(studentId)), studentId, sectionId, sessionId, rollNo: String(index + 1), archived: false,
+    }))
+  },
+  attendance(scope, studentId, status, identity = 60) {
+    const { sectionId, subjectId, date, period } = scope
+    return { _id: id(identity), studentId, sectionId, subjectId, date, period, status, markedBy: teacherId, archived: false }
+  },
+  timetable: [
+    { _id: id(71), sessionId, teacherId, sectionId: maple._id, subjectId: science._id, day: 3, period: 2, room: 'Example Room B' },
+    { _id: id(72), sessionId, teacherId, sectionId: cedar._id, subjectId: mathematics._id, day: 1, period: 4, room: 'Example Room C' },
+    { _id: id(73), sessionId, teacherId, sectionId: cedar._id, subjectId: science._id, day: 1, period: 1, room: 'Example Room A' },
+  ],
+}
+
+export const workflowSuccess = (data, status = 200) => ({ ...success(data), status })
+export const workflowFailure = (status, code) => failure(status, code, 'Synthetic ' + code)

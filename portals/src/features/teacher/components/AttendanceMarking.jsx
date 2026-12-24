@@ -1,0 +1,174 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, DataTable, Select } from '../../../shared/components/ui/index.js'
+import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
+import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
+import { readRoster } from '../api.js'
+import { attendanceStatuses, buildAttendancePayload, occupiedAttendanceSlots, recordedStudents, sameAttendanceScope } from '../attendance-data.js'
+import { hasUnresolvedAttendance } from '../useAttendanceSubmission.js'
+import { useTeacherRead } from '../useTeacherRead.js'
+import TeacherReadError from './TeacherReadError.jsx'
+
+const statusLabel = (value) => value[0].toUpperCase() + value.slice(1)
+const statusOptions = [{ value: '', label: 'Unmarked' }, ...attendanceStatuses.map((value) => ({ value, label: statusLabel(value) }))]
+
+function BatchNotice({ batch, ready, readFailed, retryEligible, onRefresh, onAcknowledge }) {
+  if (batch.phase === 'saving') return null
+  if (batch.phase === 'resolved') {
+    if (batch.assessment.kind === 'conflicting') {
+      return <p role="alert" className="text-sm text-royal-midnight">Refreshed attendance conflicts with the earlier batch. Existing records are protected.</p>
+    }
+    const text = batch.result.kind === 'success' ? 'Attendance saved and confirmed in the refreshed records.' :
+      'The earlier attendance batch is confirmed in the refreshed records. No retry is needed.'
+    return <p role="status" className="text-sm text-royal-midnight">{text}</p>
+  }
+
+  const failed = readFailed || batch.phase === 'read-failed'
+  if (!ready || batch.phase !== 'reviewed') {
+    return (
+      <div className="space-y-2">
+        <p role={failed ? 'alert' : 'status'} className="text-sm text-royal-midnight">
+          {failed ? 'Reconciliation failed. Refresh before submitting again.' : 'Refreshing authoritative attendance…'} The earlier submission may already have committed.
+        </p>
+        {(failed || ready) && <Button variant="outline" onClick={onRefresh}>Refresh roster and attendance</Button>}
+      </div>
+    )
+  }
+
+  const { assessment } = batch
+  return (
+    <div className="space-y-2 rounded-card border border-error/30 bg-porcelain p-4 text-sm">
+      <p role="alert">
+        {assessment.kind === 'conflicting' && 'Refreshed attendance conflicts with the earlier batch. Existing records are protected. '}
+        {assessment.retryEntries.length === 0 && batch.result.kind === 'success' ?
+          'The saved attendance is not yet confirmed by the visible records. Refresh before submitting again.' :
+          'The attendance write outcome is uncertain. An empty list does not prove the write failed.'}
+      </p>
+      <p>{assessment.matching.length} confirmed · {assessment.conflicting.length} conflicting · {assessment.missing.length} unconfirmed</p>
+      {batch.result.text && <p>{batch.result.text}</p>}
+      {assessment.retryEntries.length > 0 && (
+        <p>The earlier submission may already have committed. A retry can only include the original, still unconfirmed eligible entries with their submitted statuses.</p>
+      )}
+      {assessment.retryEntries.length > 0 && !retryEligible && <p>Some retry entries are no longer eligible. Refresh your roster before retrying.</p>}
+      {batch.acknowledged && retryEligible && <p role="status">Retry risk acknowledged. Select Save attendance to deliberately retry the unconfirmed entries.</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={onRefresh}>Refresh attendance</Button>
+        {retryEligible && !batch.acknowledged && <Button variant="outline" onClick={onAcknowledge}>Acknowledge retry risk</Button>}
+      </div>
+    </div>
+  )
+}
+
+export default function AttendanceMarking({ scope, submission }) {
+  const { classId, sectionId, subjectId } = scope
+  const rosterReader = useCallback((signal) => readRoster({ classId, sectionId, subjectId }, signal), [classId, sectionId, subjectId])
+  const roster = useTeacherRead(rosterReader)
+  const attendance = useTeacherRead(submission.readRecords)
+  const [draft, setDraft] = useState({})
+  const [outcome, setOutcome] = useState(null)
+  const lifetime = useRef(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    lifetime.current = controller.signal
+    return () => controller.abort()
+  }, [])
+
+  const ready = roster.status === 'ready' && attendance.status === 'ready'
+  const { batch } = submission
+  const unresolved = hasUnresolvedAttendance(batch)
+  const related = batch && sameAttendanceScope(batch.scope, scope)
+  const saving = batch?.phase === 'saving'
+  const recorded = ready ? recordedStudents(attendance.data, roster.data, scope) : new Map()
+  const occupied = ready ? occupiedAttendanceSlots(attendance.data, roster.data, scope) : new Map()
+  const retryEntries = related && batch.phase === 'reviewed' ? batch.assessment.retryEntries : []
+  const retryEligible = ready && retryEntries.length > 0 && retryEntries.every(({ studentId }) =>
+    roster.data.some(({ _id }) => _id === studentId) && !occupied.has(studentId),
+  )
+  const entries = unresolved ? (saving && related ? batch.attemptEntries : retryEntries) : ready ? roster.data.flatMap(({ _id }) =>
+    draft[_id] && !occupied.has(_id) ? [{ studentId: _id, status: draft[_id] }] : [],
+  ) : []
+  const canSubmit = ready && !saving && entries.length >= 1 && entries.length <= 100 &&
+    (!unresolved || (related && retryEligible && batch.acknowledged))
+  const retainedStatuses = unresolved && related ? new Map(batch.entries.map(({ studentId, status }) => [studentId, status])) : new Map()
+
+  async function submit(event) {
+    event.preventDefault()
+    const signal = lifetime.current
+    if (!canSubmit || !signal || signal.aborted) return
+    let payload
+    try {
+      payload = buildAttendancePayload(scope, roster.data, occupied, entries)
+    } catch {
+      setOutcome({ kind: 'error', text: 'Check the selected date, period and student entries.' })
+      return
+    }
+    setOutcome(null)
+    const result = await submission.submit(scope, payload)
+    if (!result || signal.aborted) return
+    if (!result.tracked) setOutcome(result)
+    if (result.refreshRoster) roster.retry()
+    if (result.refresh) attendance.retry()
+  }
+
+  function notice() {
+    if (!outcome) return null
+    if (outcome.refresh && !ready) {
+      const failed = roster.status === 'error' || attendance.status === 'error'
+      return (
+        <div className="space-y-2">
+          <p role={failed ? 'alert' : 'status'} className="text-sm text-royal-midnight">
+            {failed ? 'Reconciliation failed. Refresh the failed read before submitting again.' : 'Refreshing authoritative attendance…'}
+            {` ${outcome.text}`}
+          </p>
+          {failed && <Button variant="outline" onClick={() => { roster.retry(); attendance.retry() }}>Refresh roster and attendance</Button>}
+        </div>
+      )
+    }
+    return <p role="alert" className="text-sm text-royal-midnight">{outcome.text}</p>
+  }
+
+  const columns = [
+    { key: 'name', header: 'Student', rowHeader: true, render: (row) => <span className="break-words">{row.name}</span> },
+    { key: 'code', header: 'Code', render: (row) => row.code || 'Unavailable' },
+    { key: 'rollNo', header: 'Roll number' },
+    { key: 'status', header: 'Attendance status', render: (row) => {
+      const existing = recorded.get(row._id)
+      if (existing) return <span className="font-medium">{statusLabel(existing.status)} (recorded)</span>
+      if (occupied.has(row._id)) return <span className="font-medium">Already recorded for this period</span>
+      return (
+        <Select label={`Status for ${row.name}, roll ${row.rollNo}`} options={statusOptions} value={unresolved ? retainedStatuses.get(row._id) ?? '' : draft[row._id] ?? ''}
+          disabled={unresolved} onChange={(event) => {
+            const value = event.target.value
+            setDraft((current) => ({ ...current, [row._id]: value }))
+          }} />
+      )
+    } },
+  ]
+
+  return (
+    <section aria-labelledby="attendance-roster-heading" className="min-w-0 space-y-4">
+      <h2 id="attendance-roster-heading" className="text-xl font-semibold">Eligible student roster</h2>
+      {notice()}
+      {related && <BatchNotice batch={batch} ready={ready} retryEligible={retryEligible}
+        readFailed={roster.status === 'error' || attendance.status === 'error'}
+        onRefresh={() => { roster.retry(); attendance.retry() }} onAcknowledge={() => submission.acknowledge(scope)} />}
+      {roster.status === 'error' && <TeacherReadError resource="eligible roster" error={roster.error} onRetry={roster.retry} retryLabel="Retry roster" />}
+      {attendance.status === 'error' && <TeacherReadError resource="existing attendance" error={attendance.error} onRetry={attendance.retry} retryLabel="Retry attendance" />}
+      {!ready && (roster.status === 'loading' || attendance.status === 'loading') && <LoadingState label="Loading roster and existing attendance…" />}
+      {ready && (roster.data.length === 0 ? (
+        <EmptyState title="No eligible students" description="There are no active students in this roster." />
+      ) : (
+        <form onSubmit={submit} className="min-w-0 space-y-4">
+          <p className="text-sm text-accessible-muted">{occupied.size} recorded · {roster.data.length - occupied.size} unmarked</p>
+          <DataTable caption="Student attendance marking" columns={columns} rows={roster.data} getRowId={(row) => row._id} />
+          {occupied.size === roster.data.length && <p role="status" className="text-sm text-accessible-muted">All eligible students have recorded attendance.</p>}
+          {entries.length > 100 && <p role="alert" className="text-sm text-error">Select no more than 100 students per submission.</p>}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="submit" loading={saving} disabled={!canSubmit}>Save attendance</Button>
+            <p className="text-sm text-accessible-muted">{entries.length} selected</p>
+          </div>
+        </form>
+      ))}
+    </section>
+  )
+}

@@ -34,10 +34,11 @@ function section(role, label, entries) {
 }
 
 export const navigation = {
-  admin: section('admin', 'Administrator', academics.map((entry) => ({
-    ...entry,
-    path: `academics/${entry.path}`,
-  }))),
+  admin: section('admin', 'Administrator', [
+    { path: 'users', label: 'Accounts', icon: Users },
+    { path: 'parent-links', label: 'Parent links', icon: Users },
+    ...academics.map((entry) => ({ ...entry, path: `academics/${entry.path}` })),
+  ]),
   student: section('student', 'Student', [
     attendance, timetable, assignments,
     { path: 'examinations', label: 'Examinations', icon: GraduationCap },
