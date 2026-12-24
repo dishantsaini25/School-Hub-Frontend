@@ -236,6 +236,37 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
     }
   }
 
+  async function changePassword({ currentPassword, newPassword }, { signal } = {}) {
+    if (signal?.aborted) throw new ApiError('CANCELLED')
+    const { generation } = session.snapshot()
+    const epoch = coordinator.currentEpoch()
+    try {
+      await coordinator.coordinate(async () => {
+        session.assertCurrent(generation)
+        if (signal?.aborted) throw new ApiError('CANCELLED')
+        const token = session.bearer()
+        if (!token) throw new ApiError('UNAUTHORIZED')
+        getBaseUrl()
+
+        // After dispatch the tab owns settlement, including a cleared cookie.
+        await coordinator.mutate(epoch, 'change-password', async () => {
+          const { data } = await auth.changePassword(token, { currentPassword, newPassword })
+          if (data !== null) throw new ApiError('INVALID_RESPONSE')
+          restoreBlocked = true
+          coordinator.suppressRestore()
+        })
+        if (session.snapshot().generation === generation) invalidate('unauthenticated')
+        coordinator.release()
+      })
+    } catch (raw) {
+      const error = normalizeError(raw)
+      if (['RECOVERY_REQUIRED', 'DISPLACED'].includes(error.code) ||
+          (error.definitive && error.status === 401)) throw report(error, generation)
+      session.assertCurrent(generation)
+      throw error
+    }
+  }
+
   function takeover() {
     if (store.getState().auth.status === 'recovery-required') {
       return Promise.reject(new ApiError('RECOVERY_REQUIRED'))
@@ -245,5 +276,5 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
   }
 
   const client = createApiClient({ send, session, refresh })
-  return Object.freeze({ initialize, login, logout, takeover, retryCoordination, client })
+  return Object.freeze({ initialize, login, logout, changePassword, takeover, retryCoordination, client })
 }

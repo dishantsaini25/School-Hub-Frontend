@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Modal, Select } from '../../../shared/components/ui/index.js'
 import {
   accountMutationContext, accountPayload, accountRoles, accountScopes, archiveAccount, archivePayload,
-  createAccount, reconcileAccount, relatedAccountMutations, restoreAccount, restorePayload, updateAccount,
+  createAccount, reconcileAccount, relatedAccountMutations, resetAccountPassword, resetPasswordPayload,
+  restoreAccount, restorePayload, updateAccount,
 } from './api.js'
 
 const roles = accountRoles.map((role) => ({ value: role, label: role }))
@@ -12,18 +13,23 @@ const fieldSpecs = [
   ['code', 'Code', 'text'],
   ['phone', 'Phone', 'tel'],
 ]
-const titles = { create: 'Add account', edit: 'Edit account', archive: 'Archive account', restore: 'Restore account' }
+const titles = {
+  create: 'Add account', edit: 'Edit account', archive: 'Archive account',
+  restore: 'Restore account', reset: 'Reset password',
+}
 const buttonLabels = { ...titles, create: 'Create account', edit: 'Save changes' }
 const conflicts = {
   archive: 'Archive blocked. You cannot archive your own account or an account with active dependencies.',
   restore: 'Restore blocked. The account may already be active or there may be a concurrent change.',
+  reset: 'Reset blocked by a concurrent change. Review the account before trying again.',
 }
+const unconfirmedReset = 'The password reset remains unconfirmed. Account details cannot verify it.'
 const sessionEnded = (error) => error?.code === 'STALE_SESSION' || error?.code === 'DISPLACED'
 
 export default function AccountForm({ mode, scope, account, onClose, unresolved, onUncertain }) {
   const [values, setValues] = useState({
     name: account?.name ?? '', email: account?.email ?? '', code: account?.code ?? '',
-    phone: account?.phone ?? '', role: '', password: '', reason: '',
+    phone: account?.phone ?? '', role: '', password: '', reason: '', newPassword: '', confirmation: '',
   })
   const [errors, setErrors] = useState({})
   const [pending, setPending] = useState(false)
@@ -35,6 +41,7 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
   const creating = mode === 'create'
   const archiving = mode === 'archive'
   const restoring = mode === 'restore'
+  const resetting = mode === 'reset'
   const lifecycle = archiving || restoring
   const fixedRole = account?.role ?? accountScopes[scope].role
   const related = relatedAccountMutations(unresolved, account, values.email)
@@ -49,6 +56,7 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
   }
 
   async function checkOutcome(operation, signal) {
+    if (operation.mode === 'reset') return
     let message
     try {
       message = await reconcileAccount(operation, signal)
@@ -77,7 +85,7 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
   async function submit(event) {
     event.preventDefault()
     if (request.current || uncertain || needsAcknowledgement) return
-    const submission = lifecycle
+    const submission = resetting ? resetPasswordPayload(values) : lifecycle
       ? (archiving ? archivePayload : restorePayload)(values.reason)
       : accountPayload(scope, values, account)
     if (Object.keys(submission.errors).length) {
@@ -91,12 +99,14 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
     setPending(true)
     setErrors({})
     setAcknowledged(false)
+    if (resetting) setValues((current) => ({ ...current, newPassword: '', confirmation: '' }))
     try {
       if (creating) await createAccount(scope, submission.data, signal)
       else if (archiving) await archiveAccount(scope, account._id, submission.data, signal, account.role)
       else if (restoring) await restoreAccount(scope, account, submission.data, signal)
+      else if (resetting) await resetAccountPassword(account._id, submission.data, signal)
       else await updateAccount(scope, account._id, submission.data, signal, account.role)
-      if (!signal.aborted) onClose(true)
+      if (!signal.aborted) onClose(!resetting, resetting ? 'Password reset. The account must sign in again.' : undefined)
     } catch (error) {
       if (signal.aborted || sessionEnded(error)) return
       if (creating) setValues((current) => ({ ...current, password: '' }))
@@ -120,7 +130,7 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
   }
 
   function dismiss() {
-    if (!request.current) onClose(Boolean(uncertain))
+    if (!request.current) onClose(Boolean(uncertain) && !resetting)
   }
 
   const feedback = (field) => errors[field] ?? errors['body.' + field]
@@ -132,14 +142,24 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
   })
   const description = archiving
     ? 'Archiving removes this account from active workflows and prevents account access.'
-    : restoring ? 'Restoring this account requires a fresh sign-in. Previous sessions and related archived records stay inactive.' : undefined
+    : restoring ? 'Restoring this account requires a fresh sign-in. Previous sessions and related archived records stay inactive.'
+      : resetting ? 'Resetting this password revokes the account’s existing sessions. The user must sign in again.' : undefined
 
   return (
     <Modal open title={titles[mode]} onClose={dismiss} initialFocusRef={firstField}
       dismissOnEscape={!pending} dismissOnBackdrop={!pending}
       description={description}>
       <form className="space-y-4" noValidate onSubmit={submit}>
-        {lifecycle ? (
+        {resetting ? (
+          <>
+            <p className="break-words font-semibold">{account.name} ({account.email})</p>
+            <Input {...fieldProps('newPassword')} ref={firstField} label="New password" type="password"
+              autoComplete="new-password" required />
+            <Input {...fieldProps('confirmation')} label="Confirm new password" type="password"
+              autoComplete="new-password" required />
+            <Input {...fieldProps('reason')} label="Reset reason" required />
+          </>
+        ) : lifecycle ? (
           <>
             <p className="break-words font-semibold">{account.name} ({account.email})</p>
             <Input {...fieldProps('reason')} ref={firstField} label={archiving ? 'Archive reason' : 'Restore reason'} required />
@@ -167,8 +187,12 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
         {uncertain && (
           <div className="space-y-2 rounded-card border border-silver-linen p-3">
             <p role="alert" className="font-semibold">Outcome unconfirmed. The change may already have been saved.</p>
-            <p aria-live="polite">{pending ? 'Checking account records…' : findings.get(uncertain)}</p>
-            <Button variant="outline" disabled={pending} onClick={() => checkAgain(uncertain)}>Check outcome again</Button>
+            {resetting ? <p>{unconfirmedReset}</p> : (
+              <>
+                <p aria-live="polite">{pending ? 'Checking account records…' : findings.get(uncertain)}</p>
+                <Button variant="outline" disabled={pending} onClick={() => checkAgain(uncertain)}>Check outcome again</Button>
+              </>
+            )}
           </div>
         )}
         {!uncertain && related.length > 0 && (
@@ -177,10 +201,14 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
             {related.map((operation, index) => (
               <div key={index} className="space-y-1">
                 <p>{titles[operation.mode]} · {accountScopes[operation.scope].label}</p>
-                <p aria-live="polite">{findings.get(operation)}</p>
-                <Button variant="outline" disabled={pending} onClick={() => checkAgain(operation)}>
-                  Check previous outcome
-                </Button>
+                {operation.mode === 'reset' ? <p>{unconfirmedReset}</p> : (
+                  <>
+                    <p aria-live="polite">{findings.get(operation)}</p>
+                    <Button variant="outline" disabled={pending} onClick={() => checkAgain(operation)}>
+                      Check previous outcome
+                    </Button>
+                  </>
+                )}
               </div>
             ))}
             <label className="flex items-start gap-2">

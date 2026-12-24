@@ -1,8 +1,11 @@
+import { useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { Outlet } from 'react-router-dom'
 import { authService } from '../app/store.js'
+import ChangePasswordDialog from '../features/auth/components/ChangePasswordDialog.jsx'
 import Header from '../shared/components/common/Header.jsx'
 import Sidebar from '../shared/components/common/Sidebar.jsx'
+import { Button } from '../shared/components/ui/index.js'
 import { navigation } from '../shared/config/navigation.js'
 import { saveSidebarCollapsed, sidebarChanged, sidebarCollapseChanged } from '../shared/state/uiSlice.js'
 
@@ -11,6 +14,7 @@ export default function PortalLayout({ role }) {
   const { sidebarOpen, sidebarCollapsed } = useSelector((state) => state.ui)
   const dispatch = useDispatch()
   const section = navigation[role]
+  const [changingPassword, setChangingPassword] = useState(false)
 
   return (
     <div className="min-h-dvh">
@@ -42,6 +46,10 @@ export default function PortalLayout({ role }) {
           }}
         />
         <main id="portal-content" tabIndex={-1} className="min-w-0 p-6 md:p-8">
+          <div className="mb-4 flex justify-end">
+            <Button variant="outline" onClick={() => setChangingPassword(true)}>Change password</Button>
+          </div>
+          {changingPassword && <ChangePasswordDialog key={user.id} onClose={() => setChangingPassword(false)} />}
           <Outlet />
         </main>
       </div>

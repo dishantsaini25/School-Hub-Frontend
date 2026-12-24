@@ -1,5 +1,6 @@
 import { apiClient } from '../../../app/store.js'
 import { ApiError } from '../../../shared/api/errors.js'
+import { newPasswordErrors, passwordPolicyError } from '../../auth/api.js'
 
 export const accountScopes = Object.freeze({
   users: { path: '/admin/users', label: 'All users' },
@@ -55,9 +56,9 @@ export function accountPayload(scope, values, original) {
   }
   if (!original) {
     const password = values.password ?? ''
-    if (password.length < 12 || new globalThis.TextEncoder().encode(password).length > 72) {
-      errors.password = 'Enter at least 12 characters and no more than 72 UTF-8 bytes.'
-    } else data.password = password
+    const passwordError = passwordPolicyError(password)
+    if (passwordError) errors.password = passwordError
+    else data.password = password
     if (!role) {
       if (accountRoles.includes(values.role)) data.role = values.role
       else errors.role = 'Select an account role.'
@@ -78,6 +79,19 @@ function reasonPayload(value, action) {
 
 export const archivePayload = (value) => reasonPayload(value, 'archive')
 export const restorePayload = (value) => reasonPayload(value, 'restore')
+
+export function resetPasswordPayload({ newPassword, confirmation, reason }) {
+  const { data, errors } = reasonPayload(reason, 'reset the password for')
+  const validation = newPasswordErrors(newPassword, confirmation)
+  for (const [field, message] of Object.entries(validation)) {
+    if (message) errors[field] = message
+  }
+  const credential = newPassword.trim()
+  if (!validation.newPassword && credential && data.reason?.includes(credential)) {
+    errors.reason = 'Keep the new password out of the reset reason.'
+  }
+  return { data: { ...data, newPassword }, errors }
+}
 
 function isTimestamp(value) {
   if (typeof value !== 'string') return false
@@ -175,6 +189,11 @@ export async function restoreAccount(scope, { _id, role }, payload, signal) {
   return validateAccountMutation(data, scope, _id, { archiveReason: undefined }, false, role)
 }
 
+export async function resetAccountPassword(id, payload, signal) {
+  const { data } = await apiClient.patch(detailPath('users', id) + '/password', payload, { signal })
+  if (data !== null) throw new ApiError('INVALID_RESPONSE')
+}
+
 function matchesChanges(account, changes) {
   return Object.entries(changes).every(([key, value]) => account[key] === value)
 }
@@ -186,7 +205,7 @@ export function validateAccountMutation(value, scope, id, changes, archived = fa
 }
 
 export function accountMutationContext(mode, scope, account, payload) {
-  if (mode === 'archive' || mode === 'restore') return { mode, scope, id: account._id, role: account.role }
+  if (['archive', 'restore', 'reset'].includes(mode)) return { mode, scope, id: account._id, role: account.role }
   const changes = Object.fromEntries(fields.filter((field) => Object.hasOwn(payload, field))
     .map((field) => [field, payload[field]]))
   if (mode === 'create') {

@@ -36,6 +36,8 @@ function setup(handler) {
   let queue = Promise.resolve()
   let suppressed = false
   let displace
+  let released = false
+  const mutations = []
   const coordinator = {
     onDisplaced: (fn) => { displace = fn },
     coordinate(work) {
@@ -46,10 +48,11 @@ function setup(handler) {
     acquire: async () => 'test-epoch',
     assertOwner: () => {},
     currentEpoch: () => 'test-epoch',
-    mutate: async (_, __, send) => send(),
+    mutate: async (_epoch, kind, send) => { mutations.push(kind); return send() },
     restoreSuppressed: () => suppressed,
     suppressRestore: () => { suppressed = true },
     allowRestore: () => { suppressed = false },
+    release: () => { released = true },
   }
   const calls = []
   const adapter = async (config) => {
@@ -71,12 +74,128 @@ function setup(handler) {
     return { status: 200, data: reply, config }
   }
   return {
-    store, actions, calls, displace,
+    store, actions, calls, coordinator, mutations,
+    displace: () => displace(), released: () => released,
     service: createAuthService({ store, coordinator, getBaseUrl: () => apiBaseUrl(base), adapter }),
   }
 }
 
 const count = (calls, path) => calls.filter((call) => call.path === path).length
+
+test('a queued password change cancelled before dispatch leaves the session and marker state intact', async () => {
+  const { service, store, calls, coordinator, mutations } = setup()
+  await service.login(credentials)
+  const finish = deferred()
+  const lock = coordinator.coordinate(() => finish.promise)
+  const caller = new AbortController()
+  const pending = service.changePassword({
+    currentPassword: credentials.password, newPassword: 'synthetic-next-password',
+  }, { signal: caller.signal })
+  const cancelled = assert.rejects(pending, { code: 'CANCELLED' })
+  caller.abort()
+  finish.resolve()
+  await lock
+  await cancelled
+  assert.equal(count(calls, '/auth/password'), 0)
+  assert.deepEqual(mutations, ['login'])
+  assert.equal(store.getState().auth.status, 'authenticated')
+  assert.equal(coordinator.restoreSuppressed(), false)
+})
+
+test('queued password change cannot dispatch after displacement', async () => {
+  const { service, store, calls, coordinator, displace } = setup()
+  await service.login(credentials)
+  const finish = deferred()
+  const lock = coordinator.coordinate(() => finish.promise)
+  const stale = assert.rejects(service.changePassword({
+    currentPassword: credentials.password, newPassword: 'synthetic-next-password',
+  }), { code: 'STALE_SESSION' })
+  displace()
+  finish.resolve()
+  await lock
+  await stale
+  assert.equal(count(calls, '/auth/password'), 0)
+  assert.equal(store.getState().auth.status, 'displaced')
+})
+
+test('dispatched password change owns settlement, signs out and invalidates old protected reads', async () => {
+  const started = deferred()
+  const finish = deferred()
+  const readStarted = deferred()
+  const finishRead = deferred()
+  const { service, store, calls, coordinator, released, actions } = setup(async ({ path }) => {
+    if (path === '/pending-read') {
+      readStarted.resolve()
+      await finishRead.promise
+    }
+    if (path === '/auth/password') {
+      started.resolve()
+      await finish.promise
+      return success(null)
+    }
+  })
+  await service.login(credentials)
+  const stale = assert.rejects(service.client.get('/pending-read'), { code: 'STALE_SESSION' })
+  await readStarted.promise
+  const caller = new AbortController()
+  const next = 'synthetic-next-password'
+  const pending = service.changePassword({
+    currentPassword: credentials.password, newPassword: next, confirmation: 'not-sent',
+  }, { signal: caller.signal })
+  await started.promise
+  caller.abort()
+  let competing = false
+  const nextLock = coordinator.coordinate(() => { competing = true })
+  assert.equal(competing, false)
+  const request = calls.find(({ path }) => path === '/auth/password')
+  assert.equal(request.signal, undefined)
+  assert.equal(request.credentials, 'include')
+  assert.equal(request.method, 'patch')
+  const body = JSON.parse(request.body)
+  assert.deepEqual(Object.keys(body).sort(), ['currentPassword', 'newPassword'])
+  assert.ok(body.currentPassword === credentials.password && body.newPassword === next)
+  finish.resolve()
+  await pending
+  await nextLock
+  finishRead.resolve()
+  await stale
+  assert.equal(store.getState().auth.status, 'unauthenticated')
+  assert.equal(coordinator.restoreSuppressed(), true)
+  assert.equal(released(), true)
+  assert.equal(count(calls, '/auth/login'), 1)
+  assert.ok(!JSON.stringify(actions).includes(next))
+})
+
+test('redacts both password fields from raw and serialized error diagnostics', async () => {
+  const currentPassword = 'current-"quoted"-secret'
+  const newPassword = 'next-\\-quoted-secret'
+  const { service, store, actions } = setup(({ path, body }) => {
+    if (!['/auth/password', '/admin/users/example/password'].includes(path)) return
+    return rejection(400, 'INVALID', {
+      'body.currentPassword': currentPassword,
+      'body.newPassword': newPassword,
+      'body.serialized': body,
+    })
+  })
+  await service.login(credentials)
+  const check = (error) => {
+    assert.equal(error.definitive, true)
+    assert.equal(error.fieldErrors['body.currentPassword'], '[redacted]')
+    assert.equal(error.fieldErrors['body.newPassword'], '[redacted]')
+    assert.match(error.fieldErrors['body.serialized'], /\[redacted\]/)
+    for (const secret of [currentPassword, newPassword]) {
+      assert.ok(!JSON.stringify(error).includes(secret))
+      assert.ok(!error.fieldErrors['body.serialized'].includes(JSON.stringify(secret).slice(1, -1)))
+    }
+    assert.ok(!Object.hasOwn(error, 'config'))
+    return true
+  }
+  const body = { currentPassword, newPassword }
+  await assert.rejects(service.changePassword(body), check)
+  await assert.rejects(service.client.patch('/admin/users/example/password', JSON.stringify(body)), check)
+  assert.equal(store.getState().auth.status, 'authenticated')
+  assert.ok(!JSON.stringify(actions).includes('quoted'))
+})
 
 test('store wiring and provider render the initial Redux state without an HTTP server', async () => {
   const file = new URL('../src/app/providers.jsx', import.meta.url)

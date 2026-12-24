@@ -2,6 +2,22 @@ import axios from 'axios'
 import { ApiError, normalizeError } from './errors.js'
 import { protectedRequests } from './interceptors.js'
 
+function credentialSecrets(data) {
+  let body = data
+  if (typeof data === 'string') {
+    try {
+      body = JSON.parse(data)
+    } catch {
+      return []
+    }
+  }
+  // Error fields may echo the JSON serialization used by the HTTP adapter.
+  return [body?.password, body?.currentPassword, body?.newPassword]
+    .filter((value) => typeof value === 'string' && value.length > 0)
+    .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
+    .sort((a, b) => b.length - a.length)
+}
+
 export function createTransport({ getBaseUrl, adapter }) {
   const transport = axios.create({ adapter: adapter ?? 'fetch', timeout: 12000 })
   return async function send(path, { method, token, cookie = false, portal, data, params, signal }) {
@@ -35,7 +51,7 @@ export function createTransport({ getBaseUrl, adapter }) {
       }
       return response.data
     } catch (error) {
-      throw normalizeError(error, [token, data?.password])
+      throw normalizeError(error, [token, ...credentialSecrets(data)])
     }
   }
 }

@@ -99,6 +99,7 @@ function AccountsContent({ adminId }) {
   const [query, setQuery] = useState({ page: 1, limit: 25, status: 'active', sort: 'newest', role: '', q: '' })
   const [searchInput, setSearchInput] = useState('')
   const [dialog, setDialog] = useState(null)
+  const [message, setMessage] = useState('')
   const [unresolved, setUnresolved] = useState([])
   const opener = useRef(null)
   const addButton = useRef(null)
@@ -135,10 +136,12 @@ function AccountsContent({ adminId }) {
   function open(event, selection) {
     opener.current = event.currentTarget
     setDialog(selection)
+    setMessage('')
   }
 
-  function close(refresh) {
+  function close(refresh, confirmation = '') {
     setDialog(null)
+    setMessage(confirmation)
     if (refresh) {
       if (currentPage !== page) setQuery((current) => ({ ...current, page: currentPage }))
       else retry()
@@ -157,8 +160,9 @@ function AccountsContent({ adminId }) {
     <section className="min-w-0 max-w-6xl space-y-6">
       <header className="space-y-2">
         <h1 className="text-3xl font-semibold">Accounts</h1>
+        {message && <p role="status">{message}</p>}
         {unresolved.length > 0 && (
-          <p role="status">Some account changes remain unconfirmed. You can check the previous outcome when you reopen a matching form.</p>
+          <p role="status">Some account changes remain unconfirmed. Review the previous outcome before making another change.</p>
         )}
       </header>
       <div className="flex flex-wrap items-end justify-between gap-4">
@@ -198,6 +202,10 @@ function AccountsContent({ adminId }) {
                 <>
                   <Button variant="outline" size="sm" aria-label={'Edit ' + account.name}
                     onClick={(event) => open(event, { mode: 'edit', account })}>Edit</Button>
+                  {account.role !== 'admin' && (
+                    <Button variant="outline" size="sm" aria-label={'Reset password for ' + account.name}
+                      onClick={(event) => open(event, { mode: 'reset', account })}>Reset password</Button>
+                  )}
                   {account._id !== adminId && (
                     <Button variant="outline" size="sm" aria-label={'Archive ' + account.name}
                       onClick={(event) => open(event, { mode: 'archive', account })}>Archive</Button>

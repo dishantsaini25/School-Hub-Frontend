@@ -620,3 +620,108 @@ test('keeps the table and keyboard-accessible account dialog usable at phone wid
   await page.keyboard.press('Escape')
   await expect(add).toBeFocused()
 })
+
+const newAccountPassword = 'synthetic-reset-password'
+const resetPath = (index) => users + '/' + id(index) + '/password'
+
+async function fillReset(dialog, reason = 'Approved reset') {
+  await dialog.getByLabel(/^New password/).fill(newAccountPassword)
+  await dialog.getByLabel(/^Confirm new password/).fill(newAccountPassword)
+  await dialog.getByLabel(/^Reset reason/).fill(reason)
+}
+
+test('limits resets to active non-admins and submits once from a scoped view', async ({ page, mock }) => {
+  mock.addLinkOptions([accountFixture(30, { archived: true })])
+  await openAccounts(page)
+  await page.getByLabel('Account status').selectOption('all')
+  for (const name of ['Account 01', 'Account 02', 'Account 03']) {
+    await expect(row(page, name).getByRole('button', { name: 'Reset password for ' + name })).toBeVisible()
+  }
+  for (const name of ['Account 04', 'Fixture 30']) {
+    await expect(row(page, name)).toBeVisible()
+    await expect(row(page, name).getByRole('button', { name: /Reset password/ })).toHaveCount(0)
+  }
+  await scope(page).selectOption('students')
+  await page.getByRole('button', { name: 'Reset password for Account 01' }).click()
+  const dialog = form(page)
+  const submit = dialog.getByRole('button', { name: 'Reset password', exact: true })
+  const reason = dialog.getByLabel(/^Reset reason/)
+  await expect(dialog).toContainText('Account 01 (account01@school.test)')
+  await expect(dialog).toContainText('revokes the account’s existing sessions')
+  await fillReset(dialog, 'x'.repeat(181))
+  await dialog.getByLabel(/^Confirm new password/).fill('mismatched-password')
+  await submit.click()
+  await expect(reason).toHaveAttribute('aria-invalid', 'true')
+  await expect(dialog.getByText('New passwords must match.')).toBeVisible()
+  expect(called(mock, 'PATCH', resetPath(1))).toBe(0)
+
+  await fillReset(dialog, '  Review complete  ')
+  const held = mock.nextAccount('PATCH', resetPath(1), undefined, { pause: true })
+  const posted = requestFor(page, 'PATCH', resetPath(1))
+  await submit.click()
+  await held.started
+  const body = (await posted).postDataJSON()
+  expect(Object.keys(body).sort()).toEqual(['newPassword', 'reason'])
+  expect(body.newPassword === newAccountPassword).toBe(true)
+  expect(body.reason).toBe('Review complete')
+  await expect(submit).toBeDisabled()
+  await dialog.locator('form').evaluate((element) => element.requestSubmit())
+  held.release()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('Password reset. The account must sign in again.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await expect(scope(page)).toHaveValue('students')
+  await expect(page.getByLabel('Account status')).toHaveValue('all')
+  expect(called(mock, 'PATCH', resetPath(1))).toBe(1)
+  expect(mock.count('/auth/login')).toBe(1)
+})
+
+test('shows definitive reset validation and conflict feedback in the dialog', async ({ page, mock }) => {
+  await openAccounts(page)
+  await page.getByRole('button', { name: 'Reset password for Account 02' }).click()
+  const dialog = form(page)
+  const submit = dialog.getByRole('button', { name: 'Reset password', exact: true })
+  await fillReset(dialog)
+  mock.nextAccount('PATCH', resetPath(2), {
+    status: 400, body: { success: false, code: 'INVALID', message: 'Invalid',
+      fieldErrors: { 'body.reason': 'Review the reset reason.' } },
+  })
+  await submit.click()
+  await expect(dialog.getByText('Review the reset reason.')).toBeVisible()
+  await expect(dialog.getByLabel(/^New password/)).toHaveValue('')
+  await fillReset(dialog)
+  mock.nextAccount('PATCH', resetPath(2), mockFailure(409, 'CONFLICT'))
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('Reset blocked by a concurrent change')
+  await expect(dialog.getByLabel(/^Reset reason/)).toHaveValue('Approved reset')
+  expect(called(mock, 'PATCH', resetPath(2))).toBe(2)
+})
+
+test('keeps an uncertain reset unconfirmed without readback or replay and requires acknowledgement', async ({ page, mock }) => {
+  await openAccounts(page)
+  const action = page.getByRole('button', { name: 'Reset password for Account 02' })
+  await action.click()
+  const dialog = form(page)
+  const submit = dialog.getByRole('button', { name: 'Reset password', exact: true })
+  const reads = mock.accountCalls.filter(({ method }) => method === 'GET').length
+  await fillReset(dialog)
+  mock.nextAccount('PATCH', resetPath(2), { commit: true, disconnect: true })
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('Outcome unconfirmed')
+  await expect(dialog.getByText(/Account details cannot verify it/)).toBeVisible()
+  await expect(dialog.getByLabel(/^New password/)).toHaveValue('')
+  await expect(dialog.getByLabel(/^Confirm new password/)).toHaveValue('')
+  await expect(submit).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close and review accounts' }).click()
+  await action.click()
+  await fillReset(dialog, 'Explicit new attempt')
+  await expect(submit).toBeDisabled()
+  await expect(dialog.getByText(/previous change.*unconfirmed outcome/)).toBeVisible()
+  expect(mock.accountCalls.filter(({ method }) => method === 'GET')).toHaveLength(reads)
+  expect(called(mock, 'PATCH', resetPath(2))).toBe(1)
+  expect(mock.count('/auth/login')).toBe(1)
+  await dialog.getByRole('checkbox', { name: /I acknowledge/ }).check()
+  await submit.click()
+  await expect(page.getByText('Password reset. The account must sign in again.')).toBeVisible()
+  expect(called(mock, 'PATCH', resetPath(2))).toBe(2)
+})

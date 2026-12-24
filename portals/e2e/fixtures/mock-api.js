@@ -4,6 +4,7 @@ import { parentFixtures, studentDashboard } from './dashboard-data.js'
 import { apiBase, portalOrigin, roles } from '../helpers/portal.js'
 
 export const mockPassword = 'mock-password-only'
+const clearRefreshCookie = 'school=; Path=/api/v1/auth; HttpOnly; SameSite=Strict; Max-Age=0'
 const success = (data) => ({ success: true, message: 'OK', data })
 const failure = (code, message) => ({ success: false, code, message, fieldErrors: {} })
 export const mockSuccess = (data) => ({ status: 200, body: success(data) })
@@ -38,6 +39,7 @@ const authEndpoints = new Map([
   ['/auth/refresh', 'POST'],
   ['/auth/logout', 'POST'],
   ['/auth/me', 'GET'],
+  ['/auth/password', 'PATCH'],
 ])
 
 const readRoles = new Map([
@@ -52,7 +54,7 @@ const readRoles = new Map([
   ['/parent/children', 'parent'],
 ])
 const childDashboard = /^\/parent\/children\/([a-f0-9]{24})\/dashboard$/
-const accountEndpoint = /^\/admin\/(users|students|teachers|parents)(?:\/([^/]+)(\/restore)?)?$/
+const accountEndpoint = /^\/admin\/(users|students|teachers|parents)(?:\/([^/]+)(?:\/(restore|password))?)?$/
 const linkEndpoint = /^\/admin\/parent-links(?:\/([a-f0-9]{24}))?$/
 const accountRoles = { students: 'student', teachers: 'teacher', parents: 'parent' }
 const accountTime = '2026-12-15T10:00:00.000Z'
@@ -131,10 +133,13 @@ const accountOrders = {
 }
 const accountEmail = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
 const accountText = (value) => typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 180
+const validPassword = (value) => typeof value === 'string' && value.length >= 12 &&
+  new globalThis.TextEncoder().encode(value).length <= 72
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
 
-function accountReply(accounts, { method, match, url, request, nextAccountId, actor, links }) {
-  const [, scope, id, restore] = match
+function accountReply(accounts, { method, match, url, request, nextAccountId, actor, links, replacePassword }) {
+  const [, scope, id, action] = match
+  const restore = action === 'restore'
   const role = accountRoles[scope]
   const params = url.searchParams
   if (id && !/^[a-f0-9]{24}$/.test(id)) return mockFailure(400, 'INVALID')
@@ -170,6 +175,18 @@ function accountReply(accounts, { method, match, url, request, nextAccountId, ac
   if (url.search || typeof body !== 'object' || Array.isArray(body)) return mockFailure(400, 'INVALID')
   const account = id && accounts.find((row) => row._id === id && (!role || row.role === role) &&
     (restore || !row.archived))
+  if (action === 'password') {
+    if (scope !== 'users') return mockFailure(404, 'NOT_FOUND')
+    if (Object.keys(body).length !== 2 || !validPassword(body.newPassword) || !accountText(body.reason)) {
+      return mockFailure(400, 'INVALID')
+    }
+    const credential = body.newPassword.trim()
+    if (credential && body.reason.trim().includes(credential)) return mockFailure(400, 'INVALID')
+    if (!account) return mockFailure(404, 'NOT_FOUND')
+    if (!Object.values(accountRoles).includes(account.role)) return mockFailure(403, 'FORBIDDEN')
+    replacePassword(account, body.newPassword)
+    return mockSuccess(null)
+  }
   if (restore || method === 'DELETE') {
     if (Object.keys(body).length !== 1 || !accountText(body.reason)) return mockFailure(400, 'INVALID')
     if (!account || (restore && role)) return mockFailure(404, 'NOT_FOUND')
@@ -195,8 +212,7 @@ function accountReply(accounts, { method, match, url, request, nextAccountId, ac
   }
   if (!Object.keys(body).length || Object.keys(body).some((key) => !allowed.includes(key)) ||
       (creating && (!accountText(body.name) || typeof body.email !== 'string' ||
-        typeof body.password !== 'string' || body.password.length < 12 ||
-        new globalThis.TextEncoder().encode(body.password).length > 72 ||
+        !validPassword(body.password) ||
         !rolesForAccounts.includes(role ?? body.role))) ||
       (Object.hasOwn(body, 'name') && !accountText(body.name)) ||
       (Object.hasOwn(body, 'email') && (typeof body.email !== 'string' || body.email.length > 160 || !accountEmail.test(body.email))) ||
@@ -225,6 +241,7 @@ export const test = base.extend({
     let revision = 0
     let loginGate
     let refreshGate
+    const passwords = new Map()
     const parent = parentFixtures()
     const accounts = accountFixtures()
     const links = [
@@ -255,6 +272,11 @@ export const test = base.extend({
       return activeSession
     }
 
+    function replacePassword(account, password) {
+      passwords.set(account._id, password)
+      if (activeSession?.user._id === account._id) activeSession = undefined
+    }
+
     await context.route('**/*', async (route) => {
       const request = route.request()
       const url = new URL(request.url())
@@ -272,7 +294,8 @@ export const test = base.extend({
       const method = request.method()
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: originHeaders })
       const allowedMethods = accountMatch
-        ? accountMatch[3] ? ['POST'] : accountMatch[2] ? ['GET', 'PATCH', 'DELETE'] : ['GET', 'POST']
+        ? accountMatch[3] === 'password' ? ['PATCH'] : accountMatch[3] ? ['POST']
+          : accountMatch[2] ? ['GET', 'PATCH', 'DELETE'] : ['GET', 'POST']
         : linkMatch ? linkMatch[1] ? ['DELETE'] : ['GET', 'POST'] : [expectedMethod]
       if (!allowedMethods.includes(method)) {
         unexpected.push(`${method} ${endpoint}`)
@@ -293,9 +316,12 @@ export const test = base.extend({
         if (loginGate) await loginGate.promise
         if (fail.login) return route.abort('failed')
         const { email, password } = request.postDataJSON()
-        const role = roles.find((candidate) => email === `${candidate}@school.test`)
-        const user = parent.users[email] ?? (role && { _id: `mock-${role}`, name: `Mock ${role}`, role })
-        return user && password === mockPassword ? setSession(user) : unauthorized()
+        const address = typeof email === 'string' ? email.toLowerCase() : ''
+        const role = roles.find((candidate) => address === `${candidate}@school.test`)
+        const seeded = parent.users[address] ?? (role && { _id: `mock-${role}`, name: `Mock ${role}`, role })
+        const account = accounts.find((row) => row.email === address && !row.archived && passwords.has(row._id))
+        const user = seeded ?? account
+        return user && password === (passwords.get(user._id) ?? mockPassword) ? setSession(user) : unauthorized()
       }
       if (endpoint === '/auth/refresh') {
         if (refreshGate) await refreshGate.promise
@@ -307,9 +333,10 @@ export const test = base.extend({
 
       const bearer = await request.headerValue('authorization')
       if (!activeSession || bearer !== `Bearer ${activeSession.accessToken}`) return unauthorized()
-      if (readRole) {
+      const changingPassword = endpoint === '/auth/password'
+      if (readRole || changingPassword) {
         const { user } = activeSession
-        if (user.role !== readRole || (childId && !parent.linkedIds(user).includes(childId))) {
+        if ((readRole && user.role !== readRole) || (childId && !parent.linkedIds(user).includes(childId))) {
           return respond(403, failure('FORBIDDEN', 'Synthetic role or linked-child rejection'))
         }
         const defaults = {
@@ -327,8 +354,18 @@ export const test = base.extend({
         const completed = planned && Promise.withResolvers()
         if (completed) planned.active.add(completed.promise)
         const defaultReply = () => {
+          if (changingPassword) {
+            const body = request.postDataJSON() ?? {}
+            if (url.search || Object.keys(body).length !== 2 || !validPassword(body.currentPassword) ||
+                !validPassword(body.newPassword)) return mockFailure(400, 'INVALID')
+            if (body.currentPassword !== (passwords.get(user._id) ?? mockPassword)) {
+              return { status: 400, body: failure('INVALID', 'Current password incorrect') }
+            }
+            replacePassword(user, body.newPassword)
+            return { ...mockSuccess(null), cookie: clearRefreshCookie }
+          }
           if (accountMatch) return accountReply(accounts, { method, match: accountMatch, url, request, actor: user, links,
-            nextAccountId: () => accountId(nextAccount++) })
+            nextAccountId: () => accountId(nextAccount++), replacePassword })
           if (linkMatch) return linkReply(links, accounts, { method, url, request, id: linkMatch[1],
             nextLink: () => nextLink++ })
           if (academicRows.has(endpoint)) return paginatedReply(academicRows.get(endpoint), url)
@@ -342,7 +379,7 @@ export const test = base.extend({
           if (planned?.hold) await planned.hold.promise
           if (!request.failure()) {
             if (planned?.reply?.disconnect) await route.abort('failed')
-            else await respond(reply.status, reply.body)
+            else await respond(reply.status, reply.body, reply.cookie)
           }
         } finally {
           if (completed) {
@@ -358,7 +395,7 @@ export const test = base.extend({
       }
       if (fail.logout) return respond(401, failure('UNAUTHORIZED', 'Synthetic logout rejection'))
       activeSession = undefined
-      return respond(200, success(null), 'school=; Path=/api/v1/auth; HttpOnly; SameSite=Strict; Max-Age=0')
+      return respond(200, success(null), clearRefreshCookie)
     })
 
     function gate() {
