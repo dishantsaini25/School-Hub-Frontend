@@ -48,6 +48,75 @@ const readRoles = new Map([
   ['/parent/children', 'parent'],
 ])
 const childDashboard = /^\/parent\/children\/([a-f0-9]{24})\/dashboard$/
+const accountEndpoint = /^\/admin\/(users|students|teachers|parents)(?:\/([a-f0-9]{24}))?$/
+const accountRoles = { students: 'student', teachers: 'teacher', parents: 'parent' }
+const accountTime = '2026-12-15T10:00:00.000Z'
+const accountId = (index) => String(index).padStart(24, '0')
+
+function accountFixtures() {
+  const rolesByIndex = ['student', 'parent', 'teacher', 'admin']
+  return Array.from({ length: 11 }, (_, index) => {
+    const suffix = String(index + 1).padStart(2, '0')
+    return {
+      _id: accountId(index + 1), name: 'Account ' + suffix,
+      role: rolesByIndex[index % rolesByIndex.length], email: 'account' + suffix + '@school.test',
+      code: 'CODE-' + suffix, archived: false, createdAt: accountTime, updatedAt: accountTime,
+    }
+  })
+}
+
+function accountReply(accounts, { method, match, url, request, nextAccountId }) {
+  const [, scope, id] = match
+  const role = accountRoles[scope]
+  const active = accounts.filter((account) => !account.archived && (!role || account.role === role))
+  const account = id && active.find((row) => row._id === id)
+  if (id && !account) return mockFailure(404, 'NOT_FOUND')
+  if (method === 'GET' && id) return mockSuccess(account)
+  if (method === 'GET') {
+    const page = Number(url.searchParams.get('page') ?? 1)
+    const limit = Number(url.searchParams.get('limit') ?? 25)
+    if ([...url.searchParams.keys()].some((key) => !['page', 'limit'].includes(key)) ||
+        !Number.isInteger(page) || page < 1 || page > 10000 ||
+        !Number.isInteger(limit) || limit < 1 || limit > 100) return mockFailure(400, 'INVALID')
+    const start = (page - 1) * limit
+    return {
+      status: 200,
+      body: { ...success(active.slice(start, start + limit)),
+        pagination: { page, limit, total: active.length, totalPages: Math.ceil(active.length / limit) } },
+    }
+  }
+  const body = request.postDataJSON()
+  if (method === 'DELETE') {
+    if (Object.keys(body).length !== 1 || typeof body.reason !== 'string' || !body.reason.trim()) {
+      return mockFailure(400, 'INVALID')
+    }
+    if (account._id === accountId(1)) return mockFailure(409, 'CONFLICT')
+    Object.assign(account, { archived: true, archiveReason: body.reason })
+    return mockSuccess(account)
+  }
+
+  const creating = method === 'POST'
+  const allowed = ['name', 'email', 'code', 'phone']
+  if (creating) {
+    allowed.push('password')
+    if (!role) allowed.push('role')
+  }
+  if (!Object.keys(body).length || Object.keys(body).some((key) => !allowed.includes(key)) ||
+      (creating && (!body.name || !body.email || typeof body.password !== 'string' ||
+        !['student', 'teacher', 'parent', 'admin'].includes(role ?? body.role)))) {
+    return mockFailure(400, 'INVALID')
+  }
+  const accountRole = account?.role ?? role ?? body.role
+  if (accounts.some((row) => row !== account && (row.email === body.email ||
+      (body.code && row.role === accountRole && row.code === body.code)))) return mockFailure(409, 'CONFLICT')
+  const { name, email, code, phone } = body
+  const profile = Object.fromEntries(Object.entries({ name, email, code, phone }).filter(([, value]) => value !== undefined))
+  if (!creating) return mockSuccess(Object.assign(account, profile))
+  const created = { ...profile, _id: nextAccountId(), role: accountRole, archived: false,
+    createdAt: accountTime, updatedAt: accountTime }
+  accounts.unshift(created)
+  return { status: 201, body: success(created) }
+}
 
 export const test = base.extend({
   mock: async ({ context }, use) => {
@@ -56,6 +125,9 @@ export const test = base.extend({
     let loginGate
     let refreshGate
     const parent = parentFixtures()
+    const accounts = accountFixtures()
+    let nextAccount = accounts.length + 1
+    const accountCalls = []
     const pendingReads = new Map()
     const gates = new Set()
     const calls = []
@@ -65,7 +137,7 @@ export const test = base.extend({
       'Access-Control-Allow-Origin': portalOrigin,
       'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Portal',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     }
 
     function issue(user) {
@@ -81,7 +153,8 @@ export const test = base.extend({
       if (url.origin === portalOrigin) return route.continue()
       const endpoint = url.href.startsWith(apiBase + '/') ? url.pathname.slice('/api/v1'.length) : ''
       const childId = childDashboard.exec(endpoint)?.[1]
-      const readRole = childId ? 'parent' : readRoles.get(endpoint)
+      const accountMatch = accountEndpoint.exec(endpoint)
+      const readRole = accountMatch ? 'admin' : childId ? 'parent' : readRoles.get(endpoint)
       const expectedMethod = readRole ? 'GET' : authEndpoints.get(endpoint)
       if (!expectedMethod) {
         unexpected.push(url.origin + url.pathname)
@@ -89,7 +162,10 @@ export const test = base.extend({
       }
       const method = request.method()
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: originHeaders })
-      if (method !== expectedMethod) {
+      const allowedMethods = accountMatch
+        ? accountMatch[2] ? ['GET', 'PATCH', 'DELETE'] : ['GET', 'POST']
+        : [expectedMethod]
+      if (!allowedMethods.includes(method)) {
         unexpected.push(`${method} ${endpoint}`)
         return route.abort('blockedbyclient')
       }
@@ -134,20 +210,27 @@ export const test = base.extend({
           '/teacher/classes': () => classesResponses.assigned,
           '/parent/children': () => mockSuccess(parent.children(user)),
         }
-        const queue = pendingReads.get(endpoint)
+        if (accountMatch) accountCalls.push({ method, path: endpoint })
+        const queue = pendingReads.get(accountMatch ? method + ' ' + endpoint : endpoint)
         const planned = queue?.[0]
         if (planned && !planned.untilCleared) queue.shift()
         const completed = planned && Promise.withResolvers()
         if (completed) planned.active.add(completed.promise)
-        const { status, body } = planned?.reply ?? (childId
-          ? parent.missingEnrollment.has(childId)
+        const defaultReply = () => accountMatch
+          ? accountReply(accounts, { method, match: accountMatch, url, request,
+            nextAccountId: () => accountId(nextAccount++) })
+          : childId ? parent.missingEnrollment.has(childId)
             ? mockFailure(404, 'NOT_FOUND')
             : mockSuccess(parent.dashboard(childId))
-          : defaults[endpoint]())
+            : defaults[endpoint]()
+        const reply = !planned?.reply || planned.reply.commit ? defaultReply() : planned.reply
         planned?.started.resolve()
         try {
           if (planned?.hold) await planned.hold.promise
-          if (!request.failure()) await respond(status, body)
+          if (!request.failure()) {
+            if (planned?.reply?.disconnect) await route.abort('failed')
+            else await respond(reply.status, reply.body)
+          }
         } finally {
           if (completed) {
             completed.resolve()
@@ -200,6 +283,8 @@ export const test = base.extend({
         calls,
         fail,
         nextRead,
+        nextAccount: (method, path, reply, options) => nextRead(method + ' ' + path, reply, options),
+        accountCalls,
         parent,
         count: (endpoint) => calls.filter((call) => call === endpoint).length,
         pauseLogin: () => { loginGate = gate(); return loginGate.release },

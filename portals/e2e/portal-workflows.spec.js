@@ -9,7 +9,8 @@ test('administrator academic links navigate to guarded, API-free placeholders', 
   await expect(page.getByRole('heading', { name: 'Recent activity' })).toBeVisible()
   const calls = mock.calls.length
   const navigation = page.getByRole('navigation', { name: 'Administrator navigation' })
-  await expect(navigation.getByRole('link')).toHaveCount(9)
+  await expect(navigation.getByRole('link')).toHaveCount(10)
+  await expect(navigation.getByRole('link', { name: 'Accounts' })).toHaveAttribute('href', '/admin/users')
 
   const academics = [
     ['Sessions', 'sessions'], ['Classes', 'classes'], ['Sections', 'sections'], ['Subjects', 'subjects'],

@@ -2,6 +2,7 @@ import { Route, Routes } from 'react-router-dom'
 import AdminLayout from '../../layouts/AdminLayout.jsx'
 import NotFoundPage from '../../shared/components/common/NotFoundPage.jsx'
 import RoleRoute from '../../shared/components/common/RoleRoute.jsx'
+import AccountsPage from './accounts/AccountsPage.jsx'
 import DashboardPage from './dashboard/pages/DashboardPage.jsx'
 
 export default function AdminRoutes() {
@@ -9,6 +10,7 @@ export default function AdminRoutes() {
     <Routes>
       <Route element={<RoleRoute role="admin"><AdminLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
+        <Route path="users" element={<AccountsPage />} />
       </Route>
       <Route path="*" element={<NotFoundPage />} />
     </Routes>

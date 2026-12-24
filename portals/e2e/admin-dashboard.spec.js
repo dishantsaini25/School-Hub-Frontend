@@ -157,6 +157,7 @@ test('fits long audit text and the existing navigation on a phone', async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   await page.getByRole('button', { name: 'Open navigation' }).click()
   const drawer = page.getByRole('dialog')
-  await expect(drawer.getByRole('link')).toHaveCount(9)
+  await expect(drawer.getByRole('link')).toHaveCount(10)
+  await expect(drawer.getByRole('link', { name: 'Accounts', exact: true })).toHaveAttribute('href', '/admin/users')
   await expect(drawer.getByRole('link', { name: 'Dashboard', exact: true })).toHaveAttribute('aria-current', 'page')
 })

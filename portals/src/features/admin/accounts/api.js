@@ -1,0 +1,199 @@
+import { apiClient } from '../../../app/store.js'
+import { ApiError } from '../../../shared/api/errors.js'
+
+export const accountScopes = Object.freeze({
+  users: { path: '/admin/users', label: 'All users' },
+  students: { path: '/admin/students', label: 'Students', role: 'student' },
+  teachers: { path: '/admin/teachers', label: 'Teachers', role: 'teacher' },
+  parents: { path: '/admin/parents', label: 'Parents', role: 'parent' },
+})
+export const accountRoles = ['admin', 'teacher', 'student', 'parent']
+const fields = ['name', 'email', 'code', 'phone']
+const idPattern = /^[a-f0-9]{24}$/
+const emailPattern = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const isId = (value) => typeof value === 'string' && idPattern.test(value)
+const isEmail = (value) => typeof value === 'string' && value.length <= 160 && emailPattern.test(value)
+const isText = (value) => typeof value === 'string' && value.trim().length > 0 && value.length <= 180
+const isPhone = (value) => typeof value === 'string' && /^\d{10}$/.test(value)
+const within = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
+const normalizeEmail = (value) => value.trim().toLowerCase()
+
+function collection(scope) {
+  if (!Object.hasOwn(accountScopes, scope)) throw new ApiError('INVALID')
+  return accountScopes[scope]
+}
+
+export function accountPath(scope, id) {
+  const { path } = collection(scope)
+  if (id === undefined) return path
+  if (!isId(id)) throw new ApiError('INVALID')
+  return path + '/' + id
+}
+
+export function accountPayload(scope, values, original) {
+  const { role } = collection(scope)
+  const errors = {}
+  const data = {}
+  for (const field of fields) {
+    const raw = values[field] ?? ''
+    const value = field === 'email' ? normalizeEmail(raw) : field === 'phone' ? raw : raw.trim()
+    const optional = field === 'code' || field === 'phone'
+    if (optional && value.trim() === '') {
+      if (original?.[field]) errors[field] = 'Clearing this value is not supported.'
+      continue
+    }
+    if (original?.[field] === value) continue
+    const valid = field === 'email' ? isEmail(value) : field === 'phone' ? isPhone(value) : isText(value)
+    if (valid) data[field] = value
+    else if (field === 'email') errors.email = 'Enter a valid email address of up to 160 characters.'
+    else if (field === 'phone') errors.phone = 'Enter exactly 10 digits.'
+    else errors[field] = 'Enter between 1 and 180 characters.'
+  }
+  if (!original) {
+    const password = values.password ?? ''
+    if (password.length < 12 || new globalThis.TextEncoder().encode(password).length > 72) {
+      errors.password = 'Enter at least 12 characters and no more than 72 UTF-8 bytes.'
+    } else data.password = password
+    if (!role) {
+      if (accountRoles.includes(values.role)) data.role = values.role
+      else errors.role = 'Select an account role.'
+    }
+  }
+  if (original && !Object.keys(data).length && !Object.keys(errors).length) {
+    errors.form = 'Change at least one editable field.'
+  }
+  return { data, errors }
+}
+
+export function archivePayload(value) {
+  const reason = value.trim()
+  return isText(reason)
+    ? { data: { reason }, errors: {} }
+    : { data: {}, errors: { reason: 'Enter an archive reason of 1 to 180 characters.' } }
+}
+
+function isTimestamp(value) {
+  if (typeof value !== 'string') return false
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) && date.toISOString() === value
+}
+
+export function validateAccount(value, scope, { archived = false, id } = {}) {
+  const expectedRole = collection(scope).role
+  if (!isRecord(value)) throw new ApiError('INVALID_RESPONSE')
+  const { _id, name, email, role, code, phone, archiveReason, createdAt, updatedAt } = value
+  if (!isId(_id) || (id !== undefined && _id !== id) || !isText(name) || !isEmail(email) ||
+      !accountRoles.includes(role) || (expectedRole && role !== expectedRole) || value.archived !== archived ||
+      !isTimestamp(createdAt) || !isTimestamp(updatedAt) ||
+      (Object.hasOwn(value, 'code') && !isText(code)) || (Object.hasOwn(value, 'phone') && !isPhone(phone)) ||
+      ((archived || Object.hasOwn(value, 'archiveReason')) && !isText(archiveReason))) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
+  return {
+    _id, name, email, role, archived, createdAt, updatedAt,
+    ...(code === undefined ? {} : { code }),
+    ...(phone === undefined ? {} : { phone }),
+    ...(archiveReason === undefined ? {} : { archiveReason }),
+  }
+}
+
+export function validateAccountPage(response, scope, requested) {
+  const { data, pagination } = response ?? {}
+  if (!Array.isArray(data) || !isRecord(pagination)) throw new ApiError('INVALID_RESPONSE')
+  const { page, limit, total, totalPages } = pagination
+  if (!within(page, 1, 10000) || !within(limit, 1, 100) || !within(total, 0, Number.MAX_SAFE_INTEGER) ||
+      totalPages !== Math.ceil(total / limit) || page !== requested.page || limit !== requested.limit ||
+      data.length > limit) throw new ApiError('INVALID_RESPONSE')
+  const rows = data.map((value) => validateAccount(value, scope))
+  if (new Set(rows.map(({ _id }) => _id)).size !== rows.length) throw new ApiError('INVALID_RESPONSE')
+  return { rows, pagination: { page, limit, total, totalPages } }
+}
+
+export async function listAccounts(scope, { page = 1, limit = 25, signal } = {}) {
+  if (!within(page, 1, 10000) || !within(limit, 1, 100)) throw new ApiError('INVALID')
+  const params = { page, limit }
+  return validateAccountPage(await apiClient.get(accountPath(scope), { params, signal }), scope, params)
+}
+
+function detailPath(scope, id) {
+  if (!isId(id)) throw new ApiError('INVALID')
+  return accountPath(scope, id)
+}
+
+export async function readAccount(scope, id, signal) {
+  const { data } = await apiClient.get(detailPath(scope, id), { signal })
+  return validateAccount(data, scope, { id })
+}
+
+export async function createAccount(scope, payload, signal) {
+  const { data } = await apiClient.post(accountPath(scope), payload, { signal })
+  const account = validateAccount(data, scope)
+  if (account.email !== payload.email || account.role !== (collection(scope).role ?? payload.role)) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
+  return account
+}
+
+export async function updateAccount(scope, id, payload, signal) {
+  const { data } = await apiClient.patch(detailPath(scope, id), payload, { signal })
+  return validateAccountMutation(data, scope, id, payload)
+}
+
+export async function archiveAccount(scope, id, payload, signal) {
+  const { data } = await apiClient.delete(detailPath(scope, id), { data: payload, signal })
+  return validateAccountMutation(data, scope, id, { archiveReason: payload.reason }, true)
+}
+
+function matchesChanges(account, changes) {
+  return Object.entries(changes).every(([key, value]) => account[key] === value)
+}
+
+export function validateAccountMutation(value, scope, id, changes, archived = false) {
+  const account = validateAccount(value, scope, { id, archived })
+  if (!matchesChanges(account, changes)) throw new ApiError('INVALID_RESPONSE')
+  return account
+}
+
+export function accountMutationContext(mode, scope, id, payload, { page, limit }) {
+  if (mode === 'create') return { mode, scope, email: normalizeEmail(payload.email) }
+  if (mode === 'archive') return { mode, scope, id, page, limit }
+  const changes = Object.fromEntries(fields.filter((field) => Object.hasOwn(payload, field))
+    .map((field) => [field, payload[field]]))
+  return { mode, scope, id, changes }
+}
+
+export function relatedAccountMutations(operations, account, email) {
+  return operations.filter((operation) => operation.mode === 'create'
+    ? operation.email === normalizeEmail(email) || operation.email === account?.email
+    : operation.id === account?._id)
+}
+
+export async function reconcileAccount(operation, signal) {
+  const { scope } = operation
+  if (operation.mode === 'create') {
+    // Bound the scan even when the collection is large or changing.
+    for (let page = 1; page <= 3; page += 1) {
+      const { rows, pagination } = await listAccounts(scope, { page, limit: 100, signal })
+      if (rows.some(({ email }) => email === operation.email)) {
+        return 'An active account with the submitted email was found. This does not confirm the original creation. Review it before attempting another creation.'
+      }
+      if (page >= pagination.totalPages) break
+    }
+    return 'No matching active account was found in the pages checked. The outcome remains unconfirmed.'
+  }
+  const account = await readAccount(scope, operation.id, signal).catch((error) => {
+    if (error.code === 'NOT_FOUND' && error.definitive) return null
+    throw error
+  })
+  if (operation.mode === 'archive' && account === null) {
+    const { rows } = await listAccounts(scope, { page: operation.page, limit: operation.limit, signal })
+    if (!rows.some(({ _id }) => _id === operation.id)) {
+      return 'The account is unavailable in active details and absent from the checked list page. Review the refreshed list.'
+    }
+  }
+  if (operation.mode === 'edit' && account && matchesChanges(account, operation.changes)) {
+    return 'The active account matches the submitted changes. Review the refreshed list.'
+  }
+  return 'The current active records did not confirm the requested change. The outcome remains unconfirmed.'
+}
