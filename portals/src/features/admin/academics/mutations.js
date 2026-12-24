@@ -45,9 +45,9 @@ export function beginMasterMutation(owner, context, acknowledged = []) {
   const values = getMasterMutations(owner)
   const related = relatedMasterMutations(values, context)
   if (related.some((item) => item.status === 'pending' || !acknowledged.includes(item.operationId))) return null
-  const remaining = values.filter((item) => !related.includes(item))
   const operation = { ...context, operationId: ++nextId, status: 'pending' }
-  publish(owner, [...remaining, operation])
+  // Acknowledging a retry does not establish the outcome of earlier writes.
+  publish(owner, [...values, operation])
   return operation
 }
 

@@ -38,8 +38,13 @@ test('blocks synchronous duplicate dispatch and retains uncertainty across forms
   assert.equal(relatedMasterMutations(getMasterMutations(owner), { ...edit, record: row }).length, 1)
   const retry = beginMasterMutation(owner, create, [operation.operationId])
   assert.ok(retry)
-  assert.equal(getMasterMutations(owner).length, 1)
+  assert.equal(getMasterMutations(owner).length, 2)
   finishMasterMutation(owner, retry.operationId)
+  assert.deepEqual(getMasterMutations(owner).map(({ operationId, status }) => ({ operationId, status })), [
+    { operationId: operation.operationId, status: 'uncertain' },
+  ])
+  assert.equal(beginMasterMutation(owner, create), null)
+  finishMasterMutation(owner, operation.operationId)
   assert.deepEqual(getMasterMutations(owner), [])
 })
 

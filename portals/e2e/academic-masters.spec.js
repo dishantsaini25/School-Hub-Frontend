@@ -258,6 +258,55 @@ test('lost create response requires acknowledgement after closing and reopening'
   expect(writes).toBe(1)
 })
 
+test('a rejected acknowledged retry preserves the original uncertain create', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  const api = await installAcademicApi(page)
+  let writes = 0
+  let reads = 0
+  await page.route((url) => url.pathname.endsWith('/admin/classes'), (route) => {
+    if (route.request().method() === 'GET') {
+      reads += 1
+      return route.fallback()
+    }
+    if (route.request().method() !== 'POST') return route.fallback()
+    writes += 1
+    if (writes === 1) {
+      api.data.classes.push({ _id: '9'.repeat(24), ...route.request().postDataJSON(), archived: false })
+      return route.abort('failed')
+    }
+    return route.fulfill({ status: 409, json: {
+      success: false, code: 'CONFLICT', message: 'Duplicate record',
+    } })
+  })
+  await page.goto('/admin/academics/classes')
+  await page.getByRole('button', { name: 'Add class' }).click()
+  await page.getByLabel('Class name').fill('Grade 12')
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page.getByText('An active record matches the submitted values.', { exact: false })).toBeVisible()
+  await page.getByRole('checkbox').check()
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page.getByText('This request conflicts with the current state.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Add class' }).click()
+  await page.getByLabel('Class name').fill('Grade 12')
+  await expect(page.getByText('An active record matches the submitted values.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
+  await page.locator('#academic-master-form').evaluate((form) => {
+    form.dispatchEvent(new globalThis.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  expect(writes).toBe(2)
+  const previousReads = reads
+  await page.getByRole('button', { name: 'Check previous outcome' }).click()
+  await expect.poll(() => reads).toBeGreaterThan(previousReads)
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
+  await page.getByRole('checkbox').check()
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page.getByText('This request conflicts with the current state.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
+  expect(writes).toBe(3)
+})
+
 test('inconsistent edit response is reconciled using a read without replay', async ({ page, mock }) => {
   await signInAs(page, 'admin', mock)
   const api = await installAcademicApi(page)
