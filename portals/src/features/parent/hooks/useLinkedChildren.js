@@ -1,11 +1,11 @@
 import { useSelector } from 'react-redux'
 import { ApiError } from '../../../shared/api/errors.js'
+import { studentIdPattern } from '../academicData.js'
 import { getLinkedChildren } from '../api.js'
 import { selectParentSession } from '../childSlice.js'
 import { useParentRead } from './useParentRead.js'
 
 const emptyChildren = []
-const studentIdPattern = /^[a-f0-9]{24}$/
 
 export function parseLinkedChildren(records) {
   if (!Array.isArray(records)) throw new ApiError('INVALID_RESPONSE')
