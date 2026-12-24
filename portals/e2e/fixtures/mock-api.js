@@ -49,6 +49,7 @@ const readRoles = new Map([
 ])
 const childDashboard = /^\/parent\/children\/([a-f0-9]{24})\/dashboard$/
 const accountEndpoint = /^\/admin\/(users|students|teachers|parents)(?:\/([a-f0-9]{24}))?$/
+const linkEndpoint = /^\/admin\/parent-links(?:\/([a-f0-9]{24}))?$/
 const accountRoles = { students: 'student', teachers: 'teacher', parents: 'parent' }
 const accountTime = '2026-12-15T10:00:00.000Z'
 const accountId = (index) => String(index).padStart(24, '0')
@@ -63,6 +64,33 @@ function accountFixtures() {
       code: 'CODE-' + suffix, archived: false, createdAt: accountTime, updatedAt: accountTime,
     }
   })
+}
+
+function linkRecord(id, parentId, studentId, relation) {
+  return { _id: accountId(id), parentId, studentId, relation, archived: false,
+    createdAt: accountTime, updatedAt: accountTime }
+}
+
+function linkReply(links, accounts, { method, url, request, id, nextLink }) {
+  if (url.search) return mockFailure(400, 'INVALID')
+  if (method === 'GET') return mockSuccess(links.filter((link) => !link.archived))
+  const body = request.postDataJSON()
+  const validText = (value) => typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 180
+  if (method === 'DELETE') {
+    if (!validText(body?.reason) || Object.keys(body).length !== 1) return mockFailure(400, 'INVALID')
+    const link = links.find((entry) => entry._id === id && !entry.archived)
+    if (!link) return mockFailure(404, 'NOT_FOUND')
+    return mockSuccess(Object.assign(link, { archived: true, archiveReason: body.reason.trim() }))
+  }
+  const activeAccount = (id, role) => accounts.some((entry) => entry._id === id && entry.role === role && !entry.archived)
+  if (!validText(body?.relation) || Object.keys(body).length !== 3 ||
+      !activeAccount(body.parentId, 'parent') || !activeAccount(body.studentId, 'student')) return mockFailure(400, 'INVALID')
+  if (links.some((link) => !link.archived && link.parentId === body.parentId && link.studentId === body.studentId)) {
+    return mockFailure(409, 'CONFLICT')
+  }
+  const created = linkRecord(nextLink(), body.parentId, body.studentId, body.relation.trim())
+  links.push(created)
+  return { status: 201, body: success(created) }
 }
 
 function accountReply(accounts, { method, match, url, request, nextAccountId }) {
@@ -126,8 +154,15 @@ export const test = base.extend({
     let refreshGate
     const parent = parentFixtures()
     const accounts = accountFixtures()
+    const links = [
+      linkRecord(1001, accountId(2), accountId(1), 'Guardian'),
+      linkRecord(1002, accountId(2), accountId(5), 'Parent'),
+      linkRecord(1003, accountId(6), accountId(1), 'Family contact'),
+    ]
+    let nextLink = 1004
     let nextAccount = accounts.length + 1
     const accountCalls = []
+    const linkCalls = []
     const pendingReads = new Map()
     const gates = new Set()
     const calls = []
@@ -154,7 +189,8 @@ export const test = base.extend({
       const endpoint = url.href.startsWith(apiBase + '/') ? url.pathname.slice('/api/v1'.length) : ''
       const childId = childDashboard.exec(endpoint)?.[1]
       const accountMatch = accountEndpoint.exec(endpoint)
-      const readRole = accountMatch ? 'admin' : childId ? 'parent' : readRoles.get(endpoint)
+      const linkMatch = linkEndpoint.exec(endpoint)
+      const readRole = accountMatch || linkMatch ? 'admin' : childId ? 'parent' : readRoles.get(endpoint)
       const expectedMethod = readRole ? 'GET' : authEndpoints.get(endpoint)
       if (!expectedMethod) {
         unexpected.push(url.origin + url.pathname)
@@ -164,7 +200,7 @@ export const test = base.extend({
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: originHeaders })
       const allowedMethods = accountMatch
         ? accountMatch[2] ? ['GET', 'PATCH', 'DELETE'] : ['GET', 'POST']
-        : [expectedMethod]
+        : linkMatch ? linkMatch[1] ? ['DELETE'] : ['GET', 'POST'] : [expectedMethod]
       if (!allowedMethods.includes(method)) {
         unexpected.push(`${method} ${endpoint}`)
         return route.abort('blockedbyclient')
@@ -211,18 +247,21 @@ export const test = base.extend({
           '/parent/children': () => mockSuccess(parent.children(user)),
         }
         if (accountMatch) accountCalls.push({ method, path: endpoint })
-        const queue = pendingReads.get(accountMatch ? method + ' ' + endpoint : endpoint)
+        if (linkMatch) linkCalls.push({ method, path: endpoint })
+        const queue = pendingReads.get(accountMatch || linkMatch ? method + ' ' + endpoint : endpoint)
         const planned = queue?.[0]
         if (planned && !planned.untilCleared) queue.shift()
         const completed = planned && Promise.withResolvers()
         if (completed) planned.active.add(completed.promise)
-        const defaultReply = () => accountMatch
-          ? accountReply(accounts, { method, match: accountMatch, url, request,
+        const defaultReply = () => {
+          if (accountMatch) return accountReply(accounts, { method, match: accountMatch, url, request,
             nextAccountId: () => accountId(nextAccount++) })
-          : childId ? parent.missingEnrollment.has(childId)
-            ? mockFailure(404, 'NOT_FOUND')
-            : mockSuccess(parent.dashboard(childId))
-            : defaults[endpoint]()
+          if (linkMatch) return linkReply(links, accounts, { method, url, request, id: linkMatch[1],
+            nextLink: () => nextLink++ })
+          if (!childId) return defaults[endpoint]()
+          return parent.missingEnrollment.has(childId)
+            ? mockFailure(404, 'NOT_FOUND') : mockSuccess(parent.dashboard(childId))
+        }
         const reply = !planned?.reply || planned.reply.commit ? defaultReply() : planned.reply
         planned?.started.resolve()
         try {
@@ -284,6 +323,9 @@ export const test = base.extend({
         fail,
         nextRead,
         nextAccount: (method, path, reply, options) => nextRead(method + ' ' + path, reply, options),
+        nextLink: (method, path, reply, options) => nextRead(method + ' ' + path, reply, options),
+        linkCalls,
+        addLinkOptions: (extra) => accounts.push(...extra),
         accountCalls,
         parent,
         count: (endpoint) => calls.filter((call) => call === endpoint).length,
