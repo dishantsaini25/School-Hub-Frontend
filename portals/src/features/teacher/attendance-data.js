@@ -13,9 +13,10 @@ export function isCalendarDate(value) {
 }
 
 export function validAttendanceScope(scope, today = todayIST()) {
-  return [scope.classId, scope.sectionId, scope.subjectId].every(isId) &&
+  return [scope.classId, scope.sectionId].every(isId) &&
     isCalendarDate(scope.date) && scope.date <= today &&
-    Number.isInteger(scope.period) && scope.period >= 1 && scope.period <= 8
+    Number.isInteger(scope.period) && scope.period >= 0 && scope.period <= 8 &&
+    (scope.period === 0 ? scope.subjectId === undefined : isId(scope.subjectId))
 }
 
 const invalidResponse = () => { throw new ApiError('INVALID_RESPONSE') }
@@ -46,16 +47,35 @@ export function parseAttendance(data) {
   const slots = new Set()
   return data.map((row) => {
     if (!isRecord(row)) invalidResponse()
-    const { _id, studentId, sectionId, subjectId, date, period, status, markedBy } = row
+    const { _id, studentId, sectionId, subjectId, date, period, status, markedBy, revision } = row
     const slot = `${studentId}/${date}/${period}`
     if (![_id, studentId, sectionId, markedBy].every(isId) || ids.has(_id) || slots.has(slot) ||
         !isCalendarDate(date) || !Number.isInteger(period) || period < 0 || period > 8 ||
         (period === 0 ? subjectId !== undefined : !isId(subjectId)) ||
-        !attendanceStatuses.includes(status) || row.archived === true) invalidResponse()
+        !attendanceStatuses.includes(status) || row.archived === true ||
+        (revision !== undefined && !isAttendanceRevision(revision))) invalidResponse()
     ids.add(_id)
     slots.add(slot)
-    return { _id, studentId, sectionId, subjectId, date, period, status, markedBy }
+    return { _id, studentId, sectionId, subjectId, date, period, status, markedBy, revision }
   })
+}
+
+export const isAttendanceRevision = (value) => Number.isSafeInteger(value) && value >= 0
+
+export function correctionPayload(record, status, reason) {
+  const text = reason.trim()
+  if (!isAttendanceRevision(record.revision) || !attendanceStatuses.includes(status) || !text || text.length > 180) {
+    throw new ApiError('INVALID')
+  }
+  return { status, reason: text, expectedRevision: record.revision }
+}
+
+export function validateCorrectedAttendance(data, record, payload) {
+  const [updated] = parseAttendance([data])
+  if (updated._id !== record._id || updated.studentId !== record.studentId || updated.markedBy !== record.markedBy ||
+      !matchesAttendanceScope(updated, record) || updated.status !== payload.status ||
+      updated.revision !== payload.expectedRevision + 1) invalidResponse()
+  return updated
 }
 
 export function matchesAttendanceScope(record, scope) {
@@ -119,7 +139,8 @@ export function buildAttendancePayload(scope, roster, recorded, entries, today =
     seen.add(entry.studentId)
   }
   const { sectionId, subjectId, date, period } = scope
-  return { sectionId, subjectId, date, period, entries: entries.map(({ studentId, status }) => ({ studentId, status })) }
+  return { sectionId, ...(period === 0 ? {} : { subjectId }), date, period,
+    entries: entries.map(({ studentId, status }) => ({ studentId, status })) }
 }
 
 export function validateCreatedAttendance(data, payload) {
