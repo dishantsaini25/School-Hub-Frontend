@@ -5,6 +5,7 @@ import WorkflowPlaceholder from '../../shared/components/common/WorkflowPlacehol
 import { navigation } from '../../shared/config/navigation.js'
 import RoleRoute from '../../shared/components/common/RoleRoute.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
+import ProfilePage from './pages/ProfilePage.jsx'
 
 export default function StudentRoutes() {
   return (
@@ -12,7 +13,10 @@ export default function StudentRoutes() {
       <Route element={<RoleRoute role="student"><StudentLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
         {navigation.student.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
-          <Route key={path} path={path} element={<WorkflowPlaceholder title={label} />} />
+          <Route key={path} path={path} element={path === 'profile'
+            ? <ProfilePage />
+            : <WorkflowPlaceholder title={label} />}
+          />
         ))}
       </Route>
       <Route path="*" element={<NotFoundPage />} />
