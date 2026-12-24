@@ -1,5 +1,5 @@
 import { expect, mockPassword, test } from './fixtures/mock-api.js'
-import { dashboardHeading, logIn } from './helpers/portal.js'
+import { dashboardHeading, logIn, signInButton } from './helpers/portal.js'
 
 test('SPA transitions during a held refresh share the tab restoration', async ({ page, mock }) => {
   await page.goto('/login')
@@ -39,7 +39,56 @@ test('same-context tabs displace, take over and recover after owner closure', as
   await expect(dashboardHeading(page, 'teacher')).toHaveCount(0)
   expect(mock.count('/auth/refresh')).toBe(refreshes + 1)
   await second.close()
+  await expect.poll(() => page.evaluate(async () => {
+    const { held } = await globalThis.navigator.locks.query()
+    return held.some(({ name }) => name === 'schoolhub.portal.owner')
+  })).toBe(false)
   await page.reload()
   await expect(dashboardHeading(page, 'teacher')).toBeVisible()
   expect(mock.count('/auth/refresh')).toBe(refreshes + 2)
+})
+
+test('a busy startup can retry from the sign-in screen after the transition lock is released', async ({ context, page, mock }) => {
+  const holder = await context.newPage()
+  await holder.goto('/unknown')
+  await holder.evaluate(() => new Promise((locked) => {
+    void globalThis.navigator.locks.request('schoolhub.portal.transition', () => {
+      locked()
+      return new Promise(() => {})
+    })
+  }))
+
+  await page.goto('/login')
+  await expect(page.getByRole('alert')).toHaveText('Another tab is finishing a session operation. Try again.')
+  expect(mock.count('/auth/refresh')).toBe(0)
+  await page.getByRole('button', { name: 'Retry session check' }).press('Enter')
+  await expect(page.getByRole('button', { name: 'Checking session…' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Checking session…' }).press('Enter')
+  await holder.close()
+  await expect(signInButton(page)).toBeEnabled()
+  expect(mock.count('/auth/refresh')).toBe(1)
+  expect(mock.count('/auth/login')).toBe(0)
+})
+
+test('leaving the sign-in route lets a dispatched login settle without publishing identity', async ({ page, mock }) => {
+  await page.goto('/unknown')
+  const home = page.getByRole('link', { name: 'Go to the portal' })
+  await home.click()
+  await expect(signInButton(page)).toBeEnabled()
+  const release = mock.pauseLogin()
+  await logIn(page, 'admin@school.test', mockPassword)
+  await expect.poll(() => mock.count('/auth/login')).toBe(1)
+  await page.goBack()
+  await expect(home).toBeVisible()
+  const operation = () => page.evaluate(() => localStorage.getItem('schoolhub.portal.unresolved'))
+  expect(await operation()).not.toBeNull()
+  release()
+  await expect.poll(operation).toBeNull()
+  await page.goForward()
+  await expect(signInButton(page)).toBeEnabled()
+  await expect(dashboardHeading(page, 'admin')).toHaveCount(0)
+  expect(mock.count('/auth/me')).toBe(0)
+  await page.reload()
+  await expect(signInButton(page)).toBeEnabled()
+  expect(mock.count('/auth/refresh')).toBe(1)
 })

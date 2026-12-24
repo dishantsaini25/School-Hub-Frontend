@@ -1,5 +1,5 @@
 import { Eye, EyeOff } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { Navigate } from 'react-router-dom'
 import { authService } from '../../../app/store.js'
@@ -14,7 +14,10 @@ export default function LoginPage() {
   const [pending, setPending] = useState(null)
   const [validation, setValidation] = useState({})
   const submitting = useRef(false)
+  const loginRequest = useRef(null)
   const dashboard = status === 'authenticated' && navigation[user?.role]?.dashboard
+
+  useEffect(() => () => loginRequest.current?.abort(), [])
 
   async function run(kind, action) {
     if (submitting.current) return
@@ -46,7 +49,15 @@ export default function LoginPage() {
     }
     setPassword('')
     setVisible(false)
-    void run('login', () => authService.login({ email: address, password }))
+    void run('login', async () => {
+      const controller = new AbortController()
+      loginRequest.current = controller
+      try {
+        await authService.login({ email: address, password }, { signal: controller.signal })
+      } finally {
+        loginRequest.current = null
+      }
+    })
   }
 
   if (dashboard) return <Navigate to={dashboard} replace />
@@ -105,7 +116,13 @@ export default function LoginPage() {
           </button>
         </form>
       ) : (
-        <SessionStatus status={status} error={error} onTakeover={() => void run('takeover', () => authService.takeover())} />
+        <SessionStatus
+          status={status}
+          error={error}
+          onTakeover={() => void run('takeover', () => authService.takeover())}
+          onRetry={() => void run('retry', () => authService.retryCoordination())}
+          retrying={pending === 'retry'}
+        />
       )}
     </section>
   )
