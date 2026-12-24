@@ -52,7 +52,7 @@ const readRoles = new Map([
   ['/parent/children', 'parent'],
 ])
 const childDashboard = /^\/parent\/children\/([a-f0-9]{24})\/dashboard$/
-const accountEndpoint = /^\/admin\/(users|students|teachers|parents)(?:\/([a-f0-9]{24}))?$/
+const accountEndpoint = /^\/admin\/(users|students|teachers|parents)(?:\/([^/]+)(\/restore)?)?$/
 const linkEndpoint = /^\/admin\/parent-links(?:\/([a-f0-9]{24}))?$/
 const accountRoles = { students: 'student', teachers: 'teacher', parents: 'parent' }
 const accountTime = '2026-12-15T10:00:00.000Z'
@@ -77,7 +77,8 @@ function accountFixtures() {
     return {
       _id: accountId(index + 1), name: 'Account ' + suffix,
       role: rolesByIndex[index % rolesByIndex.length], email: 'account' + suffix + '@school.test',
-      code: 'CODE-' + suffix, archived: false, createdAt: accountTime, updatedAt: accountTime,
+      code: 'CODE-' + suffix, archived: false,
+      createdAt: new Date(Date.parse(accountTime) - index * 1000).toISOString(), updatedAt: accountTime,
     }
   })
 }
@@ -109,10 +110,10 @@ function linkReply(links, accounts, { method, url, request, id, nextLink }) {
   return { status: 201, body: success(created) }
 }
 
-function paginatedReply(rows, url) {
+function paginatedReply(rows, url, extras = []) {
   const page = Number(url.searchParams.get('page') ?? 1)
   const limit = Number(url.searchParams.get('limit') ?? 25)
-  if ([...url.searchParams.keys()].some((key) => !['page', 'limit'].includes(key)) ||
+  if ([...url.searchParams.keys()].some((key) => !['page', 'limit', ...extras].includes(key)) ||
       !Number.isInteger(page) || page < 1 || page > 10000 ||
       !Number.isInteger(limit) || limit < 1 || limit > 100) return mockFailure(400, 'INVALID')
   const start = (page - 1) * limit
@@ -123,20 +124,66 @@ function paginatedReply(rows, url) {
   }
 }
 
-function accountReply(accounts, { method, match, url, request, nextAccountId }) {
-  const [, scope, id] = match
+const rolesForAccounts = ['admin', 'teacher', 'student', 'parent']
+const accountStates = ['active', 'archived', 'all']
+const accountOrders = {
+  newest: ['createdAt', -1], oldest: ['createdAt', 1], nameAsc: ['name', 1], nameDesc: ['name', -1],
+}
+const accountEmail = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
+const accountText = (value) => typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 180
+const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
+
+function accountReply(accounts, { method, match, url, request, nextAccountId, actor, links }) {
+  const [, scope, id, restore] = match
   const role = accountRoles[scope]
-  const active = accounts.filter((account) => !account.archived && (!role || account.role === role))
-  const account = id && active.find((row) => row._id === id)
-  if (id && !account) return mockFailure(404, 'NOT_FOUND')
-  if (method === 'GET') return id ? mockSuccess(account) : paginatedReply(active, url)
-  const body = request.postDataJSON()
-  if (method === 'DELETE') {
-    if (Object.keys(body).length !== 1 || typeof body.reason !== 'string' || !body.reason.trim()) {
+  const params = url.searchParams
+  if (id && !/^[a-f0-9]{24}$/.test(id)) return mockFailure(400, 'INVALID')
+  if (method === 'GET') {
+    const extras = id ? ['status'] : ['status', 'q', 'sort', ...(!role ? ['role'] : [])]
+    const keys = [...params.keys()]
+    const allowed = id ? extras : [...extras, 'page', 'limit']
+    const status = params.get('status') ?? 'active'
+    const order = params.get('sort') ?? 'newest'
+    const requestedRole = params.get('role')
+    const q = params.get('q')?.trim()
+    if (keys.some((key) => !allowed.includes(key)) || keys.length !== new Set(keys).size ||
+        !accountStates.includes(status) || !Object.hasOwn(accountOrders, order) ||
+        (requestedRole !== null && !rolesForAccounts.includes(requestedRole)) ||
+        (q !== undefined && !accountText(q))) {
       return mockFailure(400, 'INVALID')
     }
-    if (account._id === accountId(1)) return mockFailure(409, 'CONFLICT')
-    Object.assign(account, { archived: true, archiveReason: body.reason })
+    const effectiveRole = role ?? requestedRole
+    const rows = accounts.filter((row) => (!effectiveRole || row.role === effectiveRole) &&
+      (status === 'all' || row.archived === (status === 'archived')) &&
+      (q === undefined || row.name.toLowerCase().startsWith(q.toLowerCase()) ||
+        row.email === q.toLowerCase() || row.code === q))
+    if (id) {
+      const account = rows.find((row) => row._id === id)
+      return account ? mockSuccess(account) : mockFailure(404, 'NOT_FOUND')
+    }
+    const [key, direction] = accountOrders[order]
+    rows.sort((a, b) => direction * (compare(a[key], b[key]) || compare(a._id, b._id)))
+    return paginatedReply(rows, url, extras)
+  }
+
+  const body = request.postDataJSON() ?? {}
+  if (url.search || typeof body !== 'object' || Array.isArray(body)) return mockFailure(400, 'INVALID')
+  const account = id && accounts.find((row) => row._id === id && (!role || row.role === role) &&
+    (restore || !row.archived))
+  if (restore || method === 'DELETE') {
+    if (Object.keys(body).length !== 1 || !accountText(body.reason)) return mockFailure(400, 'INVALID')
+    if (!account || (restore && role)) return mockFailure(404, 'NOT_FOUND')
+    if (restore) {
+      if (!account.archived) return mockFailure(409, 'CONFLICT')
+      account.archived = false
+      delete account.archiveReason
+    } else {
+      const linked = links.some((link) => !link.archived && [link.parentId, link.studentId].includes(id))
+      if (actor._id === id || linked || academicRows.get('/admin/sections').some((section) => section.classTeacherId === id)) {
+        return mockFailure(409, 'CONFLICT')
+      }
+      Object.assign(account, { archived: true, archiveReason: body.reason.trim() })
+    }
     return mockSuccess(account)
   }
 
@@ -147,14 +194,23 @@ function accountReply(accounts, { method, match, url, request, nextAccountId }) 
     if (!role) allowed.push('role')
   }
   if (!Object.keys(body).length || Object.keys(body).some((key) => !allowed.includes(key)) ||
-      (creating && (!body.name || !body.email || typeof body.password !== 'string' ||
-        !['student', 'teacher', 'parent', 'admin'].includes(role ?? body.role)))) {
+      (creating && (!accountText(body.name) || typeof body.email !== 'string' ||
+        typeof body.password !== 'string' || body.password.length < 12 ||
+        new globalThis.TextEncoder().encode(body.password).length > 72 ||
+        !rolesForAccounts.includes(role ?? body.role))) ||
+      (Object.hasOwn(body, 'name') && !accountText(body.name)) ||
+      (Object.hasOwn(body, 'email') && (typeof body.email !== 'string' || body.email.length > 160 || !accountEmail.test(body.email))) ||
+      (Object.hasOwn(body, 'code') && !accountText(body.code)) ||
+      (Object.hasOwn(body, 'phone') && (typeof body.phone !== 'string' || !/^\d{10}$/.test(body.phone)))) {
     return mockFailure(400, 'INVALID')
   }
+  if (id && !account) return mockFailure(404, 'NOT_FOUND')
   const accountRole = account?.role ?? role ?? body.role
-  if (accounts.some((row) => row !== account && (row.email === body.email ||
-      (body.code && row.role === accountRole && row.code === body.code)))) return mockFailure(409, 'CONFLICT')
-  const { name, email, code, phone } = body
+  const { name, email, code, phone } = {
+    name: body.name?.trim(), email: body.email?.toLowerCase(), code: body.code?.trim(), phone: body.phone,
+  }
+  if (accounts.some((row) => row !== account && (row.email === email ||
+      (code && row.role === accountRole && row.code === code)))) return mockFailure(409, 'CONFLICT')
   const profile = Object.fromEntries(Object.entries({ name, email, code, phone }).filter(([, value]) => value !== undefined))
   if (!creating) return mockSuccess(Object.assign(account, profile))
   const created = { ...profile, _id: nextAccountId(), role: accountRole, archived: false,
@@ -216,7 +272,7 @@ export const test = base.extend({
       const method = request.method()
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: originHeaders })
       const allowedMethods = accountMatch
-        ? accountMatch[2] ? ['GET', 'PATCH', 'DELETE'] : ['GET', 'POST']
+        ? accountMatch[3] ? ['POST'] : accountMatch[2] ? ['GET', 'PATCH', 'DELETE'] : ['GET', 'POST']
         : linkMatch ? linkMatch[1] ? ['DELETE'] : ['GET', 'POST'] : [expectedMethod]
       if (!allowedMethods.includes(method)) {
         unexpected.push(`${method} ${endpoint}`)
@@ -271,7 +327,7 @@ export const test = base.extend({
         const completed = planned && Promise.withResolvers()
         if (completed) planned.active.add(completed.promise)
         const defaultReply = () => {
-          if (accountMatch) return accountReply(accounts, { method, match: accountMatch, url, request,
+          if (accountMatch) return accountReply(accounts, { method, match: accountMatch, url, request, actor: user, links,
             nextAccountId: () => accountId(nextAccount++) })
           if (linkMatch) return linkReply(links, accounts, { method, url, request, id: linkMatch[1],
             nextLink: () => nextLink++ })

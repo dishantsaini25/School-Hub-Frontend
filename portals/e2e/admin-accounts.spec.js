@@ -36,6 +36,14 @@ function called(mock, method, path) {
   return mock.accountCalls.filter((call) => call.method === method && call.path === path).length
 }
 
+function accountFixture(index, fields = {}) {
+  return {
+    _id: id(index), name: 'Fixture ' + index, email: `fixture${index}@school.test`,
+    role: 'student', archived: false, createdAt: '2026-12-15T10:00:00.000Z',
+    updatedAt: '2026-12-15T10:00:00.000Z', ...fields,
+  }
+}
+
 test('navigates as admin, paginates on the server and uses each scoped collection', async ({ page, mock }) => {
   await openAccounts(page)
   await expect(page.getByRole('link', { name: 'Accounts' })).toHaveAttribute('aria-current', 'page')
@@ -87,6 +95,113 @@ test('ignores a delayed scope response and handles an empty list', async ({ page
   await old.settled
   await expect(page.getByRole('heading', { name: 'No active accounts' })).toBeVisible()
   await expect(row(page, 'Account 01')).toHaveCount(0)
+})
+
+test('debounces trimmed search, resets pages and rejects oversized queries without navigating', async ({ page, mock }) => {
+  await openAccounts(page)
+  await page.getByLabel('Rows per page').selectOption('10')
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(row(page, 'Account 11')).toBeVisible()
+  await page.clock.install({ time: new Date('2026-12-24T10:00:00Z') })
+  await page.clock.pauseAt('2026-12-24T10:00:01Z')
+  const search = page.getByRole('searchbox', { name: 'Search accounts' })
+  const baseline = called(mock, 'GET', users)
+  await search.fill('A')
+  await expect(page.getByText('Loading rows')).toBeVisible()
+  await page.clock.runFor(200)
+  await search.fill('  aCcOuNt 0  ')
+  await page.clock.runFor(299)
+  expect(called(mock, 'GET', users)).toBe(baseline)
+  const query = requestFor(page, 'GET', users + '?page=1&limit=10&q=aCcOuNt+0')
+  await page.clock.runFor(1)
+  await query
+  await expect(page.getByRole('navigation', { name: 'Account pages' })).toContainText('9 items · Page 1 of 1')
+  expect(called(mock, 'GET', users)).toBe(baseline + 1)
+
+  await search.fill('a'.repeat(181))
+  await expect(page.getByText('Enter at most 180 characters.')).toBeVisible()
+  await page.clock.runFor(600)
+  expect(called(mock, 'GET', users)).toBe(baseline + 1)
+  const cleared = requestFor(page, 'GET', users + '?page=1&limit=10')
+  await search.fill('  ')
+  await page.clock.runFor(300)
+  await cleared
+  await expect(page.getByRole('navigation', { name: 'Account pages' })).toContainText('11 items · Page 1 of 2')
+  expect(new URL(page.url()).search).toBe('')
+  await page.clock.resume()
+})
+
+test('cancels an obsolete search and ignores its delayed error', async ({ page, mock }) => {
+  await openAccounts(page)
+  await expect(row(page, 'Account 01')).toBeVisible()
+  const delayed = mock.nextAccount('GET', users, mockFailure(500, 'INTERNAL'), { pause: true })
+  const search = page.getByRole('searchbox', { name: 'Search accounts' })
+  await search.fill('Account 01')
+  await delayed.started
+  const cancelled = page.waitForEvent('requestfailed', {
+    predicate: (request) => new URL(request.url()).searchParams.get('q') === 'Account 01',
+  })
+  await search.fill('CODE-03')
+  await cancelled
+  await expect(row(page, 'Account 03')).toBeVisible()
+  delayed.release()
+  await delayed.settled
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(row(page, 'Account 01')).toHaveCount(0)
+})
+
+test('shows archived and all visibility, filters by role only in users and checks archived detail', async ({ page, mock }) => {
+  mock.addLinkOptions([accountFixture(30, { archived: true, archiveReason: 'End of term' })])
+  await openAccounts(page)
+  await expect(row(page, 'Account 01')).toBeVisible()
+  await expect(row(page, 'Fixture 30')).toHaveCount(0)
+  const status = page.getByLabel('Account status')
+  await status.selectOption('all')
+  await expect(row(page, 'Fixture 30')).toContainText('Archived')
+  await expect(row(page, 'Account 01')).toContainText('Active')
+  await page.getByLabel('Filter by role').selectOption('parent')
+  await expect(row(page, 'Account 02')).toBeVisible()
+  await expect(row(page, 'Fixture 30')).toHaveCount(0)
+  await scope(page).selectOption('students')
+  await expect(page.getByLabel('Filter by role')).toHaveCount(0)
+  await expect(row(page, 'Fixture 30')).toBeVisible()
+  await status.selectOption('archived')
+  await expect(row(page, 'Account 01')).toHaveCount(0)
+  await expect(row(page, 'Fixture 30').getByRole('button', { name: /Edit|Archive/ })).toHaveCount(0)
+  const detail = requestFor(page, 'GET', '/admin/students/' + id(30) + '?status=archived')
+  await page.getByRole('button', { name: 'View details for Fixture 30' }).click()
+  await detail
+  await expect(form(page).getByText('End of term')).toBeVisible()
+  await page.keyboard.press('Escape')
+  const options = requestFor(page, 'GET', '/admin/students?page=1&limit=100')
+  await page.getByRole('link', { name: 'Parent links', exact: true }).click()
+  await options
+  await page.getByRole('button', { name: 'Add link' }).click()
+  const student = form(page).getByRole('combobox', { name: /^Student/ })
+  await expect(student.getByRole('option', { name: /Account 01/ })).toHaveCount(1)
+  await expect(student.getByRole('option', { name: /Fixture 30/ })).toHaveCount(0)
+})
+
+test('requests each sort and displays the server ID tie-breaker', async ({ page, mock }) => {
+  mock.addLinkOptions([
+    accountFixture(30, { name: 'Sort Zulu' }),
+    accountFixture(31, { name: 'Sort Alpha' }),
+    accountFixture(32, { name: 'Sort Alpha' }),
+  ])
+  await openAccounts(page)
+  await page.getByRole('searchbox', { name: 'Search accounts' }).fill('Sort ')
+  const searchRows = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: /^Sort/ }) })
+  const emails = searchRows.getByRole('cell').filter({ hasText: /^fixture\d+@school\.test$/ })
+  const expectOrder = (order) => expect(emails).toHaveText(order.map((index) => `fixture${index}@school.test`))
+  await expectOrder([32, 31, 30])
+  for (const [sort, order] of [
+    ['oldest', [30, 31, 32]], ['nameAsc', [31, 32, 30]], ['nameDesc', [30, 32, 31]], ['newest', [32, 31, 30]],
+  ]) {
+    const next = requestFor(page, 'GET', users + '?page=1&limit=25' + (sort === 'newest' ? '' : '&sort=' + sort) + '&q=Sort')
+    await page.getByLabel('Sort accounts').selectOption(sort)
+    await next
+    await expectOrder(order)
+  }
 })
 
 test('retries a malformed list and loads actual detail with a not-found state', async ({ page, mock }) => {
@@ -216,7 +331,109 @@ test('preserves an archive dependency conflict and recovers after archiving the 
   expect(called(mock, 'DELETE', users + '/' + id(11))).toBe(1)
 })
 
+test('validates a restore reason, submits once to the generic route and refreshes the archived view', async ({ page, mock }) => {
+  mock.addLinkOptions([accountFixture(30, { archived: true })])
+  await openAccounts(page)
+  await scope(page).selectOption('students')
+  const status = page.getByLabel('Account status')
+  await status.selectOption('archived')
+  await page.getByRole('button', { name: 'Restore Fixture 30' }).click()
+  const dialog = form(page)
+  await expect(dialog.getByText(/Previous sessions and related archived records stay inactive/)).toBeVisible()
+  const reason = dialog.getByLabel('Restore reason')
+  const submit = dialog.getByRole('button', { name: 'Restore account', exact: true })
+  const path = users + '/' + id(30) + '/restore'
+  await submit.click()
+  await expect(reason).toHaveAttribute('aria-invalid', 'true')
+  await reason.fill('x'.repeat(181))
+  await submit.click()
+  await expect(reason).toHaveAttribute('aria-invalid', 'true')
+  expect(called(mock, 'POST', path)).toBe(0)
+
+  await reason.fill('  Reviewed and approved  ')
+  const held = mock.nextAccount('POST', path, undefined, { pause: true })
+  const posted = requestFor(page, 'POST', path)
+  await submit.click()
+  await held.started
+  expect((await posted).postDataJSON()).toEqual({ reason: 'Reviewed and approved' })
+  await expect(submit).toBeDisabled()
+  await expect(row(page, 'Fixture 30')).toContainText('Archived')
+  await dialog.locator('form').evaluate((element) => element.requestSubmit())
+  expect(called(mock, 'POST', path)).toBe(1)
+  held.release()
+  await expect(dialog).toHaveCount(0)
+  await expect(status).toHaveValue('archived')
+  await expect(page.getByRole('heading', { name: 'No archived accounts' })).toBeVisible()
+  await status.selectOption('active')
+  await expect(row(page, 'Fixture 30')).toContainText('Active')
+  await expect(row(page, 'Fixture 30').getByRole('button', { name: 'Edit Fixture 30' })).toBeVisible()
+  expect(called(mock, 'POST', path)).toBe(1)
+})
+
+test('shows restore conflicts and unavailable accounts without changing the row', async ({ page, mock }) => {
+  mock.addLinkOptions([accountFixture(30, { archived: true })])
+  await openAccounts(page)
+  await page.getByLabel('Account status').selectOption('archived')
+  await page.getByRole('button', { name: 'Restore Fixture 30' }).click()
+  const dialog = form(page)
+  const reason = dialog.getByLabel('Restore reason')
+  const submit = dialog.getByRole('button', { name: 'Restore account', exact: true })
+  const path = users + '/' + id(30) + '/restore'
+  await reason.fill('Review complete')
+  mock.nextAccount('POST', path, mockFailure(409, 'CONFLICT'))
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('Restore blocked')
+  await expect(reason).toHaveValue('Review complete')
+  mock.nextAccount('POST', path, mockFailure(404, 'NOT_FOUND'))
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toContainText('not found')
+  await expect(row(page, 'Fixture 30')).toContainText('Archived')
+  expect(called(mock, 'POST', path)).toBe(2)
+})
+
+test('reconciles uncertain restore with all-status details and requires acknowledgement for another attempt', async ({ page, mock }) => {
+  const archived = accountFixture(30, { archived: true, archiveReason: 'Earlier archive' })
+  mock.addLinkOptions([archived])
+  await openAccounts(page)
+  await scope(page).selectOption('students')
+  const status = page.getByLabel('Account status')
+  await status.selectOption('archived')
+  const path = users + '/' + id(30) + '/restore'
+  const details = '/admin/students/' + id(30) + '?status=all'
+  const action = page.getByRole('button', { name: 'Restore Fixture 30' })
+  mock.nextAccount('POST', path, mockSuccess({ ...archived, role: 'teacher', archived: false }))
+  await action.click()
+  const dialog = form(page)
+  const reason = dialog.getByLabel('Restore reason')
+  const submit = dialog.getByRole('button', { name: 'Restore account', exact: true })
+  await reason.fill('Review complete')
+  const first = requestFor(page, 'GET', details)
+  await submit.click()
+  await first
+  await expect(dialog.getByText(/still archived.*outcome remains unconfirmed/)).toBeVisible()
+  await expect(submit).toHaveCount(0)
+  expect(called(mock, 'POST', path)).toBe(1)
+  await dialog.getByRole('button', { name: 'Close and review accounts' }).click()
+  await action.click()
+  await reason.fill('Review confirmed')
+  await expect(submit).toBeDisabled()
+  await dialog.getByRole('checkbox', { name: /I acknowledge/ }).check()
+  mock.nextAccount('POST', path, { commit: true, disconnect: true })
+  const second = requestFor(page, 'GET', details)
+  await submit.click()
+  await second
+  await expect(dialog.getByText(/currently active.*original restore outcome remains unconfirmed/)).toBeVisible()
+  await expect(submit).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close and review accounts' }).click()
+  await expect(page.getByRole('heading', { name: 'No archived accounts' })).toBeVisible()
+  await expect(status).toHaveValue('archived')
+  expect(called(mock, 'POST', path)).toBe(2)
+})
+
 test('reconciles a committed create after disconnect and blocks duplicate submission', async ({ page, mock }) => {
+  mock.addLinkOptions([accountFixture(30, {
+    name: 'uncertain@school.test namesake', role: 'parent', createdAt: '2026-12-16T10:00:00.000Z',
+  })])
   await openAccounts(page)
   const pending = mock.nextAccount('POST', users, { commit: true, disconnect: true }, { pause: true })
   const dialog = await fillCreate(page, 'Possibly created', 'uncertain@school.test')
@@ -228,7 +445,9 @@ test('reconciles a committed create after disconnect and blocks duplicate submis
   await page.keyboard.press('Escape')
   await expect(dialog).toBeVisible()
   expect(called(mock, 'POST', users)).toBe(1)
+  const search = requestFor(page, 'GET', users + '?page=1&limit=100&status=all&q=uncertain%40school.test&role=parent')
   pending.release()
+  await search
   await expect(dialog.getByRole('alert')).toContainText('Outcome unconfirmed')
   await expect(dialog.getByText(/with the submitted email was found/)).toBeVisible()
   await expect(dialog.getByLabel('Password')).toHaveValue('')
@@ -239,11 +458,26 @@ test('reconciles a committed create after disconnect and blocks duplicate submis
   expect(called(mock, 'POST', users)).toBe(1)
 })
 
+test('does not infer creation from an exact email with different submitted fields', async ({ page, mock }) => {
+  mock.addLinkOptions([
+    accountFixture(30, { role: 'parent', email: 'existing@school.test', name: 'Different person' }),
+    accountFixture(31, { role: 'parent', code: 'existing@school.test', name: 'Proposed account' }),
+  ])
+  await openAccounts(page)
+  mock.nextAccount('POST', users, mockSuccess({ name: 'Malformed success' }))
+  const dialog = await fillCreate(page, 'Proposed account', 'EXISTING@school.test')
+  await dialog.getByRole('combobox', { name: /^Role/ }).selectOption('parent')
+  await dialog.getByRole('button', { name: 'Create account' }).click()
+  await expect(dialog.getByText(/search did not establish a matching account/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Create account' })).toHaveCount(0)
+  expect(called(mock, 'POST', users)).toBe(1)
+})
+
 test('reconciles committed edit and archive responses without repeating the writes', async ({ page, mock }) => {
   await openAccounts(page)
-  const path = users + '/' + id(2)
+  const path = users + '/' + id(10)
   mock.nextAccount('PATCH', path, { commit: true, disconnect: true })
-  await page.getByRole('button', { name: 'Edit Account 02' }).click()
+  await page.getByRole('button', { name: 'Edit Account 10' }).click()
   const dialog = form(page)
   await dialog.getByLabel('Name').fill('Updated through reconnect')
   await dialog.getByRole('button', { name: 'Save changes' }).click()
@@ -257,8 +491,10 @@ test('reconciles committed edit and archive responses without repeating the writ
   await dialog.getByLabel('Archive reason').fill('Completed')
   await expect(dialog.getByRole('button', { name: 'Archive account', exact: true })).toBeDisabled()
   await dialog.getByRole('checkbox', { name: /I acknowledge/ }).check()
+  const details = requestFor(page, 'GET', path + '?status=all')
   await dialog.getByRole('button', { name: 'Archive account', exact: true }).click()
-  await expect(dialog.getByText(/unavailable in active details and absent from the checked list page/)).toBeVisible()
+  await details
+  await expect(dialog.getByText(/currently archived.*original archive outcome remains unconfirmed/)).toBeVisible()
   await dialog.getByRole('button', { name: 'Close and review accounts' }).click()
   await expect(row(page, 'Updated through reconnect')).toHaveCount(0)
   expect(called(mock, 'DELETE', path)).toBe(1)
@@ -336,7 +572,7 @@ test('rejects inconsistent update and archive successes and remembers the accoun
   await dialog.getByRole('checkbox', { name: /I acknowledge/ }).check()
   await archive.click()
   await expect(dialog.getByRole('alert')).toContainText('Outcome unconfirmed')
-  await expect(dialog.getByText(/active records did not confirm/)).toBeVisible()
+  await expect(dialog.getByText(/still active.*outcome remains unconfirmed/)).toBeVisible()
   await expect(archive).toHaveCount(0)
   expect(called(mock, 'PATCH', path)).toBe(1)
   expect(called(mock, 'DELETE', scopedPath)).toBe(1)

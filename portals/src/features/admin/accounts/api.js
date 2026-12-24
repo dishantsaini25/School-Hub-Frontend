@@ -8,6 +8,9 @@ export const accountScopes = Object.freeze({
   parents: { path: '/admin/parents', label: 'Parents', role: 'parent' },
 })
 export const accountRoles = ['admin', 'teacher', 'student', 'parent']
+export const accountStatuses = ['active', 'archived', 'all']
+export const accountSorts = ['newest', 'oldest', 'nameAsc', 'nameDesc']
+export const accountSearchLimit = 180
 const fields = ['name', 'email', 'code', 'phone']
 const idPattern = /^[a-f0-9]{24}$/
 const emailPattern = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
@@ -66,12 +69,15 @@ export function accountPayload(scope, values, original) {
   return { data, errors }
 }
 
-export function archivePayload(value) {
+function reasonPayload(value, action) {
   const reason = value.trim()
   return isText(reason)
     ? { data: { reason }, errors: {} }
-    : { data: {}, errors: { reason: 'Enter an archive reason of 1 to 180 characters.' } }
+    : { data: {}, errors: { reason: `Enter a reason of 1 to 180 characters to ${action} this account.` } }
 }
+
+export const archivePayload = (value) => reasonPayload(value, 'archive')
+export const restorePayload = (value) => reasonPayload(value, 'restore')
 
 function isTimestamp(value) {
   if (typeof value !== 'string') return false
@@ -79,19 +85,21 @@ function isTimestamp(value) {
   return Number.isFinite(date.getTime()) && date.toISOString() === value
 }
 
-export function validateAccount(value, scope, { archived = false, id } = {}) {
-  const expectedRole = collection(scope).role
+export function validateAccount(value, scope, { archived = false, id, status, role: expectedRole } = {}) {
+  const scopedRole = collection(scope).role
   if (!isRecord(value)) throw new ApiError('INVALID_RESPONSE')
-  const { _id, name, email, role, code, phone, archiveReason, createdAt, updatedAt } = value
+  const { _id, name, email, role, code, phone, archiveReason, createdAt, updatedAt, archived: isArchived } = value
+  const expectedArchive = status === undefined ? archived : status === 'archived'
   if (!isId(_id) || (id !== undefined && _id !== id) || !isText(name) || !isEmail(email) ||
-      !accountRoles.includes(role) || (expectedRole && role !== expectedRole) || value.archived !== archived ||
+      !accountRoles.includes(role) || (scopedRole && role !== scopedRole) || (expectedRole && role !== expectedRole) ||
+      typeof isArchived !== 'boolean' || (status !== 'all' && isArchived !== expectedArchive) ||
       !isTimestamp(createdAt) || !isTimestamp(updatedAt) ||
       (Object.hasOwn(value, 'code') && !isText(code)) || (Object.hasOwn(value, 'phone') && !isPhone(phone)) ||
-      ((archived || Object.hasOwn(value, 'archiveReason')) && !isText(archiveReason))) {
+      (Object.hasOwn(value, 'archiveReason') && !isText(archiveReason))) {
     throw new ApiError('INVALID_RESPONSE')
   }
   return {
-    _id, name, email, role, archived, createdAt, updatedAt,
+    _id, name, email, role, archived: isArchived, createdAt, updatedAt,
     ...(code === undefined ? {} : { code }),
     ...(phone === undefined ? {} : { phone }),
     ...(archiveReason === undefined ? {} : { archiveReason }),
@@ -105,14 +113,29 @@ export function validateAccountPage(response, scope, requested) {
   if (!within(page, 1, 10000) || !within(limit, 1, 100) || !within(total, 0, Number.MAX_SAFE_INTEGER) ||
       totalPages !== Math.ceil(total / limit) || page !== requested.page || limit !== requested.limit ||
       data.length > limit) throw new ApiError('INVALID_RESPONSE')
-  const rows = data.map((value) => validateAccount(value, scope))
+  const rows = data.map((value) => validateAccount(value, scope, requested))
   if (new Set(rows.map(({ _id }) => _id)).size !== rows.length) throw new ApiError('INVALID_RESPONSE')
   return { rows, pagination: { page, limit, total, totalPages } }
 }
 
-export async function listAccounts(scope, { page = 1, limit = 25, signal } = {}) {
-  if (!within(page, 1, 10000) || !within(limit, 1, 100)) throw new ApiError('INVALID')
-  const params = { page, limit }
+export function accountListParams(scope, { page = 1, limit = 25, status = 'active', sort = 'newest', q = '', role } = {}) {
+  const scopedRole = collection(scope).role
+  if (!within(page, 1, 10000) || !within(limit, 1, 100) || !accountStatuses.includes(status) ||
+      !accountSorts.includes(sort) || typeof q !== 'string' ||
+      (role !== undefined && (scopedRole || !accountRoles.includes(role)))) throw new ApiError('INVALID')
+  const search = q.trim()
+  if (search.length > accountSearchLimit) throw new ApiError('INVALID')
+  return {
+    page, limit,
+    ...(status === 'active' ? {} : { status }),
+    ...(sort === 'newest' ? {} : { sort }),
+    ...(search ? { q: search } : {}),
+    ...(role === undefined ? {} : { role }),
+  }
+}
+
+export async function listAccounts(scope, { signal, ...options } = {}) {
+  const params = accountListParams(scope, options)
   return validateAccountPage(await apiClient.get(accountPath(scope), { params, signal }), scope, params)
 }
 
@@ -121,9 +144,11 @@ function detailPath(scope, id) {
   return accountPath(scope, id)
 }
 
-export async function readAccount(scope, id, signal) {
-  const { data } = await apiClient.get(detailPath(scope, id), { signal })
-  return validateAccount(data, scope, { id })
+export async function readAccount(scope, id, signal, { status = 'active', role } = {}) {
+  if (!accountStatuses.includes(status)) throw new ApiError('INVALID')
+  const params = status === 'active' ? undefined : { status }
+  const { data } = await apiClient.get(detailPath(scope, id), { params, signal })
+  return validateAccount(data, scope, { id, status, role })
 }
 
 export async function createAccount(scope, payload, signal) {
@@ -135,32 +160,40 @@ export async function createAccount(scope, payload, signal) {
   return account
 }
 
-export async function updateAccount(scope, id, payload, signal) {
+export async function updateAccount(scope, id, payload, signal, role) {
   const { data } = await apiClient.patch(detailPath(scope, id), payload, { signal })
-  return validateAccountMutation(data, scope, id, payload)
+  return validateAccountMutation(data, scope, id, payload, false, role)
 }
 
-export async function archiveAccount(scope, id, payload, signal) {
+export async function archiveAccount(scope, id, payload, signal, role) {
   const { data } = await apiClient.delete(detailPath(scope, id), { data: payload, signal })
-  return validateAccountMutation(data, scope, id, { archiveReason: payload.reason }, true)
+  return validateAccountMutation(data, scope, id, { archiveReason: payload.reason }, true, role)
+}
+
+export async function restoreAccount(scope, { _id, role }, payload, signal) {
+  const { data } = await apiClient.post(detailPath('users', _id) + '/restore', payload, { signal })
+  return validateAccountMutation(data, scope, _id, { archiveReason: undefined }, false, role)
 }
 
 function matchesChanges(account, changes) {
   return Object.entries(changes).every(([key, value]) => account[key] === value)
 }
 
-export function validateAccountMutation(value, scope, id, changes, archived = false) {
-  const account = validateAccount(value, scope, { id, archived })
+export function validateAccountMutation(value, scope, id, changes, archived = false, role) {
+  const account = validateAccount(value, scope, { id, archived, role })
   if (!matchesChanges(account, changes)) throw new ApiError('INVALID_RESPONSE')
   return account
 }
 
-export function accountMutationContext(mode, scope, id, payload, { page, limit }) {
-  if (mode === 'create') return { mode, scope, email: normalizeEmail(payload.email) }
-  if (mode === 'archive') return { mode, scope, id, page, limit }
+export function accountMutationContext(mode, scope, account, payload) {
+  if (mode === 'archive' || mode === 'restore') return { mode, scope, id: account._id, role: account.role }
   const changes = Object.fromEntries(fields.filter((field) => Object.hasOwn(payload, field))
     .map((field) => [field, payload[field]]))
-  return { mode, scope, id, changes }
+  if (mode === 'create') {
+    const email = normalizeEmail(payload.email)
+    return { mode, scope, email, role: collection(scope).role ?? payload.role, changes: { ...changes, email } }
+  }
+  return { mode, scope, id: account._id, role: account.role, changes }
 }
 
 export function relatedAccountMutations(operations, account, email) {
@@ -172,28 +205,34 @@ export function relatedAccountMutations(operations, account, email) {
 export async function reconcileAccount(operation, signal) {
   const { scope } = operation
   if (operation.mode === 'create') {
-    // Bound the scan even when the collection is large or changing.
-    for (let page = 1; page <= 3; page += 1) {
-      const { rows, pagination } = await listAccounts(scope, { page, limit: 100, signal })
-      if (rows.some(({ email }) => email === operation.email)) {
-        return 'An active account with the submitted email was found. This does not confirm the original creation. Review it before attempting another creation.'
-      }
-      if (page >= pagination.totalPages) break
+    const { rows } = await listAccounts(scope, {
+      q: operation.email, status: 'all', limit: 100, signal,
+      role: scope === 'users' ? operation.role : undefined,
+    })
+    if (rows.some((row) => row.email === operation.email && row.role === operation.role &&
+      matchesChanges(row, operation.changes))) {
+      return 'An account with the submitted email was found and its details match. The original creation remains unconfirmed.'
     }
-    return 'No matching active account was found in the pages checked. The outcome remains unconfirmed.'
+    return 'The search did not establish a matching account. The outcome remains unconfirmed.'
   }
-  const account = await readAccount(scope, operation.id, signal).catch((error) => {
+  const lifecycle = operation.mode === 'archive' || operation.mode === 'restore'
+  const account = await readAccount(scope, operation.id, signal, {
+    status: lifecycle ? 'all' : 'active', role: operation.role,
+  }).catch((error) => {
     if (error.code === 'NOT_FOUND' && error.definitive) return null
     throw error
   })
-  if (operation.mode === 'archive' && account === null) {
-    const { rows } = await listAccounts(scope, { page: operation.page, limit: operation.limit, signal })
-    if (!rows.some(({ _id }) => _id === operation.id)) {
-      return 'The account is unavailable in active details and absent from the checked list page. Review the refreshed list.'
+  if (lifecycle && account) {
+    const state = account.archived ? 'archived' : 'active'
+    if (account.archived === (operation.mode === 'archive')) {
+      return `The account is currently ${state}. The original ${operation.mode} outcome remains unconfirmed.`
     }
+    return `The account is still ${state}. The requested state was not observed and the outcome remains unconfirmed.`
   }
   if (operation.mode === 'edit' && account && matchesChanges(account, operation.changes)) {
     return 'The active account matches the submitted changes. Review the refreshed list.'
   }
-  return 'The current active records did not confirm the requested change. The outcome remains unconfirmed.'
+  return lifecycle
+    ? 'The account details could not establish its current state. The outcome remains unconfirmed.'
+    : 'The current active records did not confirm the requested change. The outcome remains unconfirmed.'
 }
