@@ -42,6 +42,10 @@ const authEndpoints = new Map([
 
 const readRoles = new Map([
   ['/admin/dashboard', 'admin'],
+  ['/admin/sessions', 'admin'],
+  ['/admin/classes', 'admin'],
+  ['/admin/sections', 'admin'],
+  ['/admin/subjects', 'admin'],
   ['/student/dashboard', 'student'],
   ['/teacher/dashboard', 'teacher'],
   ['/teacher/classes', 'teacher'],
@@ -53,6 +57,18 @@ const linkEndpoint = /^\/admin\/parent-links(?:\/([a-f0-9]{24}))?$/
 const accountRoles = { students: 'student', teachers: 'teacher', parents: 'parent' }
 const accountTime = '2026-12-15T10:00:00.000Z'
 const accountId = (index) => String(index).padStart(24, '0')
+
+const academicSession = { _id: accountId(201), name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: true }
+const academicClass = { _id: accountId(202), name: 'Grade 7' }
+const academicRows = new Map([
+  ['/admin/sessions', [academicSession]],
+  ['/admin/classes', [academicClass]],
+  ['/admin/sections', [{
+    _id: accountId(203), name: 'Section A', sessionId: academicSession._id,
+    classId: academicClass._id, classTeacherId: accountId(3), capacity: 30,
+  }]],
+  ['/admin/subjects', [{ _id: accountId(204), name: 'Mathematics', code: 'MATH7', classId: academicClass._id }]],
+])
 
 function accountFixtures() {
   const rolesByIndex = ['student', 'parent', 'teacher', 'admin']
@@ -93,26 +109,27 @@ function linkReply(links, accounts, { method, url, request, id, nextLink }) {
   return { status: 201, body: success(created) }
 }
 
+function paginatedReply(rows, url) {
+  const page = Number(url.searchParams.get('page') ?? 1)
+  const limit = Number(url.searchParams.get('limit') ?? 25)
+  if ([...url.searchParams.keys()].some((key) => !['page', 'limit'].includes(key)) ||
+      !Number.isInteger(page) || page < 1 || page > 10000 ||
+      !Number.isInteger(limit) || limit < 1 || limit > 100) return mockFailure(400, 'INVALID')
+  const start = (page - 1) * limit
+  return {
+    status: 200,
+    body: { ...success(rows.slice(start, start + limit)),
+      pagination: { page, limit, total: rows.length, totalPages: Math.ceil(rows.length / limit) } },
+  }
+}
+
 function accountReply(accounts, { method, match, url, request, nextAccountId }) {
   const [, scope, id] = match
   const role = accountRoles[scope]
   const active = accounts.filter((account) => !account.archived && (!role || account.role === role))
   const account = id && active.find((row) => row._id === id)
   if (id && !account) return mockFailure(404, 'NOT_FOUND')
-  if (method === 'GET' && id) return mockSuccess(account)
-  if (method === 'GET') {
-    const page = Number(url.searchParams.get('page') ?? 1)
-    const limit = Number(url.searchParams.get('limit') ?? 25)
-    if ([...url.searchParams.keys()].some((key) => !['page', 'limit'].includes(key)) ||
-        !Number.isInteger(page) || page < 1 || page > 10000 ||
-        !Number.isInteger(limit) || limit < 1 || limit > 100) return mockFailure(400, 'INVALID')
-    const start = (page - 1) * limit
-    return {
-      status: 200,
-      body: { ...success(active.slice(start, start + limit)),
-        pagination: { page, limit, total: active.length, totalPages: Math.ceil(active.length / limit) } },
-    }
-  }
+  if (method === 'GET') return id ? mockSuccess(account) : paginatedReply(active, url)
   const body = request.postDataJSON()
   if (method === 'DELETE') {
     if (Object.keys(body).length !== 1 || typeof body.reason !== 'string' || !body.reason.trim()) {
@@ -258,6 +275,7 @@ export const test = base.extend({
             nextAccountId: () => accountId(nextAccount++) })
           if (linkMatch) return linkReply(links, accounts, { method, url, request, id: linkMatch[1],
             nextLink: () => nextLink++ })
+          if (academicRows.has(endpoint)) return paginatedReply(academicRows.get(endpoint), url)
           if (!childId) return defaults[endpoint]()
           return parent.missingEnrollment.has(childId)
             ? mockFailure(404, 'NOT_FOUND') : mockSuccess(parent.dashboard(childId))

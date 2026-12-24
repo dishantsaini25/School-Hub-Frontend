@@ -19,7 +19,8 @@ async function installAcademicApi(page, { sessions = [originalSession], classes 
   const data = { sessions: [...sessions], classes: [...classes], sections: [...sections], subjects: [...subjects] }
   const counters = { sessions: 10, classes: 20, sections: 30, subjects: 40 }
   const calls = []
-  await page.route(`${apiBase}/admin/**`, async (route) => {
+  const academicPath = /^\/api\/v1\/admin\/(?:(?:sessions|classes|sections|subjects)(?:\/[a-f0-9]{24})?|teachers)$/
+  await page.route((url) => url.href.startsWith(apiBase + '/') && academicPath.test(url.pathname), async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname.slice('/api/v1/admin/'.length).split('/')

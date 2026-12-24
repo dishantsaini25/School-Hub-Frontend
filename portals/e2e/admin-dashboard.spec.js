@@ -133,7 +133,7 @@ test('cancels a read on unmount and ignores it after returning', async ({ page, 
   await signIn(page)
   await obsolete.started
   const cancelled = waitForCancellation(page)
-  await page.getByRole('link', { name: 'Sessions' }).click()
+  await page.getByRole('link', { name: 'Enrollments' }).click()
   await cancelled
   await expect(page.getByText('Coming Soon')).toBeVisible()
   await page.getByRole('link', { name: 'Dashboard', exact: true }).click()
