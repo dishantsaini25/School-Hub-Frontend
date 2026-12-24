@@ -11,6 +11,7 @@ const base = 'https://school.test/api/v1'
 const credentials = { email: 'user@school.test', password: 'test-password' }
 const identity = { _id: 'id-a', name: 'Synthetic Parent', role: 'parent' }
 const success = (data) => ({ success: true, message: 'OK', data })
+const operationKey = 'schoolhub.portal.unresolved'
 
 function deferred() {
   let resolve
@@ -90,6 +91,19 @@ function browser({ dropMessages = false, failWrite = () => false, waitMs = 250 }
     return {
       service,
       store,
+      async holdTransition() {
+        const held = deferred()
+        const release = deferred()
+        const done = locks.request('schoolhub.portal.transition', {}, () => {
+          held.resolve()
+          return release.promise
+        })
+        await held.promise
+        return async () => {
+          release.resolve()
+          await done
+        }
+      },
       close() {
         tab.closed = true
         tabs.delete(tab)
@@ -120,7 +134,8 @@ function backend(handler) {
     const path = config.url.slice(base.length)
     const authorization = config.headers.get('Authorization')
     calls.push(path)
-    await handler?.({ path, authorization, reject: (status, code) => reject(config, status, code) })
+    const response = await handler?.({ path, authorization, reject: (status, code) => reject(config, status, code) })
+    if (response) return { status: 200, data: response, config }
 
     let data = null
     if (path === '/auth/login' || path === '/auth/refresh') {
@@ -350,6 +365,157 @@ test('an ambiguous HTTP failure retains the marker across tabs', async () => {
   await b.service.initialize()
   assert.equal(b.store.getState().auth.status, 'recovery-required')
   assert.deepEqual(server.calls, ['/auth/login'])
+})
+
+test('cancelling a queued login leaves the active operation marker untouched', async () => {
+  const realm = browser()
+  const started = deferred()
+  const finish = deferred()
+  const server = backend(async ({ path }) => {
+    if (path === '/auth/login') {
+      started.resolve()
+      await finish.promise
+      throw new AxiosError('unknown outcome', 'ERR_NETWORK')
+    }
+  })
+  const a = realm.makeTab(server.adapter)
+  const b = realm.makeTab(server.adapter)
+  const aResult = assert.rejects(a.service.login(credentials), { code: 'RECOVERY_REQUIRED' })
+  await started.promise
+  const marker = realm.records.get(operationKey)
+  const caller = new AbortController()
+  const bResult = assert.rejects(b.service.login(credentials, { signal: caller.signal }), {
+    code: 'RECOVERY_REQUIRED',
+  })
+  caller.abort()
+  finish.resolve()
+  await Promise.all([aResult, bResult])
+  assert.equal(realm.records.get(operationKey), marker)
+  assert.equal(realm.storageWrites.filter(([key]) => key === operationKey).length, 1)
+  assert.deepEqual(server.calls, ['/auth/login'])
+})
+
+test('cancelling before login dispatch does not mark or send the operation', async () => {
+  const realm = browser()
+  const server = backend()
+  const tab = realm.makeTab(server.adapter)
+  const caller = new AbortController()
+  const result = tab.service.login(credentials, { signal: caller.signal })
+  caller.abort()
+  await assert.rejects(result, { code: 'CANCELLED' })
+  assert.equal(realm.storageWrites.some(([key]) => key === operationKey), false)
+  assert.equal(tab.store.getState().auth.status, 'unauthenticated')
+  assert.deepEqual(server.calls, [])
+})
+
+for (const outcome of ['success', 'rejection', 'malformed']) {
+  test(`cancelled caller holds the transition through a ${outcome} login response`, async () => {
+    const realm = browser({ waitMs: 25 })
+    const started = deferred()
+    const finish = deferred()
+    const server = backend(async ({ path, reject }) => {
+      if (path !== '/auth/login') return
+      started.resolve()
+      await finish.promise
+      if (outcome === 'rejection') reject()
+      if (outcome === 'malformed') return success({ user: identity })
+    })
+    const a = realm.makeTab(server.adapter)
+    const b = realm.makeTab(server.adapter)
+    const caller = new AbortController()
+    const aResult = assert.rejects(a.service.login(credentials, { signal: caller.signal }), {
+      code: outcome === 'malformed' ? 'RECOVERY_REQUIRED' : 'CANCELLED',
+    })
+    await started.promise
+    const marker = realm.records.get(operationKey)
+    caller.abort()
+    const keepAlive = delay(60)
+    await b.service.initialize()
+    assert.equal(b.store.getState().auth.status, 'coordination-busy')
+    assert.equal(realm.records.get(operationKey), marker)
+    assert.deepEqual(server.calls, ['/auth/login'])
+
+    finish.resolve()
+    await aResult
+    assert.equal(realm.records.has(operationKey), outcome === 'malformed')
+    assert.equal(a.store.getState().auth.status, outcome === 'malformed' ? 'recovery-required' : 'unauthenticated')
+    a.close()
+    if (outcome === 'malformed') {
+      await assert.rejects(b.service.retryCoordination(), { code: 'RECOVERY_REQUIRED' })
+      assert.equal(b.store.getState().auth.status, 'recovery-required')
+    } else {
+      const retry = b.service.retryCoordination()
+      assert.equal(b.service.retryCoordination(), retry)
+      await assert.rejects(retry, { code: 'RESTORE_SUPPRESSED' })
+      assert.equal(b.store.getState().auth.status, 'unauthenticated')
+    }
+    await keepAlive
+    assert.deepEqual(server.calls, ['/auth/login'])
+  })
+}
+
+test('retrying a contended login returns to a fresh sign-in without sending credentials', async () => {
+  const realm = browser({ waitMs: 25 })
+  const started = deferred()
+  const finish = deferred()
+  const server = backend(async ({ path }) => {
+    if (path === '/auth/refresh') {
+      started.resolve()
+      await finish.promise
+    }
+  })
+  const a = realm.makeTab(server.adapter)
+  const b = realm.makeTab(server.adapter)
+  const startup = a.service.initialize()
+  await started.promise
+  const keepAlive = delay(60)
+  await assert.rejects(b.service.login(credentials), { code: 'COORDINATION_BUSY' })
+  assert.equal(b.store.getState().auth.status, 'coordination-busy')
+  finish.resolve()
+  await startup
+  a.close()
+  await b.service.retryCoordination()
+  await keepAlive
+  assert.equal(b.store.getState().auth.status, 'unauthenticated')
+  assert.deepEqual(server.calls, ['/auth/refresh'])
+})
+
+test('retrying a contended refresh still requires the original identity', async () => {
+  const realm = browser({ waitMs: 25 })
+  const otherIdentity = { ...identity, _id: 'id-b' }
+  const server = backend(({ path, authorization, reject }) => {
+    if (path === '/protected') reject()
+    if (path === '/auth/refresh') return success({ user: otherIdentity, accessToken: 'other-bearer' })
+    if (path === '/auth/me' && authorization === 'Bearer other-bearer') return success(otherIdentity)
+  })
+  const tab = realm.makeTab(server.adapter)
+  await tab.service.login(credentials)
+  const release = await realm.makeTab(server.adapter).holdTransition()
+  const keepAlive = delay(60)
+  await assert.rejects(tab.service.client.get('/protected'), { code: 'COORDINATION_BUSY' })
+  await release()
+  await assert.rejects(tab.service.retryCoordination(), { code: 'DISPLACED' })
+  await keepAlive
+  assert.equal(tab.store.getState().auth.user, null)
+  assert.deepEqual(server.calls, ['/auth/login', '/auth/me', '/protected', '/auth/refresh', '/auth/me'])
+})
+
+test('retrying a contended logout keeps restoration suppressed and revocation unconfirmed', async () => {
+  const realm = browser({ waitMs: 25 })
+  const server = backend()
+  const tab = realm.makeTab(server.adapter)
+  await tab.service.login(credentials)
+  const release = await realm.makeTab(server.adapter).holdTransition()
+  const keepAlive = delay(60)
+  await assert.rejects(tab.service.logout(), { code: 'COORDINATION_BUSY' })
+  assert.equal(tab.store.getState().auth.status, 'coordination-busy')
+  await release()
+  await tab.service.retryCoordination()
+  await keepAlive
+  assert.equal(tab.store.getState().auth.status, 'unauthenticated')
+  assert.match(tab.store.getState().auth.error.message, /did not confirm sign-out/)
+  assert.equal(realm.records.get('schoolhub.portal.restore-suppressed'), '1')
+  assert.deepEqual(server.calls, ['/auth/login', '/auth/me'])
 })
 
 test('failure to persist the operation marker prevents HTTP dispatch', async () => {
