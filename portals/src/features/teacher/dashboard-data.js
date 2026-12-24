@@ -1,7 +1,7 @@
 import { ApiError } from '../../shared/api/errors.js'
 
-const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const isId = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value)
+export const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+export const isId = (value) => typeof value === 'string' && value.length === 24 && /^[a-f0-9]{24}$/.test(value)
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0
 
 export function parseDashboardCounts(data) {
