@@ -6,6 +6,7 @@ test('administrator academic links navigate to guarded, API-free placeholders', 
   await expect(page).toHaveURL(/\/login$/)
   await logIn(page, 'admin@school.test', mockPassword)
   await expect(dashboardHeading(page, 'admin')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Recent activity' })).toBeVisible()
   const calls = mock.calls.length
   const navigation = page.getByRole('navigation', { name: 'Administrator navigation' })
   await expect(navigation.getByRole('link')).toHaveCount(9)

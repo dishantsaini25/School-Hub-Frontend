@@ -9,6 +9,30 @@ const failure = (code, message) => ({ success: false, code, message, fieldErrors
 export const mockSuccess = (data) => ({ status: 200, body: success(data) })
 export const mockFailure = (status, code) => ({ status, body: failure(code, 'Synthetic ' + code) })
 
+export const adminDashboard = {
+  students: 12,
+  pending: 2,
+  unpaid: 5,
+  recent: [
+    {
+      _id: '000000000000000000000002',
+      actorId: '000000000000000000000010',
+      actorLabel: 'Synthetic administrator',
+      action: 'POST /admin/users',
+      target: '000000000000000000000020',
+      createdAt: '2026-12-15T10:00:00.000Z',
+    },
+    {
+      _id: '000000000000000000000001',
+      actorId: null,
+      actorLabel: 'Anonymous / System',
+      action: 'POST /admissions/applications',
+      target: null,
+      createdAt: '2026-12-15T09:00:00.000Z',
+    },
+  ],
+}
+
 const authEndpoints = new Map([
   ['/auth/login', 'POST'],
   ['/auth/refresh', 'POST'],
@@ -17,6 +41,7 @@ const authEndpoints = new Map([
 ])
 
 const readRoles = new Map([
+  ['/admin/dashboard', 'admin'],
   ['/student/dashboard', 'student'],
   ['/teacher/dashboard', 'teacher'],
   ['/teacher/classes', 'teacher'],
@@ -103,6 +128,7 @@ export const test = base.extend({
           return respond(403, failure('FORBIDDEN', 'Synthetic role or linked-child rejection'))
         }
         const defaults = {
+          '/admin/dashboard': () => mockSuccess(adminDashboard),
           '/student/dashboard': () => mockSuccess(studentDashboard),
           '/teacher/dashboard': () => dashboardResponses.nonzero,
           '/teacher/classes': () => classesResponses.assigned,
