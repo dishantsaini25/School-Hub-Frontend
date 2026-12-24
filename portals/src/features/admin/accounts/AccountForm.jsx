@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Modal, Select } from '../../../shared/components/ui/index.js'
 import {
   accountMutationContext, accountPayload, accountRoles, accountScopes, archiveAccount, archivePayload,
-  createAccount, reconcileAccount, relatedAccountMutations, updateAccount,
+  createAccount, reconcileAccount, relatedAccountMutations, restoreAccount, restorePayload, updateAccount,
 } from './api.js'
 
 const roles = accountRoles.map((role) => ({ value: role, label: role }))
@@ -12,11 +12,15 @@ const fieldSpecs = [
   ['code', 'Code', 'text'],
   ['phone', 'Phone', 'tel'],
 ]
-const titles = { create: 'Add account', edit: 'Edit account', archive: 'Archive account' }
-const buttonLabels = { create: 'Create account', edit: 'Save changes', archive: 'Archive account' }
+const titles = { create: 'Add account', edit: 'Edit account', archive: 'Archive account', restore: 'Restore account' }
+const buttonLabels = { ...titles, create: 'Create account', edit: 'Save changes' }
+const conflicts = {
+  archive: 'Archive blocked. You cannot archive your own account or an account with active dependencies.',
+  restore: 'Restore blocked. The account may already be active or there may be a concurrent change.',
+}
 const sessionEnded = (error) => error?.code === 'STALE_SESSION' || error?.code === 'DISPLACED'
 
-export default function AccountForm({ mode, scope, account, page, limit, onClose, unresolved, onUncertain }) {
+export default function AccountForm({ mode, scope, account, onClose, unresolved, onUncertain }) {
   const [values, setValues] = useState({
     name: account?.name ?? '', email: account?.email ?? '', code: account?.code ?? '',
     phone: account?.phone ?? '', role: '', password: '', reason: '',
@@ -30,6 +34,8 @@ export default function AccountForm({ mode, scope, account, page, limit, onClose
   const firstField = useRef(null)
   const creating = mode === 'create'
   const archiving = mode === 'archive'
+  const restoring = mode === 'restore'
+  const lifecycle = archiving || restoring
   const fixedRole = account?.role ?? accountScopes[scope].role
   const related = relatedAccountMutations(unresolved, account, values.email)
   const needsAcknowledgement = related.length > 0 && !acknowledged
@@ -71,7 +77,9 @@ export default function AccountForm({ mode, scope, account, page, limit, onClose
   async function submit(event) {
     event.preventDefault()
     if (request.current || uncertain || needsAcknowledgement) return
-    const submission = archiving ? archivePayload(values.reason) : accountPayload(scope, values, account)
+    const submission = lifecycle
+      ? (archiving ? archivePayload : restorePayload)(values.reason)
+      : accountPayload(scope, values, account)
     if (Object.keys(submission.errors).length) {
       setErrors(submission.errors)
       return
@@ -85,21 +93,20 @@ export default function AccountForm({ mode, scope, account, page, limit, onClose
     setAcknowledged(false)
     try {
       if (creating) await createAccount(scope, submission.data, signal)
-      else if (archiving) await archiveAccount(scope, account._id, submission.data, signal)
-      else await updateAccount(scope, account._id, submission.data, signal)
+      else if (archiving) await archiveAccount(scope, account._id, submission.data, signal, account.role)
+      else if (restoring) await restoreAccount(scope, account, submission.data, signal)
+      else await updateAccount(scope, account._id, submission.data, signal, account.role)
       if (!signal.aborted) onClose(true)
     } catch (error) {
       if (signal.aborted || sessionEnded(error)) return
       if (creating) setValues((current) => ({ ...current, password: '' }))
       if (error?.definitive && [400, 401, 403, 404, 409, 429].includes(error.status)) {
         const message = error.status === 409
-          ? archiving
-            ? 'Archive blocked. You cannot archive your own account or an account with active dependencies.'
-            : 'The change conflicts with an existing account or a concurrent update. Check the email and code before retrying.'
+          ? conflicts[mode] ?? 'The change conflicts with an existing account or a concurrent update. Check the email and code before retrying.'
           : error.message
         setErrors({ ...error.fieldErrors, form: message })
       } else {
-        const operation = accountMutationContext(mode, scope, account?._id, submission.data, { page, limit })
+        const operation = accountMutationContext(mode, scope, account, submission.data)
         onUncertain(operation)
         setUncertain(operation)
         await checkOutcome(operation, signal)
@@ -123,16 +130,19 @@ export default function AccountForm({ mode, scope, account, page, limit, onClose
     error: feedback(field),
     onChange: (event) => change(field, event.target.value),
   })
+  const description = archiving
+    ? 'Archiving removes this account from active workflows and prevents account access.'
+    : restoring ? 'Restoring this account requires a fresh sign-in. Previous sessions and related archived records stay inactive.' : undefined
 
   return (
     <Modal open title={titles[mode]} onClose={dismiss} initialFocusRef={firstField}
       dismissOnEscape={!pending} dismissOnBackdrop={!pending}
-      description={archiving ? 'Archiving removes this account from active workflows and prevents account access.' : undefined}>
+      description={description}>
       <form className="space-y-4" noValidate onSubmit={submit}>
-        {archiving ? (
+        {lifecycle ? (
           <>
             <p className="break-words font-semibold">{account.name} ({account.email})</p>
-            <Input {...fieldProps('reason')} ref={firstField} label="Archive reason" required />
+            <Input {...fieldProps('reason')} ref={firstField} label={archiving ? 'Archive reason' : 'Restore reason'} required />
           </>
         ) : (
           <>
@@ -157,7 +167,7 @@ export default function AccountForm({ mode, scope, account, page, limit, onClose
         {uncertain && (
           <div className="space-y-2 rounded-card border border-silver-linen p-3">
             <p role="alert" className="font-semibold">Outcome unconfirmed. The change may already have been saved.</p>
-            <p aria-live="polite">{pending ? 'Checking active accounts…' : findings.get(uncertain)}</p>
+            <p aria-live="polite">{pending ? 'Checking account records…' : findings.get(uncertain)}</p>
             <Button variant="outline" disabled={pending} onClick={() => checkAgain(uncertain)}>Check outcome again</Button>
           </div>
         )}

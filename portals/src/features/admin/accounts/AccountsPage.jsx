@@ -2,16 +2,29 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
-import { Button, DataTable, Modal, Pagination, Select } from '../../../shared/components/ui/index.js'
+import { Button, DataTable, Input, Modal, Pagination, Select } from '../../../shared/components/ui/index.js'
 import AccountForm from './AccountForm.jsx'
-import { accountScopes, listAccounts, readAccount } from './api.js'
+import { accountRoles, accountScopes, accountSearchLimit, listAccounts, readAccount } from './api.js'
 
 const scopeOptions = Object.entries(accountScopes).map(([value, { label }]) => ({ value, label }))
+const statusOptions = [
+  { value: 'active', label: 'Active' },
+  { value: 'archived', label: 'Archived' },
+  { value: 'all', label: 'All' },
+]
+const roleOptions = accountRoles.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
+const sortOptions = [
+  { value: 'newest', label: 'Newest' },
+  { value: 'oldest', label: 'Oldest' },
+  { value: 'nameAsc', label: 'Name A–Z' },
+  { value: 'nameDesc', label: 'Name Z–A' },
+]
 const columns = [
   { key: 'name', header: 'Name', rowHeader: true },
   { key: 'email', header: 'Email' },
   { key: 'role', header: 'Role' },
   { key: 'code', header: 'Code', render: ({ code }) => code ?? '—' },
+  { key: 'archived', header: 'Status', render: ({ archived }) => archived ? 'Archived' : 'Active' },
 ]
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const cancellationCodes = ['CANCELLED', 'STALE_SESSION', 'DISPLACED']
@@ -21,6 +34,7 @@ function useAccountRead(load) {
   const [result, setResult] = useState(null)
 
   useEffect(() => {
+    if (!load) return
     const controller = new AbortController()
     const { signal } = controller
 
@@ -47,12 +61,14 @@ function useAccountRead(load) {
   }
 }
 
-function DetailsDialog({ mode, scope, id, page, limit, onClose, unresolved, onUncertain }) {
-  const load = useCallback((signal) => readAccount(scope, id, signal), [scope, id])
+function DetailsDialog({ mode, scope, account, onClose, unresolved, onUncertain }) {
+  const { _id, role, archived } = account
+  const status = archived ? 'archived' : 'active'
+  const load = useCallback((signal) => readAccount(scope, _id, signal, { status, role }), [scope, _id, status, role])
   const { data, error, retry } = useAccountRead(load)
   const dismiss = () => onClose(false)
   if (mode === 'edit' && data) {
-    return <AccountForm mode={mode} scope={scope} account={data} page={page} limit={limit} onClose={onClose}
+    return <AccountForm mode={mode} scope={scope} account={data} onClose={onClose}
       unresolved={unresolved} onUncertain={onUncertain} />
   }
 
@@ -67,6 +83,8 @@ function DetailsDialog({ mode, scope, id, page, limit, onClose, unresolved, onUn
             ['Name', data.name], ['Email', data.email], ['Role', data.role], ['Code', data.code],
             ['Phone', data.phone], ['Created', date.format(new Date(data.createdAt))],
             ['Updated', date.format(new Date(data.updatedAt))],
+            ['Status', data.archived ? 'Archived' : 'Active'],
+            ...(data.archived ? [['Archive reason', data.archiveReason]] : []),
           ].map(([label, value]) => (
             <div key={label}><dt className="text-sm text-accessible-muted">{label}</dt><dd>{value ?? '—'}</dd></div>
           ))}
@@ -76,21 +94,36 @@ function DetailsDialog({ mode, scope, id, page, limit, onClose, unresolved, onUn
   )
 }
 
-function AccountsContent() {
+function AccountsContent({ adminId }) {
   const [scope, setScope] = useState('users')
-  const [query, setQuery] = useState({ page: 1, limit: 25 })
+  const [query, setQuery] = useState({ page: 1, limit: 25, status: 'active', sort: 'newest', role: '', q: '' })
+  const [searchInput, setSearchInput] = useState('')
   const [dialog, setDialog] = useState(null)
   const [unresolved, setUnresolved] = useState([])
   const opener = useRef(null)
   const addButton = useRef(null)
-  const { page, limit } = query
+  const { page, status } = query
+  const search = searchInput.trim()
+  const searchInvalid = search.length > accountSearchLimit
+  const searchPending = search !== query.q
+
+  useEffect(() => {
+    if (searchInvalid || !searchPending) return
+    const timer = globalThis.setTimeout(() => {
+      setQuery((current) => ({ ...current, page: 1, q: search }))
+    }, 300)
+    return () => globalThis.clearTimeout(timer)
+  }, [search, searchInvalid, searchPending])
+
   const load = useCallback(async (signal) => {
-    const result = await listAccounts(scope, { page, limit, signal })
+    const options = { ...query, role: scope === 'users' ? query.role || undefined : undefined, signal }
+    const result = await listAccounts(scope, options)
     const lastPage = Math.max(1, result.pagination.totalPages)
-    return page > lastPage ? listAccounts(scope, { page: lastPage, limit, signal }) : result
-  }, [scope, page, limit])
-  const { data, error, retry } = useAccountRead(load)
+    return query.page > lastPage && !signal.aborted ? listAccounts(scope, { ...options, page: lastPage }) : result
+  }, [scope, query])
+  const { data, error, retry } = useAccountRead(searchPending || searchInvalid ? null : load)
   const currentPage = data?.pagination.page ?? page
+  const caption = status === 'active' ? 'Active accounts' : status === 'archived' ? 'Archived accounts' : 'All accounts'
 
   useEffect(() => {
     if (dialog || !opener.current) return
@@ -107,7 +140,7 @@ function AccountsContent() {
   function close(refresh) {
     setDialog(null)
     if (refresh) {
-      if (currentPage !== page) setQuery({ page: currentPage, limit })
+      if (currentPage !== page) setQuery((current) => ({ ...current, page: currentPage }))
       else retry()
     }
   }
@@ -116,11 +149,14 @@ function AccountsContent() {
     setUnresolved((current) => [...current, operation])
   }
 
+  function changeFilters(changes) {
+    setQuery((current) => ({ ...current, ...changes, page: 1 }))
+  }
+
   return (
     <section className="min-w-0 max-w-6xl space-y-6">
       <header className="space-y-2">
         <h1 className="text-3xl font-semibold">Accounts</h1>
-        <p className="text-accessible-muted">Manage active administrator, student, teacher, and parent accounts.</p>
         {unresolved.length > 0 && (
           <p role="status">Some account changes remain unconfirmed. You can check the previous outcome when you reopen a matching form.</p>
         )}
@@ -129,21 +165,45 @@ function AccountsContent() {
         <Select label="Account collection" options={scopeOptions} value={scope} onChange={(event) => {
           setDialog(null)
           setScope(event.target.value)
-          setQuery({ page: 1, limit })
+          changeFilters({ role: '' })
         }} />
         <Button ref={addButton} onClick={(event) => open(event, { mode: 'create' })}>Add account</Button>
       </div>
-      {error ? <ErrorState title="Unable to load accounts" message={error.message} onRetry={retry} /> : (
-        <DataTable caption="Active accounts" columns={columns} getRowId={(row) => row._id}
-          rows={data?.rows ?? []} loading={!data} emptyTitle="No active accounts"
+      <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Input label="Search accounts" type="search" value={searchInput} autoComplete="off"
+          placeholder="Name, email or code" error={searchInvalid ? 'Enter at most 180 characters.' : undefined}
+          onChange={(event) => setSearchInput(event.target.value)} />
+        <Select label="Account status" options={statusOptions} value={status}
+          onChange={(event) => changeFilters({ status: event.target.value })} />
+        {scope === 'users' && (
+          <Select label="Filter by role" options={[{ value: '', label: 'All roles' }, ...roleOptions]} value={query.role}
+            onChange={(event) => changeFilters({ role: event.target.value })} />
+        )}
+        <Select label="Sort accounts" options={sortOptions} value={query.sort}
+          onChange={(event) => changeFilters({ sort: event.target.value })} />
+      </div>
+      {error && <ErrorState title="Unable to load accounts" message={error.message} onRetry={retry} />}
+      {!error && !searchInvalid && (
+        <DataTable caption={caption} columns={columns} getRowId={(row) => row._id}
+          rows={data?.rows ?? []} loading={!data}
+          emptyTitle={query.q || query.role || status === 'all' ? 'No matching accounts' : 'No ' + status + ' accounts'}
           renderActions={(account) => (
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" aria-label={'View details for ' + account.name}
                 onClick={(event) => open(event, { mode: 'details', account })}>View details</Button>
-              <Button variant="outline" size="sm" aria-label={'Edit ' + account.name}
-                onClick={(event) => open(event, { mode: 'edit', account })}>Edit</Button>
-              <Button variant="outline" size="sm" aria-label={'Archive ' + account.name}
-                onClick={(event) => open(event, { mode: 'archive', account })}>Archive</Button>
+              {account.archived ? (
+                <Button variant="outline" size="sm" aria-label={'Restore ' + account.name}
+                  onClick={(event) => open(event, { mode: 'restore', account })}>Restore</Button>
+              ) : (
+                <>
+                  <Button variant="outline" size="sm" aria-label={'Edit ' + account.name}
+                    onClick={(event) => open(event, { mode: 'edit', account })}>Edit</Button>
+                  {account._id !== adminId && (
+                    <Button variant="outline" size="sm" aria-label={'Archive ' + account.name}
+                      onClick={(event) => open(event, { mode: 'archive', account })}>Archive</Button>
+                  )}
+                </>
+              )}
             </div>
           )} />
       )}
@@ -151,17 +211,17 @@ function AccountsContent() {
         <Pagination pagination={{ ...data.pagination, totalPages: Math.min(10000, data.pagination.totalPages) }}
           label="Account pages" pageSizes={[10, 25, 50, 100]}
           onPageChange={(nextPage) => {
-            setQuery({ page: nextPage, limit })
             if (nextPage === page) retry()
+            else setQuery((current) => ({ ...current, page: nextPage }))
           }}
-          onPageSizeChange={(nextLimit) => setQuery({ page: 1, limit: nextLimit })} />
+          onPageSizeChange={(limit) => changeFilters({ limit })} />
       )}
       {dialog && (dialog.mode === 'details' || dialog.mode === 'edit' ? (
-        <DetailsDialog mode={dialog.mode} scope={scope} id={dialog.account._id}
-          page={currentPage} limit={limit} onClose={close} unresolved={unresolved} onUncertain={remember} />
+        <DetailsDialog mode={dialog.mode} scope={scope} account={dialog.account}
+          onClose={close} unresolved={unresolved} onUncertain={remember} />
       ) : (
         <AccountForm mode={dialog.mode} scope={scope} account={dialog.account}
-          page={currentPage} limit={limit} onClose={close} unresolved={unresolved} onUncertain={remember} />
+          onClose={close} unresolved={unresolved} onUncertain={remember} />
       ))}
     </section>
   )
@@ -169,5 +229,5 @@ function AccountsContent() {
 
 export default function AccountsPage() {
   const id = useSelector((state) => state.auth.user.id)
-  return <AccountsContent key={id} />
+  return <AccountsContent key={id} adminId={id} />
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ApiError } from '../../../shared/api/errors.js'
 import {
-  accountMutationContext, accountPath, accountPayload, archivePayload, relatedAccountMutations,
+  accountListParams, accountMutationContext, accountPath, accountPayload, archivePayload, relatedAccountMutations, restorePayload,
   validateAccount, validateAccountMutation, validateAccountPage,
 } from './api.js'
 
@@ -83,17 +83,41 @@ test('generates a trimmed, bounded archive reason payload', () => {
   assert.equal(archivePayload('x'.repeat(180)).data.reason.length, 180)
 })
 
+test('validates restore reasons after trimming', () => {
+  assert.deepEqual(restorePayload('  Approved return  '), { data: { reason: 'Approved return' }, errors: {} })
+  assert.equal(restorePayload(' ' + 'x'.repeat(180) + ' ').data.reason.length, 180)
+  for (const reason of ['', '  ', 'x'.repeat(181)]) assert.ok(restorePayload(reason).errors.reason)
+})
+
+test('builds only applicable account query parameters, preserving legacy defaults', () => {
+  assert.deepEqual(accountListParams('students'), { page: 1, limit: 25 })
+  assert.deepEqual(accountListParams('parents', { status: 'active', sort: 'newest', q: '  ' }), { page: 1, limit: 25 })
+  assert.deepEqual(accountListParams('users', {
+    page: 10000, limit: 100, status: 'archived', q: '  Exact-Code  ', role: 'teacher', sort: 'nameDesc',
+  }), { page: 10000, limit: 100, status: 'archived', q: 'Exact-Code', role: 'teacher', sort: 'nameDesc' })
+  for (const sort of ['oldest', 'nameAsc', 'nameDesc']) assert.equal(accountListParams('users', { sort }).sort, sort)
+  assert.equal(accountListParams('users', { q: ' ' + 'x'.repeat(180) }).q.length, 180)
+  for (const options of [
+    { q: 'x'.repeat(181) }, { q: ['name'] }, { status: 'unknown' }, { sort: 'email' },
+    { role: 'unknown' }, { page: 10001 }, { limit: 0 },
+  ]) assertCode(() => accountListParams('users', options), 'INVALID')
+  assertCode(() => accountListParams('students', { role: 'student' }), 'INVALID')
+})
+
 test('projects safe detail fields and validates archive state and item identity', () => {
   assert.deepEqual(validateAccount({ ...fixture, passwordHash: 'ignored', tokenHash: 'ignored' }, 'students'), fixture)
   const archived = { ...fixture, archived: true, archiveReason: 'Left' }
   assert.deepEqual(validateAccount(archived, 'users', { id: fixture._id, archived: true }), archived)
   for (const [value, scope, options] of [
     [fixture, 'parents'], [fixture, 'users', { id: 'a'.repeat(24) }],
-    [archived, 'students'], [{ ...fixture, archived: true }, 'students', { archived: true }],
+    [archived, 'students'], [{ ...archived, archiveReason: null }, 'students', { archived: true }],
     [{ ...fixture, phone: null }, 'students'], [{ ...fixture, code: 2 }, 'students'],
     [{ ...fixture, email: 'invalid' }, 'students'], [{ ...fixture, createdAt: '2026-02-30T10:00:00.000Z' }, 'students'],
     [{ ...fixture, updatedAt: null }, 'students'], [[], 'users'], [{ ...fixture, name: '' }, 'students'],
   ]) assertCode(() => validateAccount(value, scope, options))
+  const legacy = { ...fixture, archived: true }
+  assert.deepEqual(validateAccount(legacy, 'students', { status: 'all' }), legacy)
+  assertCode(() => validateAccount(archived, 'users', { status: 'all', role: 'teacher' }))
 })
 
 test('preserves server ordering and accepts empty pages with zero total pages', () => {
@@ -115,19 +139,41 @@ test('rejects malformed pagination and invalid scoped list items', () => {
   ]) assertCode(() => validateAccountPage({ data, pagination: meta }, scope ?? 'students', pagination))
 })
 
+test('accepts mixed visibility only when requested and verifies the generic role filter', () => {
+  const archived = { ...fixture, _id: 'a'.repeat(24), archived: true }
+  const meta = { ...pagination, total: 2 }
+  const response = { data: [fixture, archived], pagination: meta }
+  assert.deepEqual(validateAccountPage(response, 'users', { ...meta, status: 'all', role: 'student' }),
+    { rows: [fixture, archived], pagination: meta })
+  assertCode(() => validateAccountPage(response, 'users', { ...meta, status: 'archived' }))
+  assertCode(() => validateAccountPage(response, 'users', { ...meta, status: 'all', role: 'parent' }))
+})
+
 test('records only the fields needed to check an unresolved operation', () => {
-  const options = { page: 2, limit: 25 }
-  const create = accountMutationContext('create', 'parents', undefined, { ...creation }, options)
-  const edit = accountMutationContext('edit', 'students', fixture._id, { name: 'Edited', password }, options)
-  const archive = accountMutationContext('archive', 'users', fixture._id, { reason: 'Ended', password }, options)
-  assert.deepEqual(create, { mode: 'create', scope: 'parents', email: 'new@school.test' })
-  assert.deepEqual(edit, { mode: 'edit', scope: 'students', id: fixture._id, changes: { name: 'Edited' } })
-  assert.deepEqual(archive, { mode: 'archive', scope: 'users', id: fixture._id, ...options })
+  const create = accountMutationContext('create', 'parents', undefined, creation)
+  const edit = accountMutationContext('edit', 'students', fixture, { name: 'Edited', password })
+  const archive = accountMutationContext('archive', 'users', fixture, { reason: 'Ended', password })
+  const restore = accountMutationContext('restore', 'students', fixture, { reason: 'Returned', password })
+  assert.deepEqual(create, {
+    mode: 'create', scope: 'parents', email: 'new@school.test', role: 'parent',
+    changes: { name: creation.name, email: 'new@school.test' },
+  })
+  assert.deepEqual(edit, { mode: 'edit', scope: 'students', id: fixture._id, role: 'student', changes: { name: 'Edited' } })
+  assert.deepEqual(archive, { mode: 'archive', scope: 'users', id: fixture._id, role: 'student' })
+  assert.deepEqual(restore, { mode: 'restore', scope: 'students', id: fixture._id, role: 'student' })
   assert.deepEqual(relatedAccountMutations([create, edit, archive], null, ' NEW@school.test '), [create])
   assert.deepEqual(relatedAccountMutations([create, edit, archive], fixture, fixture.email), [edit, archive])
   assert.deepEqual(relatedAccountMutations([create], { ...fixture, email: create.email }, ''), [create])
 })
 
+test('requires the original ID and role, active status and cleared reason for restore success', () => {
+  const expected = { archiveReason: undefined }
+  assert.deepEqual(validateAccountMutation(fixture, 'users', fixture._id, expected, false, 'student'), fixture)
+  for (const response of [
+    { ...fixture, role: 'teacher' }, { ...fixture, _id: 'a'.repeat(24) },
+    { ...fixture, archived: true }, { ...fixture, archiveReason: 'Earlier reason' },
+  ]) assertCode(() => validateAccountMutation(response, 'users', fixture._id, expected, false, 'student'))
+})
 test('requires the normalized submitted values in an update success response', () => {
   const { data } = accountPayload('students', {
     ...fixture, name: ' Edited ', email: ' UPDATED@school.test ', code: ' NEW ',
