@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { academicOptions, changeAcademicSelection, parsePublicClasses } from './academic-data.js'
+import { buildAttendancePayload, isCalendarDate, matchesAttendanceScope, parseAttendance, parseRoster, recordedStudents, todayIST, validAttendanceScope, validateCreatedAttendance } from './attendance-data.js'
+import { parseAllocations } from './dashboard-data.js'
+import { workflowFixtures as f } from './tests/response-fixtures.js'
+
+const selected = { classId: f.classId, sectionId: f.cedar._id, subjectId: f.science._id, date: '2026-08-10', period: 1 }
+const today = '2026-08-11'
+const roster = parseRoster(f.roster(selected.sectionId), selected.sectionId)
+const record = f.attendance(selected, roster[0]._id, 'present')
+const entry = { studentId: roster[1]._id, status: 'late' }
+const throws = (fn, code = 'INVALID_RESPONSE') => assert.throws(fn, { code })
+
+test('derives only valid allocation combinations and deduplicates section and subject options', () => {
+  const allocations = parseAllocations([...f.allocations, { ...f.allocations[0], _id: f.sessionId, subjectId: f.history }])
+  const names = parsePublicClasses([...f.classNames, { _id: f.sessionId, name: 'Unallocated class' }])
+  const options = academicOptions(allocations, selected, names)
+  assert.deepEqual(options.classes.map(({ value }) => value), [f.classId, f.otherClassId])
+  assert.deepEqual(options.sections.map(({ value }) => value), [f.cedar._id, f.maple._id])
+  assert.deepEqual(options.subjects.map(({ value }) => value), [f.science._id, f.mathematics._id])
+  assert.equal(options.authorized, true)
+  assert.equal(academicOptions(allocations, { ...selected, subjectId: f.history._id }).authorized, false)
+  assert.equal(academicOptions(allocations, { ...selected, sectionId: f.maple._id, subjectId: f.mathematics._id }).authorized, false)
+  assert.equal(academicOptions(allocations, selected).authorized, true)
+  assert.equal(academicOptions(parseAllocations([{ ...f.allocations[0], sectionId: null }]), selected).classes.length, 0)
+  throws(() => parsePublicClasses([{ _id: 'invalid', name: 'Invalid' }]))
+})
+
+test('clears incompatible dependent selections', () => {
+  assert.deepEqual(changeAcademicSelection(selected, 'classId', f.otherClassId), { ...selected, classId: f.otherClassId, sectionId: '', subjectId: '' })
+  assert.deepEqual(changeAcademicSelection(selected, 'sectionId', f.maple._id), { ...selected, sectionId: f.maple._id, subjectId: '' })
+  assert.deepEqual(changeAcademicSelection(selected, 'date', today), { ...selected, date: today })
+})
+
+test('parses populated roster by student ID and rejects invalid, duplicate or unrelated enrollment', () => {
+  const data = f.roster(selected.sectionId)
+  assert.deepEqual(roster.map(({ _id }) => _id), data.map(({ studentId }) => studentId._id))
+  assert.equal(roster[0].code, f.students[0].code)
+  assert.deepEqual(parseRoster([], selected.sectionId), [])
+  const [first, second] = data
+  for (const invalid of [null, [null], [{ ...first, studentId: first.studentId._id }], [{ ...first, studentId: { ...first.studentId, name: '' } }],
+    [{ ...first, sectionId: f.maple._id }], [first, { ...second, studentId: first.studentId }], [first, first], [{ ...first, archived: true }]]) {
+    throws(() => parseRoster(invalid, selected.sectionId))
+  }
+  const { code: omitted, ...withoutCode } = first.studentId
+  assert.equal(omitted, f.students[0].code)
+  assert.equal(parseRoster([{ ...first, studentId: withoutCode }], selected.sectionId)[0].code, undefined)
+})
+
+test('validates calendar dates, IST midnight and subject periods', () => {
+  assert.equal(todayIST(Date.parse('2026-08-10T18:29:59Z')), '2026-08-10')
+  assert.equal(todayIST(Date.parse('2026-08-10T18:30:00Z')), '2026-08-11')
+  assert.equal(isCalendarDate('2024-02-29'), true)
+  for (const date of ['2026-02-29', '2026-02-30', '2026-8-1', '2026-13-01', '', null]) assert.equal(isCalendarDate(date), false)
+  assert.equal(validAttendanceScope(selected, today), true)
+  for (const patch of [{ period: 0 }, { period: 9 }, { period: 1.5 }, { subjectId: '' }, { classId: 'invalid' }, { date: '2026-08-12' }]) {
+    assert.equal(validAttendanceScope({ ...selected, ...patch }, today), false)
+  }
+})
+
+test('parses daily and subject records and reconciles only the selected visible roster and exact slot', () => {
+  const other = f.attendance({ ...selected, date: today }, roster[0]._id, 'absent', 61)
+  const outsider = f.attendance(selected, f.students[2]._id, 'present', 62)
+  const daily = f.attendance({ ...selected, period: 0, subjectId: undefined }, roster[0]._id, 'late', 63)
+  const records = parseAttendance([record, other, outsider, daily])
+  assert.deepEqual([...recordedStudents(records, roster, selected).keys()], [roster[0]._id])
+  assert.equal(matchesAttendanceScope(other, selected), false)
+  assert.equal(matchesAttendanceScope({ ...record, subjectId: f.mathematics._id }, selected), false)
+  assert.equal(matchesAttendanceScope({ ...record, sectionId: f.maple._id }, selected), false)
+  for (const malformed of [[record, { ...record, _id: other._id }], [{ ...record, period: 0 }], [{ ...record, status: 'unknown' }], [{ ...record, studentId: 'x' }], {}]) {
+    throws(() => parseAttendance(malformed))
+  }
+})
+
+test('builds exact subject payload and rejects duplicates, recorded students and invalid entries', () => {
+  const recorded = recordedStudents([record], roster, selected)
+  const payload = buildAttendancePayload(selected, roster, recorded, [entry], today)
+  assert.deepEqual(payload, { sectionId: selected.sectionId, subjectId: selected.subjectId, date: selected.date, period: 1, entries: [entry] })
+  for (const entries of [[], [entry, entry], [{ ...entry, status: 'unknown' }], [{ ...entry, studentId: roster[0]._id }], [{ ...entry, studentId: f.students[2]._id }], [{ ...entry, studentId: 'invalid' }]]) {
+    throws(() => buildAttendancePayload(selected, roster, recorded, entries, today), 'INVALID')
+  }
+  throws(() => buildAttendancePayload({ ...selected, period: 0 }, roster, recorded, [entry], today), 'INVALID')
+})
+
+test('enforces the batch limit independently of duplicate students', () => {
+  const members = Array.from({ length: 101 }, (_, index) => ({ _id: (1000 + index).toString(16).padStart(24, '0') }))
+  const entries = members.map(({ _id }) => ({ studentId: _id, status: 'leave' }))
+  assert.equal(buildAttendancePayload(selected, members, new Map(), entries.slice(0, 100), today).entries.length, 100)
+  throws(() => buildAttendancePayload(selected, members, new Map(), entries, today), 'INVALID')
+})
+
+test('validates the created response against all submitted students, statuses and slot', () => {
+  const payload = buildAttendancePayload(selected, roster, new Map(), [entry], today)
+  const saved = f.attendance(selected, entry.studentId, entry.status, 64)
+  assert.equal(validateCreatedAttendance([saved], payload)[0]._id, saved._id)
+  for (const rows of [[], [{ ...saved, period: 2 }], [{ ...saved, status: 'present' }], [{ ...saved, studentId: roster[0]._id }]]) {
+    throws(() => validateCreatedAttendance(rows, payload))
+  }
+})

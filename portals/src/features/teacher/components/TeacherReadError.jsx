@@ -1,6 +1,6 @@
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 
-export default function TeacherReadError({ resource, error, onRetry }) {
+export default function TeacherReadError({ resource, error, onRetry, retryLabel }) {
   if (error?.status === 403 || error?.code === 'FORBIDDEN') {
     return <ErrorState title="Access denied" message={`You do not have permission to view ${resource}.`} />
   }
@@ -11,6 +11,7 @@ export default function TeacherReadError({ resource, error, onRetry }) {
         title="Teacher data unavailable"
         message="Please check whether a current academic session is configured and try again."
         onRetry={onRetry}
+        retryLabel={retryLabel}
       />
     )
   }
@@ -23,5 +24,5 @@ export default function TeacherReadError({ resource, error, onRetry }) {
   if (error?.code === 'NETWORK') message = 'Check your connection and try again.'
   if (error?.code === 'INVALID_RESPONSE') message = 'The service returned unexpected data. Try again.'
 
-  return <ErrorState title={`Unable to load ${resource}`} message={message} onRetry={onRetry} />
+  return <ErrorState title={`Unable to load ${resource}`} message={message} onRetry={onRetry} retryLabel={retryLabel} />
 }

@@ -187,7 +187,7 @@ test('renders each guarded placeholder and preserves the unknown-route page', as
   await expect(page.getByRole('rowheader', { name: 'Section Cedar' })).toHaveCount(2)
   await expect(page.getByRole('rowheader', { name: 'Section Maple' })).toBeVisible()
   const pages = [
-    ['attendance', 'Attendance'], ['timetable', 'Timetable'], ['assignments', 'Assignments'],
+    ['assignments', 'Assignments'],
     ['exams', 'Examinations and Marks'], ['leaves', 'Leave Requests'],
     ['communication', 'Communication'], ['notifications', 'Notifications'],
   ]
