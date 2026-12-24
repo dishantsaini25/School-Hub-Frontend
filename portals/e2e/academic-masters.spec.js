@@ -48,20 +48,21 @@ async function installAcademicApi(page, { sessions = [originalSession], classes 
       if (body.name === 'Duplicate') {
         return respond(409, { success: false, code: 'CONFLICT', message: 'Duplicate record', fieldErrors: {} })
       }
-      const record = { _id: `${String(counters[resource]++).padStart(24, '0')}`, ...body }
+      const record = { _id: `${String(counters[resource]++).padStart(24, '0')}`, ...body, archived: false }
       collection.push(record)
       return respond(201, { success: true, message: 'OK', data: record })
     }
     if (path.length === 2) {
       const index = collection.findIndex((row) => row._id === path[1])
       if (index < 0) return respond(404, { success: false, code: 'NOT_FOUND', message: 'Not found' })
+      if (request.method() === 'GET') return success({ ...collection[index], archived: false })
       if (request.method() === 'PATCH') {
         collection[index] = { ...collection[index], ...request.postDataJSON() }
         return success(collection[index])
       }
       if (request.method() === 'DELETE') {
         const [record] = collection.splice(index, 1)
-        return success(record)
+        return success({ ...record, archived: true, archiveReason: request.postDataJSON().reason })
       }
     }
     return respond(405, { success: false, code: 'FORBIDDEN', message: 'Unsupported request' })
@@ -182,6 +183,118 @@ test('academic administration fits a narrow viewport without page overflow', asy
   await signInAs(page, 'admin', mock)
   await installAcademicApi(page)
   await page.goto('/admin/academics/sections')
-  await expect(page.getByRole('heading', { name: 'Sections' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Sections', exact: true })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+})
+
+test('failed dependency loading displays retry and recovers', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  await installAcademicApi(page)
+  let fail = true
+  await page.route(/\/admin\/teachers(?:\?|$)/, (route) => {
+    if (fail) return route.fulfill({
+      status: 500, json: { success: false, code: 'INTERNAL', message: 'Unavailable' },
+    })
+    return route.fallback()
+  })
+  await page.goto('/admin/academics/sections')
+  await expect(page.getByText('Unable to load sections')).toBeVisible()
+  fail = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'Sections', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Add section' }).click()
+  await expect(page.getByRole('dialog').getByLabel('Class teacher*')).toContainText('Teacher One')
+})
+
+test('synchronous form submissions dispatch only one create', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  const api = await installAcademicApi(page)
+  let count = 0
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  await page.route(`${apiBase}/admin/classes`, async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    count += 1
+    await gate
+    return route.fallback()
+  })
+  await page.goto('/admin/academics/classes')
+  await page.getByRole('button', { name: 'Add class' }).click()
+  await page.getByLabel('Class name').fill('Grade 9')
+  await page.locator('#academic-master-form').evaluate((form) => {
+    form.dispatchEvent(new globalThis.Event('submit', { bubbles: true, cancelable: true }))
+    form.dispatchEvent(new globalThis.Event('submit', { bubbles: true, cancelable: true }))
+  })
+  await expect.poll(() => count).toBe(1)
+  release()
+  await expect(page.getByRole('row').filter({ hasText: 'Grade 9' })).toBeVisible()
+  expect(api.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
+})
+
+test('lost create response requires acknowledgement after closing and reopening', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  const api = await installAcademicApi(page)
+  let writes = 0
+  await page.route(`${apiBase}/admin/classes`, (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    writes += 1
+    api.data.classes.push({ _id: '9'.repeat(24), ...route.request().postDataJSON(), archived: false })
+    return route.abort('failed')
+  })
+  await page.goto('/admin/academics/classes')
+  await page.getByRole('button', { name: 'Add class' }).click()
+  await page.getByLabel('Class name').fill('Grade 10')
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(page.getByText('An active record matches the submitted values.', { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('link', { name: 'Subjects' }).click()
+  await expect(page.getByRole('heading', { name: 'Subjects', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Classes' }).click()
+  await page.getByRole('button', { name: 'Add class' }).click()
+  await page.getByLabel('Class name').fill('Grade 10')
+  await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Check previous outcome' }).click()
+  await expect(page.getByRole('checkbox')).toBeVisible()
+  expect(writes).toBe(1)
+})
+
+test('inconsistent edit response is reconciled using a read without replay', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  const api = await installAcademicApi(page)
+  let writes = 0
+  await page.route(`${apiBase}/admin/classes/${ids.class}`, (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    writes += 1
+    Object.assign(api.data.classes[0], route.request().postDataJSON())
+    return route.fulfill({ status: 200, json: {
+      success: true, message: 'OK', data: { ...api.data.classes[0], _id: 'b'.repeat(24), archived: false },
+    } })
+  })
+  await page.goto('/admin/academics/classes')
+  await page.getByRole('button', { name: 'Edit' }).click()
+  await page.getByLabel('Class name').fill('Grade 11')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('The current record matches the submitted changes.')).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'Grade 11' })).toBeVisible()
+  expect(writes).toBe(1)
+})
+
+test('lost archive response remains unconfirmed and blocks a related retry', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  const api = await installAcademicApi(page)
+  let writes = 0
+  await page.route(`${apiBase}/admin/classes/${ids.class}`, (route) => {
+    if (route.request().method() !== 'DELETE') return route.fallback()
+    writes += 1
+    api.data.classes.splice(0, 1)
+    return route.abort('failed')
+  })
+  await page.goto('/admin/academics/classes')
+  await page.getByRole('button', { name: 'Archive' }).click()
+  await page.getByLabel('Archive reason').fill('Retired')
+  await page.getByRole('dialog').getByRole('button', { name: 'Archive' }).click()
+  await expect(page.getByText('The record is unavailable in active details.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Archive' })).toBeDisabled()
+  await expect(page.getByRole('checkbox')).toBeVisible()
+  expect(writes).toBe(1)
 })

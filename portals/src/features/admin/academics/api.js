@@ -90,11 +90,57 @@ export async function listAllTeachers(signal) {
 
 export async function saveMasterRecord(kind, values, id) {
   if (!Object.hasOwn(paths, kind)) invalidResponse()
-  if (id) return apiClient.patch(`${paths[kind]}/${id}`, values)
-  return apiClient.post(paths[kind], values)
+  if (id !== undefined && !isId(id)) invalidResponse()
+  const response = id
+    ? await apiClient.patch(`${paths[kind]}/${id}`, values)
+    : await apiClient.post(paths[kind], values)
+  return validateMasterMutation(kind, response.data, { mode: id ? 'edit' : 'create', id, changes: values })
 }
 
 export async function archiveMasterRecord(kind, id, reason) {
-  if (!Object.hasOwn(paths, kind)) invalidResponse()
-  return apiClient.delete(`${paths[kind]}/${id}`, { data: { reason } })
+  if (!Object.hasOwn(paths, kind) || !isId(id)) invalidResponse()
+  const response = await apiClient.delete(`${paths[kind]}/${id}`, { data: { reason } })
+  return validateMasterMutation(kind, response.data, { mode: 'archive', id, changes: { archiveReason: reason } })
+}
+
+function matchesChanges(row, changes) {
+  return Object.entries(changes).every(([field, value]) => row[field] === value)
+}
+
+export function validateMasterMutation(kind, value, { mode, id, changes }) {
+  const row = parseMasterRecord(kind, value)
+  if (!['create', 'edit', 'archive'].includes(mode) ||
+      (mode !== 'create' && (!isId(id) || row._id !== id)) ||
+      row.archived !== (mode === 'archive') || !matchesChanges(row, changes)) invalidResponse()
+  return row
+}
+
+export function masterMutationContext(kind, mode, record, changes) {
+  return { kind, mode, id: record?._id, record: record ? { ...record } : null, changes: { ...changes } }
+}
+
+export async function reconcileMaster(operation, signal) {
+  const { kind, mode, id, changes } = operation
+  if (mode === 'create') {
+    // A matching record cannot establish which request created it.
+    const rows = await listAllMasterRecords(kind, signal)
+    return rows.some((row) => matchesChanges(row, changes))
+      ? { confirmed: false, message: 'An active record matches the submitted values. Review it before creating another.' }
+      : { confirmed: false, message: 'No matching active record was found. The creation remains unconfirmed.' }
+  }
+  if (!Object.hasOwn(paths, kind) || !isId(id)) invalidResponse()
+  let row
+  try {
+    const response = await apiClient.get(`${paths[kind]}/${id}`, { signal })
+    row = parseMasterRecord(kind, response.data)
+    if (row._id !== id || row.archived !== false) invalidResponse()
+  } catch (error) {
+    if (error.code !== 'NOT_FOUND' || !error.definitive) throw error
+    row = null
+  }
+  if (mode === 'edit' && row && matchesChanges(row, changes))
+    return { confirmed: true, message: 'The active record matches the submitted changes.' }
+  if (mode === 'archive' && !row)
+    return { confirmed: false, message: 'The record is unavailable in active details. The archive outcome remains unconfirmed.' }
+  return { confirmed: false, message: 'The active record does not confirm the requested change.' }
 }
