@@ -6,15 +6,19 @@ import { navigation } from '../../shared/config/navigation.js'
 import RoleRoute from '../../shared/components/common/RoleRoute.jsx'
 import AttendancePage from './pages/AttendancePage.jsx'
 import ChildrenPage from './pages/ChildrenPage.jsx'
+import FeesPage from './pages/FeesPage.jsx'
+import ReceiptsPage from './pages/ReceiptsPage.jsx'
 import ResultsPage from './pages/ResultsPage.jsx'
 import TimetablePage from './pages/TimetablePage.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
 
-const academicPages = {
+const parentPages = {
   children: <ChildrenPage />,
   attendance: <AttendancePage />,
   timetable: <TimetablePage />,
   results: <ResultsPage />,
+  fees: <FeesPage />,
+  receipts: <ReceiptsPage />,
 }
 
 export default function ParentRoutes() {
@@ -23,7 +27,7 @@ export default function ParentRoutes() {
       <Route element={<RoleRoute role="parent"><ParentLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
         {navigation.parent.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
-          <Route key={path} path={path} element={academicPages[path] ?? <WorkflowPlaceholder title={label} />} />
+          <Route key={path} path={path} element={parentPages[path] ?? <WorkflowPlaceholder title={label} />} />
         ))}
       </Route>
       <Route path="*" element={<NotFoundPage />} />
