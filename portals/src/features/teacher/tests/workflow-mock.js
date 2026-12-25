@@ -3,6 +3,8 @@ import { apiBase, dashboardHeading, logIn, portalOrigin } from '../../../../e2e/
 import { workflowFixtures as f, workflowFailure, workflowSuccess } from './response-fixtures.js'
 import { attendanceStatuses, isAttendanceRevision, isCalendarDate, todayIST } from '../attendance-data.js'
 
+const id = (number) => number.toString(16).padStart(24, '0')
+
 export const fixtureDate = todayIST(Date.now() - 86400000)
 export const fixtureScope = { classId: f.classId, sectionId: f.cedar._id, subjectId: f.science._id, date: fixtureDate, period: 1 }
 const base = new URL(apiBase)
@@ -10,9 +12,15 @@ const paths = new Map([
   ['/teacher/classes', 'classes'], ['/public/classes', 'classNames'], ['/teacher/attendance', 'attendance'],
   ['/teacher/attendance/bulk', 'bulk'], ['/teacher/timetable', 'timetable'],
   ['/teacher/class-teacher-sections', 'classTeacherSections'],
+  ['/teacher/assignments', 'assignments'],
+  ['/teacher/exams', 'exams'], ['/teacher/marks', 'marks'], ['/teacher/marks/bulk', 'marksBulk'],
 ])
 const rosterPath = /^\/teacher\/classes\/([a-f0-9]{24})\/students$/
 const correctionPath = /^\/teacher\/attendance\/([a-f0-9]{24})$/
+const assignmentPath = /^\/teacher\/assignments\/([a-f0-9]{24})$/
+const assignmentSubmissionsPath = /^\/teacher\/assignments\/([a-f0-9]{24})\/submissions$/
+const submissionPath = /^\/teacher\/submissions\/([a-f0-9]{24})$/
+const markPath = /^\/teacher\/marks\/([a-f0-9]{24})$/
 const headers = {
   'Access-Control-Allow-Origin': portalOrigin,
   'Access-Control-Allow-Headers': 'Authorization, Content-Type',
@@ -22,7 +30,9 @@ const headers = {
 function match(url) {
   if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname + '/')) return null
   const path = url.pathname.slice(base.pathname.length)
-  return paths.get(path) ?? (rosterPath.test(path) ? 'roster' : correctionPath.test(path) ? 'correction' : null)
+  return paths.get(path) ?? (rosterPath.test(path) ? 'roster' : correctionPath.test(path) ? 'correction'
+    : assignmentSubmissionsPath.test(path) ? 'assignmentSubmissions' : submissionPath.test(path) ? 'submission' :
+      markPath.test(path) ? 'mark' : assignmentPath.test(path) ? 'assignment' : null)
 }
 
 export const test = authTest.extend({
@@ -37,18 +47,28 @@ export const test = authTest.extend({
     const state = {
       records: [], allocations: f.allocations,
       dailySections: [{ ...f.cedar, classId: f.classNames[0], sessionId: f.sessionId }],
+      assignments: [f.assignment()], submissions: [], notifications: [], failNextAssignmentCreate: false,
+      exams: [f.exam()], marks: [], failNextGradeAfterWrite: false, failNextMarksBulkAfterWrite: false,
+      failNextMarkCorrectionAfterWrite: false, rosters: {},
     }
     let nextId = 100
     const dailySections = (actorId) => actorId === f.teacherId ? state.dailySections : []
     const subjectAuthority = (section, subject) => state.allocations.some(({ sectionId, subjectId }) =>
       sectionId._id === section && subjectId._id === subject)
+    const allocationsFor = (actorId) => actorId === f.otherTeacherId
+      ? state.allocations.filter(({ sectionId, subjectId }) => subjectId._id === f.science._id &&
+        [f.cedar._id, f.maple._id].includes(sectionId._id)).map((row) => ({ ...row, teacherId: actorId }))
+      : state.allocations.filter(({ teacherId }) => teacherId === actorId)
+    const actorHasPair = (actorId, section, subject) => allocationsFor(actorId).some(({ sectionId, subjectId }) =>
+      sectionId._id === section && subjectId._id === subject)
     const authorized = (row, actorId) => row.period === 0
       ? dailySections(actorId).some(({ _id }) => _id === row.sectionId)
       : subjectAuthority(row.sectionId, row.subjectId)
-    const eligible = (sectionId, studentId) => f.roster(sectionId).some((row) => row.studentId._id === studentId)
+    const rosterFor = (sectionId) => state.rosters[sectionId] ?? f.roster(sectionId)
+    const eligible = (sectionId, studentId) => rosterFor(sectionId).some((row) => row.studentId._id === studentId)
     const validDate = (date) => isCalendarDate(date) && date <= todayIST() && date >= todayIST(Date.now() - 30 * 86400000)
     const replies = {
-      classes: ({ actorId }) => workflowSuccess(state.allocations.map((row) => ({ ...row, teacherId: actorId }))),
+      classes: ({ actorId }) => workflowSuccess(allocationsFor(actorId)),
       classTeacherSections: ({ actorId }) => workflowSuccess(dailySections(actorId)),
       classNames: () => workflowSuccess(f.classNames),
       roster: ({ actorId, path, query }) => {
@@ -58,9 +78,9 @@ export const test = authTest.extend({
         }
         const allowed = query.mode === 'daily'
           ? dailySections(actorId).some(({ _id, classId: subjectClass }) => _id === query.sectionId && subjectClass._id === classId)
-          : state.allocations.some(({ sectionId, subjectId }) => sectionId.classId === classId &&
-            sectionId._id === query.sectionId && subjectId._id === query.subjectId)
-        return allowed ? workflowSuccess(f.roster(query.sectionId)) : workflowFailure(403, 'FORBIDDEN')
+          : allocationsFor(actorId).some(({ sectionId, subjectId }) =>
+            sectionId.classId === classId && sectionId._id === query.sectionId && subjectId._id === query.subjectId)
+        return allowed ? workflowSuccess(rosterFor(query.sectionId)) : workflowFailure(403, 'FORBIDDEN')
       },
       attendance: ({ actorId }) => workflowSuccess(state.records
         .filter((row) => row.markedBy === actorId && !row.archived && authorized(row, actorId))
@@ -104,6 +124,107 @@ export const test = authTest.extend({
         return workflowSuccess(updated)
       },
       timetable: ({ actorId }) => workflowSuccess(f.timetable.map((row) => ({ ...row, teacherId: actorId }))),
+      assignments: ({ method, query, body, actorId }) => {
+        if (method === 'GET') {
+          const page = Number(query.page ?? 1)
+          const limit = Number(query.limit ?? 25)
+          const eligibleRows = state.assignments.filter((row) => !row.archived && row.teacherId === actorId &&
+            actorHasPair(actorId, row.sectionId, row.subjectId))
+          const rows = eligibleRows.slice((page - 1) * limit, page * limit)
+          const total = eligibleRows.length
+          return { status: 200, body: { success: true, message: 'OK', data: rows,
+            pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } } }
+        }
+        if (method !== 'POST') return workflowFailure(405, 'INVALID')
+        if (state.failNextAssignmentCreate) return 'network-failure'
+        const row = f.assignment({ ...body, _id: id(nextId++), teacherId: actorId })
+        state.assignments = [row, ...state.assignments]
+        if (row.status === 'published') state.notifications.push(row._id)
+        return workflowSuccess(row, 201)
+      },
+      assignment: ({ method, path, body, actorId }) => {
+        const rowId = assignmentPath.exec(path)[1]
+        const row = state.assignments.find((item) => item._id === rowId && !item.archived)
+        if (!row) return workflowFailure(404, 'NOT_FOUND')
+        if (row.teacherId !== actorId || !actorHasPair(actorId, row.sectionId, row.subjectId)) return workflowFailure(403, 'FORBIDDEN')
+        if (method === 'GET') return workflowSuccess(row)
+        if (method === 'PATCH') {
+          if (state.submissions.some((item) => item.assignmentId === rowId) &&
+              ((body.maxMarks !== undefined && body.maxMarks !== row.maxMarks) || body.status === 'draft')) return workflowFailure(409, 'CONFLICT')
+          const previousStatus = row.status
+          Object.assign(row, body, { updatedAt: '2026-08-03T00:00:00.000Z' })
+          if (previousStatus !== 'published' && row.status === 'published') state.notifications.push(rowId)
+          return workflowSuccess(row)
+        }
+        if (method === 'DELETE') {
+          row.archived = true
+          row.archiveReason = body.reason
+          return workflowSuccess(row)
+        }
+        return workflowFailure(405, 'INVALID')
+      },
+      assignmentSubmissions: ({ path, actorId }) => {
+        const rowId = assignmentSubmissionsPath.exec(path)[1]
+        const row = state.assignments.find((item) => item._id === rowId && !item.archived)
+        if (!row) return workflowFailure(404, 'NOT_FOUND')
+        if (row.teacherId !== actorId || !actorHasPair(actorId, row.sectionId, row.subjectId)) return workflowFailure(403, 'FORBIDDEN')
+        return workflowSuccess(state.submissions.filter((item) => item.assignmentId === rowId && !item.archived))
+      },
+      submission: ({ method, path, body, actorId }) => {
+        if (method !== 'PATCH') return workflowFailure(405, 'INVALID')
+        const submissionId = submissionPath.exec(path)[1]
+        const row = state.submissions.find((item) => item._id === submissionId && !item.archived)
+        if (!row) return workflowFailure(404, 'NOT_FOUND')
+        const assignment = state.assignments.find((item) => item._id === row.assignmentId && !item.archived)
+        if (!assignment || assignment.teacherId !== actorId || !actorHasPair(actorId, assignment.sectionId, assignment.subjectId) ||
+            !eligible(assignment.sectionId, row.studentId?._id ?? row.studentId)) return workflowFailure(403, 'FORBIDDEN')
+        if (row.marks !== undefined && row.feedback !== undefined) return workflowFailure(409, 'CONFLICT')
+        if (Object.keys(body).sort().join(',') !== 'feedback,marks' || !Number.isSafeInteger(body.marks) ||
+            body.marks < 0 || body.marks > assignment.maxMarks || typeof body.feedback !== 'string' ||
+            !body.feedback.trim() || body.feedback.trim().length > 2000) return workflowFailure(400, 'INVALID')
+        row.marks = body.marks
+        row.feedback = body.feedback.trim()
+        if (state.failNextGradeAfterWrite) { state.failNextGradeAfterWrite = false; return 'network-failure' }
+        return workflowSuccess({ ...row, studentId: row.studentId?._id ?? row.studentId })
+      },
+      exams: ({ actorId }) => workflowSuccess(state.exams.filter((row) => !row.archived &&
+        actorHasPair(actorId, row.sectionId, row.subjectId))),
+      marks: ({ actorId }) => workflowSuccess(state.marks.filter((row) => !row.archived && row.enteredBy === actorId &&
+        state.exams.some((exam) => exam._id === row.examId && !exam.archived && actorHasPair(actorId, exam.sectionId, exam.subjectId)))),
+      marksBulk: ({ method, body, actorId }) => {
+        if (method !== 'POST') return workflowFailure(405, 'INVALID')
+        const exam = state.exams.find((row) => row._id === body.examId && !row.archived)
+        if (!exam || !actorHasPair(actorId, exam.sectionId, exam.subjectId)) return workflowFailure(403, 'FORBIDDEN')
+        if (exam.published) return workflowFailure(409, 'CONFLICT')
+        if (Object.keys(body).sort().join(',') !== 'entries,examId' || !Array.isArray(body.entries) ||
+            body.entries.length < 1 || body.entries.length > 100 ||
+            new Set(body.entries.map(({ studentId }) => studentId)).size !== body.entries.length ||
+            body.entries.some(({ studentId, marksObtained, isAbsent }) => !eligible(exam.sectionId, studentId) ||
+              !Number.isSafeInteger(marksObtained) || marksObtained < 0 || marksObtained > exam.maxMarks ||
+              typeof isAbsent !== 'boolean' || (isAbsent && marksObtained !== 0))) return workflowFailure(400, 'INVALID')
+        if (body.entries.some(({ studentId }) => state.marks.some((row) => !row.archived && row.examId === exam._id && row.studentId === studentId))) {
+          return workflowFailure(409, 'CONFLICT')
+        }
+        const rows = body.entries.map((entry) => f.mark({ ...entry, _id: id(nextId++), examId: exam._id, enteredBy: actorId }))
+        state.marks = [...state.marks, ...rows]
+        if (state.failNextMarksBulkAfterWrite) { state.failNextMarksBulkAfterWrite = false; return 'network-failure' }
+        return workflowSuccess(rows, 201)
+      },
+      mark: ({ method, path, body, actorId }) => {
+        if (method !== 'PATCH') return workflowFailure(405, 'INVALID')
+        const row = state.marks.find((item) => item._id === markPath.exec(path)[1] && !item.archived)
+        if (!row) return workflowFailure(404, 'NOT_FOUND')
+        const exam = state.exams.find((item) => item._id === row.examId && !item.archived)
+        if (row.enteredBy !== actorId || !exam || exam.published || !actorHasPair(actorId, exam.sectionId, exam.subjectId) ||
+            !eligible(exam.sectionId, row.studentId)) return workflowFailure(exam?.published ? 409 : 403, exam?.published ? 'CONFLICT' : 'FORBIDDEN')
+        if (Object.keys(body).sort().join(',') !== 'isAbsent,marksObtained,reason' ||
+            !Number.isSafeInteger(body.marksObtained) || body.marksObtained < 0 || body.marksObtained > exam.maxMarks ||
+            typeof body.isAbsent !== 'boolean' || (body.isAbsent && body.marksObtained !== 0) ||
+            typeof body.reason !== 'string' || !body.reason.trim() || body.reason.trim().length > 180) return workflowFailure(400, 'INVALID')
+        Object.assign(row, { marksObtained: body.marksObtained, isAbsent: body.isAbsent })
+        if (state.failNextMarkCorrectionAfterWrite) { state.failNextMarkCorrectionAfterWrite = false; return 'network-failure' }
+        return workflowSuccess(row)
+      },
     }
 
     page.on('response', (response) => {
@@ -119,13 +240,17 @@ export const test = authTest.extend({
       const key = match(url)
       const method = request.method()
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers })
-      expect(method).toBe(key === 'bulk' ? 'POST' : key === 'correction' ? 'PATCH' : 'GET')
+      const methods = { bulk: ['POST'], correction: ['PATCH'], assignments: ['GET', 'POST'],
+        assignment: ['GET', 'PATCH', 'DELETE'], assignmentSubmissions: ['GET'], submission: ['PATCH'],
+        exams: ['GET'], marks: ['GET'], marksBulk: ['POST'], mark: ['PATCH'] }
+      expect(methods[key] ?? ['GET']).toContain(method)
       const session = await issuedSession
       expect(Boolean(session?.accessToken) && await request.headerValue('authorization') === `Bearer ${session.accessToken}`).toBe(true)
       expect(session?.user?.role).toBe('teacher')
       const query = Object.fromEntries(url.searchParams)
       expect([...url.searchParams.keys()].sort()).toEqual(key === 'roster'
-        ? query.mode === 'daily' ? ['mode', 'sectionId'] : ['sectionId', 'subjectId'] : [])
+        ? query.mode === 'daily' ? ['mode', 'sectionId'] : ['sectionId', 'subjectId']
+        : key === 'assignments' && method === 'GET' ? ['limit', 'page'] : [])
       const done = Promise.withResolvers()
       active.add(done.promise)
       const call = { key, method, actorId: session.user._id, path: url.pathname.slice(base.pathname.length), query, body: method !== 'GET' ? request.postDataJSON() : undefined, settled: done.promise }

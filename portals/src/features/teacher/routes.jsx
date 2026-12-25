@@ -9,10 +9,11 @@ import MyClassesPage from './pages/MyClassesPage.jsx'
 import ProfilePage from './pages/ProfilePage.jsx'
 import AttendancePage from './pages/AttendancePage.jsx'
 import TimetablePage from './pages/TimetablePage.jsx'
+import AssignmentsPage from './pages/AssignmentsPage.jsx'
+import AssignmentDetailsPage from './pages/AssignmentDetailsPage.jsx'
+import ExamsPage from './pages/ExamsPage.jsx'
 
 const descriptions = {
-  assignments: 'Assignment management and submission review will be available in a later release.',
-  exams: 'Exam schedules and marks entry will be available in a later release.',
   leaves: 'Class teachers will be able to review pending leave requests here in a later release.',
   communication: 'Conversations with students and their linked parents will be available in a later release.',
   notifications: 'Your school and class notifications will be available here in a later release.',
@@ -27,6 +28,9 @@ export default function TeacherRoutes() {
         <Route path="profile" element={<ProfilePage />} />
         <Route path="attendance" element={<AttendancePage />} />
         <Route path="timetable" element={<TimetablePage />} />
+        <Route path="assignments" element={<AssignmentsPage />} />
+        <Route path="assignments/:id" element={<AssignmentDetailsPage />} />
+        <Route path="exams" element={<ExamsPage />} />
         {navigation.teacher.links.filter(({ path }) => Object.hasOwn(descriptions, path)).map(({ path, label }) => (
           <Route key={path} path={path} element={<WorkflowPlaceholder title={label} description={descriptions[path]} />} />
         ))}
