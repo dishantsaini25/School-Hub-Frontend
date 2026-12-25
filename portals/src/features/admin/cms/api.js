@@ -51,6 +51,48 @@ export async function listCms(kind, query, signal) {
   return parseManagementPage(response, (row) => cmsRecord(kind, row, query))
 }
 
+export const settingFields = ['title', 'body', 'status']
+
+function settingRecord(row, options) {
+  cmsRecord('settings', row, options)
+  if (row.title.length > 180 || row.body.length > 2000 ||
+      (row.archiveReason !== undefined && row.archiveReason.length > 180)) throw new ApiError('INVALID_RESPONSE')
+  return row
+}
+
+export async function readSetting(id, signal) {
+  if (!isManagementId(id)) throw new ApiError('INVALID_RESPONSE')
+  const { data } = await apiClient.get('/admin/cms/settings/' + id, { signal })
+  return settingRecord(data, { id })
+}
+
+export function settingChanges(record, values) {
+  const title = values.title?.trim()
+  const body = values.body?.trim()
+  const status = values.status
+  if (!title || title.length > 180) throw new Error('Enter a title of 1 to 180 characters.')
+  if (!body || body.length > 2000) throw new Error('Enter a body of 1 to 2,000 characters.')
+  if (!['draft', 'published'].includes(status)) throw new Error('Choose Draft or Published.')
+  const normalized = { title, body, status }
+  return Object.fromEntries(settingFields.filter((field) => normalized[field] !== record[field])
+    .map((field) => [field, normalized[field]]))
+}
+
+export async function reconcileSetting(id, changes, signal) {
+  if (!isManagementId(id)) throw new ApiError('INVALID_RESPONSE')
+  const params = { id, status: 'all', page: 1, limit: 1 }
+  const response = await apiClient.get('/admin/cms/settings', { params, signal })
+  const { rows, pagination } = parseManagementPage(response, (row) => settingRecord(row, { id, status: 'all' }))
+  if (pagination.page !== params.page || pagination.limit !== params.limit || pagination.total !== rows.length)
+    throw new ApiError('INVALID_RESPONSE')
+  const [row] = rows
+  if (!row) return { resolution: 'missing' }
+  if (row.archived) return { resolution: 'archived', record: row }
+  if (!changes) return { resolution: 'active', record: row }
+  const matches = Object.entries(changes).every(([field, value]) => row[field] === value)
+  return { resolution: matches ? 'matching' : 'different' }
+}
+
 export async function listAdminPage(path, params, signal) {
   return parseManagementPage(await apiClient.get(path, { params, signal }), managementRecord)
 }
@@ -74,6 +116,8 @@ export async function writeCms(kind, mode, record, payload) {
   })
   if ((mode === 'archive' && row.archiveReason !== payload.reason) ||
       (mode === 'restore' && row.archiveReason !== undefined)) throw new ApiError('INVALID_RESPONSE')
+  if (kind === 'settings' && mode === 'edit' &&
+      !Object.entries(payload).every(([field, value]) => row[field] === value)) throw new ApiError('INVALID_RESPONSE')
   return row
 }
 

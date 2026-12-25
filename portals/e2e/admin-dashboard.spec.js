@@ -160,8 +160,49 @@ test('fits long audit text and the existing navigation on a phone', async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   await page.getByRole('button', { name: 'Open navigation' }).click()
   const drawer = page.getByRole('dialog')
-  await expect(drawer.getByRole('link')).toHaveCount(11)
+  await expect(drawer.getByRole('link')).toHaveCount(12)
+  await expect(drawer.getByRole('link', { name: 'Enquiries', exact: true })).toHaveAttribute('href', '/admin/enquiries')
   await expect(drawer.getByRole('link', { name: 'Accounts', exact: true })).toHaveAttribute('href', '/admin/users')
   await expect(drawer.getByRole('link', { name: 'Parent links', exact: true })).toHaveAttribute('href', '/admin/parent-links')
   await expect(drawer.getByRole('link', { name: 'Dashboard', exact: true })).toHaveAttribute('aria-current', 'page')
+})
+
+test('Admin tools and sidebar link to Enquiries and preserve access to existing workflows', async ({ page, mock }) => {
+  await page.route((url) => [
+    '/api/v1/admin/enquiries', '/api/v1/admin/cms/pages', '/api/v1/admin/cms/settings',
+    '/api/v1/admin/audit-logs', '/api/v1/admin/fee-structures',
+  ].includes(url.pathname), (route) => route.fulfill({ json: {
+    success: true, data: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 0 },
+  } }))
+  await signIn(page)
+  const tools = page.getByRole('navigation', { name: 'Administration tools' })
+  expect(mock.count('/auth/me')).toBe(1)
+  const sidebar = page.getByRole('navigation', { name: 'Administrator navigation', exact: true })
+  for (const [label, href] of [
+    ['Accounts', '/admin/users'], ['Parent links', '/admin/parent-links'], ['Sessions', '/admin/academics/sessions'],
+  ]) {
+    await expect(sidebar.getByRole('link', { name: label, exact: true })).toHaveAttribute('href', href)
+  }
+  await tools.getByRole('link', { name: 'Enquiries' }).click()
+  const enquiryLink = sidebar.getByRole('link', { name: 'Enquiries' })
+  await expect(page.getByRole('heading', { name: 'Enquiries', exact: true })).toBeVisible()
+  await expect(enquiryLink).toHaveAttribute('aria-current', 'page')
+  await page.goBack()
+  await expect(dashboardHeading(page, 'admin')).toBeVisible()
+  await expect(enquiryLink).not.toHaveAttribute('aria-current', 'page')
+  await enquiryLink.click()
+  await expect(page).toHaveURL(/\/admin\/enquiries$/)
+  await expect(enquiryLink).toHaveAttribute('aria-current', 'page')
+  await page.goBack()
+
+  for (const [label, heading] of [
+    ['Audit logs', 'Audit logs'], ['Fees and admissions', 'Fee structures'], ['Content management', 'Pages'],
+  ]) {
+    await tools.getByRole('link', { name: label }).click()
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+    if (label !== 'Content management') await page.goBack()
+  }
+  await page.getByRole('navigation', { name: 'CMS collections' }).getByRole('link', { name: 'Settings' }).click()
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
+  await expect(sidebar.getByRole('link', { name: 'Settings', exact: true })).toHaveCount(0)
 })

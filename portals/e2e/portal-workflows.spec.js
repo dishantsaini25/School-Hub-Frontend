@@ -8,7 +8,8 @@ test('administrator academic links open guarded master and operational lists', a
   await expect(dashboardHeading(page, 'admin')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Recent activity' })).toBeVisible()
   const navigation = page.getByRole('navigation', { name: 'Administrator navigation' })
-  await expect(navigation.getByRole('link')).toHaveCount(11)
+  await expect(navigation.getByRole('link')).toHaveCount(12)
+  await expect(navigation.getByRole('link', { name: 'Enquiries', exact: true })).toHaveAttribute('href', '/admin/enquiries')
   await expect(navigation.getByRole('link', { name: 'Accounts' })).toHaveAttribute('href', '/admin/users')
   await expect(navigation.getByRole('link', { name: 'Parent links' })).toHaveAttribute('href', '/admin/parent-links')
 

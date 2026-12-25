@@ -37,6 +37,7 @@ export const navigation = {
   admin: section('admin', 'Administrator', [
     { path: 'users', label: 'Accounts', icon: Users },
     { path: 'parent-links', label: 'Parent links', icon: Users },
+    { path: 'enquiries', label: 'Enquiries', icon: MessageSquare },
     ...academics.map((entry) => ({ ...entry, path: `academics/${entry.path}` })),
   ]),
   student: section('student', 'Student', [

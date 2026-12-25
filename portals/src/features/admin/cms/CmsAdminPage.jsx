@@ -8,7 +8,11 @@ import { Modal } from '../../../shared/components/ui/Modal.jsx'
 import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
 import { Select } from '../../../shared/components/ui/Select.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
-import { editorialKinds, isManagementId, listCms, loadActiveMedia, useAdminList, useAdminQuery, writeCms } from './api.js'
+import {
+  editorialKinds, isManagementId, listCms, loadActiveMedia, readSetting, reconcileSetting,
+  settingChanges, settingFields, useAdminList, useAdminQuery, writeCms,
+} from './api.js'
+import { clearSettingsMarker, readSettingsMarker, startSettingsMarker } from './settingsRecovery.js'
 
 const labels = { pages: 'Pages', heroes: 'Heroes', gallery: 'Gallery', notices: 'Notices', events: 'Events',
   faqs: 'FAQs', settings: 'Settings', media: 'Media' }
@@ -18,11 +22,36 @@ const imageKind = (kind) => kind === 'heroes' || kind === 'gallery'
 const uploads = new Map()
 const listeners = new Set()
 const subscribe = (listener) => { listeners.add(listener); return () => listeners.delete(listener) }
+const initializedSettings = new Set()
+const storagePending = {}
+const storageBlocked = {}
+const editableResolutions = ['active', 'matching', 'different']
+const settingFindings = {
+  active: 'The setting is currently active.',
+  matching: 'Current values match your attempted changes. The original save outcome is unconfirmed.',
+  different: 'Current values differ from your attempted changes.',
+  archived: 'This setting is now archived.',
+  missing: 'No setting with this ID was found.',
+  failed: 'Could not verify the current setting. Check again before making another change.',
+}
 
 function setOperation(key, operation) {
   if (operation) uploads.set(key, operation)
   else uploads.delete(key)
   for (const listener of listeners) listener()
+}
+
+function restoreSettingsProtection(owner, key, previousOperation) {
+  let operation = previousOperation
+  try {
+    const marker = readSettingsMarker(owner)
+    if (marker) operation = { id: marker.id, marker }
+  } catch {
+    operation = storageBlocked
+  }
+  initializedSettings.add(key)
+  setOperation(key, operation)
+  return operation
 }
 
 export default function CmsAdminPage() {
@@ -45,9 +74,15 @@ function Collection({ owner, kind }) {
   const [notice, setNotice] = useState('')
   const [acknowledged, setAcknowledged] = useState(false)
   const [checking, setChecking] = useState(false)
+  const [detailId, setDetailId] = useState(null)
+  const [detailError, setDetailError] = useState('')
+  const settingsRequest = useRef(null)
   const mounted = useRef(false)
   const operationKey = `${owner}:${kind}`
-  const previous = useSyncExternalStore(subscribe, () => uploads.get(operationKey))
+  const isSettings = kind === 'settings'
+  const previous = useSyncExternalStore(subscribe, () => isSettings && !initializedSettings.has(operationKey)
+    ? storagePending : uploads.get(operationKey))
+  const storageUnavailable = previous === storageBlocked || previous === storagePending
   const result = useAdminList(listCms, kind, query, version)
   const isMedia = kind === 'media'
   const currentMedia = mediaResult?.version === version ? mediaResult : null
@@ -55,8 +90,14 @@ function Collection({ owner, kind }) {
   const reload = () => setVersion((current) => current + 1)
 
   useEffect(() => {
+    if (isSettings && !initializedSettings.has(operationKey)) restoreSettingsProtection(owner, operationKey)
+  }, [isSettings, owner, operationKey])
+  useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      settingsRequest.current?.abort()
+    }
   }, [])
   useEffect(() => {
     if (!imageKind(kind)) return undefined
@@ -69,10 +110,86 @@ function Collection({ owner, kind }) {
   }, [kind, version])
 
   function open(mode, record) {
+    settingsRequest.current?.abort()
+    setDetailId(null)
+    setDetailError('')
     setDialog({ mode, record })
     setValues({ status: 'draft', ...record, reason: '' })
     setFile(null)
     setError('')
+    setAcknowledged(false)
+  }
+
+  async function editSetting(id, recovery) {
+    const previousOperation = uploads.get(operationKey)
+    if (storageUnavailable || previousOperation?.pending ||
+        (recovery ? previousOperation !== recovery || !acknowledged || !editableResolutions.includes(recovery.resolution)
+          : previousOperation?.marker)) return
+    settingsRequest.current?.abort()
+    const controller = new AbortController()
+    settingsRequest.current = controller
+    setDetailId(id)
+    setDetailError('')
+    try {
+      const record = await readSetting(id, controller.signal)
+      if (controller.signal.aborted || uploads.get(operationKey) !== previousOperation) return
+      if (recovery) {
+        clearSettingsMarker(owner, recovery.marker)
+        setOperation(operationKey, null)
+      }
+      open('edit', record)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      setDetailError(error.status === 404
+        ? 'This setting is missing or archived. Refresh the collection before editing.'
+        : 'Could not load current settings. Try opening the setting again.')
+      if (recovery && uploads.get(operationKey) === recovery) {
+        setAcknowledged(false)
+        setOperation(operationKey, { ...recovery, resolution: 'failed', record: undefined })
+      }
+      reload()
+    } finally {
+      if (settingsRequest.current === controller) {
+        settingsRequest.current = null
+        setDetailId(null)
+      }
+    }
+  }
+
+  async function inspectSetting(operation) {
+    if (uploads.get(operationKey) !== operation || operation.pending || settingsRequest.current) return
+    const controller = new AbortController()
+    settingsRequest.current = controller
+    setChecking(true)
+    setAcknowledged(false)
+    const checkingOperation = { ...operation, resolution: undefined, record: undefined }
+    setOperation(operationKey, checkingOperation)
+    try {
+      const finding = await reconcileSetting(operation.id, operation.changes, controller.signal)
+      if (controller.signal.aborted || uploads.get(operationKey) !== checkingOperation) return
+      setOperation(operationKey, { ...checkingOperation, ...finding })
+      reload()
+    } catch {
+      if (!controller.signal.aborted && uploads.get(operationKey) === checkingOperation)
+        setOperation(operationKey, { ...checkingOperation, resolution: 'failed' })
+    } finally {
+      if (!controller.signal.aborted) {
+        settingsRequest.current = null
+        setChecking(false)
+      }
+    }
+  }
+
+  function dismissSettingRecovery(recovery) {
+    if (!acknowledged || uploads.get(operationKey) !== recovery || settingsRequest.current ||
+        !['missing', 'archived'].includes(recovery.resolution)) return
+    try {
+      clearSettingsMarker(owner, recovery.marker)
+      setOperation(operationKey, null)
+    } catch {
+      setDetailError('Could not clear settings recovery protection. Check current settings before trying again.')
+      setOperation(operationKey, { ...recovery, resolution: 'failed', record: undefined })
+    }
     setAcknowledged(false)
   }
 
@@ -118,16 +235,38 @@ function Collection({ owner, kind }) {
   async function submit(event) {
     event.preventDefault()
     const existing = uploads.get(operationKey)
-    if (checking || existing?.pending || (existing && !acknowledged)) return
+    if (storageUnavailable || checking || existing?.pending || existing?.marker || (existing && !acknowledged)) return
     const { mode, record } = dialog
+    const settingsEdit = kind === 'settings' && mode === 'edit'
     let body
-    try { body = payloadFor(mode) } catch (error) { setError(error.message); return }
-    const operation = { id: record?._id, mode, pending: true }
+    let marker
+    try {
+      body = settingsEdit ? settingChanges(record, values) : payloadFor(mode)
+      if (settingsEdit && !Object.keys(body).length) return
+    } catch (error) { setError(error.message); return }
+    if (settingsEdit) {
+      try {
+        marker = startSettingsMarker(owner, record._id)
+      } catch {
+        const restored = restoreSettingsProtection(owner, operationKey, existing)
+        const message = 'Could not establish settings recovery protection. The save was not sent.'
+        if (restored?.marker || restored === storageBlocked) {
+          setDialog(null)
+          setAcknowledged(false)
+          setDetailError(message)
+        } else {
+          setError(message)
+        }
+        return
+      }
+    }
+    const operation = { id: record?._id, mode, pending: true, ...(settingsEdit && { changes: body, marker }) }
     setOperation(operationKey, operation)
     setError('')
     setAcknowledged(false)
     try {
       await writeCms(kind, mode, record, body)
+      if (marker) clearSettingsMarker(owner, marker)
       setOperation(operationKey, null)
       if (mounted.current) {
         setDialog(null)
@@ -135,7 +274,11 @@ function Collection({ owner, kind }) {
         reload()
       }
     } catch (error) {
-      const current = error?.definitive ? null : {
+      let definitive = error?.definitive && !(settingsEdit && error.status === 409)
+      if (definitive && marker) {
+        try { clearSettingsMarker(owner, marker) } catch { definitive = false }
+      }
+      const current = definitive ? null : {
         ...operation, pending: false,
         finding: isMedia && mode === 'create'
           ? 'The upload outcome could not be confirmed. A missing Media catalog record does not mean the provider upload failed. Reconcile the previous attempt before uploading the same file again.'
@@ -143,15 +286,24 @@ function Collection({ owner, kind }) {
       }
       setOperation(operationKey, current)
       if (mounted.current) {
-        setError(error?.definitive ? error.message : 'Outcome unconfirmed.')
-        if (current?.id) await inspect(current)
+        setError(definitive ? error.message : 'Outcome unconfirmed.')
+        if (current?.marker) {
+          setDialog(null)
+          await inspectSetting(current)
+        } else if (current?.id) await inspect(current)
         else if (current) reload()
       }
     }
   }
 
   const busy = Boolean(previous?.pending)
+  const recovery = previous?.marker && !busy ? previous : null
+  const mutationsBlocked = busy || storageUnavailable || Boolean(recovery)
+  const resolved = recovery?.resolution && recovery.resolution !== 'failed'
+  const canReloadSetting = editableResolutions.includes(recovery?.resolution)
   const mode = dialog?.mode
+  const settingsEdit = kind === 'settings' && mode === 'edit'
+  const unchanged = settingsEdit && settingFields.every((key) => values[key]?.trim() === dialog.record[key])
   const lifecycle = mode === 'archive' || mode === 'restore'
   const needsMedia = imageKind(kind) && dialog && !lifecycle
   const selectedImage = media?.some(({ _id }) => _id === values.imageId)
@@ -174,12 +326,43 @@ function Collection({ owner, kind }) {
       {kinds.map((kind) => <NavLink key={kind} className="underline" to={`/admin/cms/${kind}`}>{labels[kind]}</NavLink>)}
     </nav>
     <h1 className="text-3xl font-semibold">{labels[kind]}</h1>
-    <Button onClick={() => open('create')} disabled={busy || (imageKind(kind) && !media)}>
+    <Button onClick={() => open('create')} disabled={mutationsBlocked || (imageKind(kind) && !media)}>
       {isMedia ? 'Upload image' : 'Add content'}
     </Button>
     {!needsMedia && mediaFeedback}
     {notice && <p role="status">{notice}</p>}
-    {previous && <p role="status">{previous.pending ? 'Change pending.' : previous.finding}</p>}
+    {previous && !recovery && !storageUnavailable && <p role="status">{previous.pending ? 'Change pending.' : previous.finding}</p>}
+    {previous === storageBlocked && <ErrorState title="Settings changes are locked"
+      message="Settings recovery storage could not be read. Existing settings are available to view."
+      onRetry={() => restoreSettingsProtection(owner, operationKey)} retryLabel="Check recovery storage" />}
+    {detailId && <p role="status">Loading current settings…</p>}
+    {detailError && <p role="alert">{detailError}</p>}
+    {recovery && <section className="space-y-2" aria-label="Settings save recovery">
+      <p role="status">{checking ? 'Checking the current setting…'
+        : settingFindings[recovery.resolution] ?? 'The previous save outcome needs to be checked.'}</p>
+      {!recovery.changes && <p>The original save outcome cannot be determined after reloading this page.</p>}
+      {recovery.changes && <details>
+        <summary>Review attempted changes</summary>
+        <dl>{Object.entries(recovery.changes).map(([key, value]) => <div key={key}>
+          <dt className="capitalize">{key}</dt><dd className="whitespace-pre-wrap wrap-anywhere">{value}</dd>
+        </div>)}</dl>
+      </details>}
+      {!recovery.changes && recovery.record && <dl aria-label="Current setting">
+        {settingFields.map((key) => <div key={key}>
+          <dt className="capitalize">{key}</dt>
+          <dd className="whitespace-pre-wrap wrap-anywhere">{recovery.record[key]}</dd>
+        </div>)}
+      </dl>}
+      <Button variant="outline" disabled={checking || Boolean(detailId)}
+        onClick={() => void inspectSetting(recovery)}>Check current setting</Button>
+      {resolved && !checking && <>
+        <label className="flex gap-2"><input type="checkbox" checked={acknowledged} disabled={Boolean(detailId)}
+          onChange={(event) => setAcknowledged(event.target.checked)} />I reviewed the previous attempt.</label>
+        {canReloadSetting ? <Button disabled={!acknowledged || Boolean(detailId)}
+          onClick={() => void editSetting(recovery.id, recovery)}>Reload current settings</Button>
+          : <Button disabled={!acknowledged} onClick={() => dismissSettingRecovery(recovery)}>Dismiss previous attempt</Button>}
+      </>}
+    </section>}
     <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
       event.preventDefault()
       const id = recordId.trim()
@@ -215,8 +398,10 @@ function Collection({ owner, kind }) {
         loading={result.status === 'loading'} renderActions={(row) => row.archived
           ? (isMedia || kind === 'settings' ? null : <Button onClick={() => open('restore', row)} disabled={busy}>Restore</Button>)
           : <div className="flex gap-2">
-            {!isMedia && <Button variant="outline" onClick={() => open('edit', row)} disabled={busy || (imageKind(kind) && !media)}>Edit</Button>}
-            <Button variant="destructive" onClick={() => open('archive', row)} disabled={busy}>Archive</Button>
+            {!isMedia && <Button variant="outline"
+              onClick={() => kind === 'settings' ? void editSetting(row._id) : open('edit', row)}
+              disabled={mutationsBlocked || detailId === row._id || (imageKind(kind) && !media)}>Edit</Button>}
+            <Button variant="destructive" onClick={() => open('archive', row)} disabled={mutationsBlocked}>Archive</Button>
           </div>} />
       {result.pagination && <Pagination pagination={result.pagination} onPageChange={goToPage} />}
     </>}
@@ -233,6 +418,7 @@ function Collection({ owner, kind }) {
         </div>}
         {lifecycle ? <>
           {mode === 'restore' && <p>Restoration saves a draft. Publish it separately when ready.</p>}
+          {kind === 'settings' && <p>Archived settings cannot currently be restored through the application.</p>}
           {field('reason', mode === 'restore' ? 'Restore reason' : 'Archive reason', { maxLength: 180 })}
         </> : isMedia ? <Input label="Image file" required type="file" accept="image/png,image/jpeg"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)} /> : <>
@@ -247,6 +433,10 @@ function Collection({ owner, kind }) {
           </label>
           <Select label="Publication" value={values.status} options={choices('draft', 'published')}
             onChange={(event) => setValues((value) => ({ ...value, status: event.target.value }))} />
+          {kind === 'settings' && (values.status === 'published' || dialog.record?.status === 'published') &&
+            <p role="status">{dialog.record?.status === 'published'
+              ? 'Saving changes to this published setting may affect public content immediately.'
+              : 'Publishing this setting makes it visible to the public immediately.'}</p>}
           {kind === 'pages' && field('slug', 'Slug', { maxLength: 60, pattern: '[a-z0-9-]+' })}
           {kind === 'events' && field('date', 'Event date', { type: 'date' })}
           {needsMedia && mediaFeedback}
@@ -255,7 +445,7 @@ function Collection({ owner, kind }) {
             options={[{ value: '', label: 'Select an active image' }, ...(media ?? []).map(({ _id, url }) => ({ value: _id, label: url }))]}
             onChange={(event) => setValues((value) => ({ ...value, imageId: event.target.value }))} />}
         </>}
-        <Button type="submit" loading={busy} disabled={checking || (needsMedia && !selectedImage) || (Boolean(previous) && !acknowledged)}>
+        <Button type="submit" loading={busy} disabled={checking || unchanged || (needsMedia && !selectedImage) || (Boolean(previous) && !acknowledged)}>
           {mode === 'restore' ? 'Restore' : mode === 'archive' ? 'Archive' : isMedia ? 'Upload' : 'Save content'}
         </Button>
       </form>}

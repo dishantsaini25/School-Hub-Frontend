@@ -1,13 +1,517 @@
 import { Buffer } from 'node:buffer'
 import { createServer } from 'node:http'
 import { apiBase, logIn, portalOrigin, signInButton } from './helpers/portal.js'
-import { expect, mockPassword, test } from './fixtures/mock-api.js'
+import { expect, mockFailure, mockPassword, test } from './fixtures/mock-api.js'
 
 const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 11, 22, 33])
 const mediaId = 'a'.repeat(24)
 const recordId = 'b'.repeat(24)
 const pagination = (data) => ({ page: 1, limit: 25, total: data.length, totalPages: Math.ceil(data.length / 25) })
 const success = (data, paged = false) => ({ success: true, message: 'OK', data, ...(paged ? { pagination: pagination(data) } : {}) })
+
+const settingsPath = '/admin/cms/settings'
+const setting = { _id: recordId, title: 'Settings fixture', body: 'Fresh body', status: 'draft', archived: false }
+const settingDetails = (row) => apiBase + settingsPath + '/' + row._id
+
+async function mockSettingsList(page, list, exact = () => []) {
+  await page.route(`${apiBase}${settingsPath}?*`, async (route) => {
+    const request = route.request()
+    expect(request.method()).toBe('GET')
+    const params = Object.fromEntries(new URL(request.url()).searchParams)
+    if (!params.id) return route.fulfill({ json: success(list(), true) })
+    expect(params).toEqual({ id: setting._id, status: 'all', page: '1', limit: '1' })
+    const rows = await exact()
+    return route.fulfill({ json: { ...success(rows), pagination: {
+      page: 1, limit: 1, total: rows.length, totalPages: rows.length,
+    } } })
+  })
+}
+
+async function editFirstSetting(page) {
+  await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+test('Settings edit reads fresh values, rejects invalid and unchanged input, and saves a single partial PATCH', async ({ page, mock }) => {
+  await signIn(page, mock)
+  let current = setting
+  let listed = { ...setting, title: 'Stale list title', body: 'Stale list body' }
+  const writes = []
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  await mockSettingsList(page, () => [listed])
+  await page.route(settingDetails(setting), async (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: success(current) })
+    expect(request.method()).toBe('PATCH')
+    writes.push(request.postDataJSON())
+    started.resolve()
+    await release.promise
+    current = { ...current, ...writes.at(-1) }
+    listed = current
+    await route.fulfill({ json: success(current) })
+  })
+  try {
+    await page.goto(settingsPath)
+    await expect(page.getByText('Stale list title')).toBeVisible()
+    const dialog = await editFirstSetting(page)
+    const save = dialog.getByRole('button', { name: 'Save content' })
+    await expect(dialog.getByLabel('Title')).toHaveValue(setting.title)
+    await expect(dialog.getByLabel('Body')).toHaveValue(setting.body)
+    await expect(save).toBeDisabled()
+    await dialog.getByLabel('Title').fill('  ' + setting.title + ' ')
+    await expect(save).toBeDisabled()
+    await dialog.getByLabel('Title').fill('  ')
+    await save.click()
+    await expect(dialog.getByRole('alert')).toHaveText('Enter a title of 1 to 180 characters.')
+    expect(writes).toEqual([])
+    await dialog.getByLabel('Title').fill(setting.title)
+    await dialog.getByLabel('Publication', { exact: true }).selectOption('published')
+    await expect(dialog.getByText('Publishing this setting makes it visible to the public immediately.')).toBeVisible()
+    await save.evaluate((button) => {
+      button.click()
+      button.click()
+    })
+    await started.promise
+    await expect(save).toBeDisabled()
+    expect(writes).toEqual([{ status: 'published' }])
+    release.resolve()
+    await expect(page.getByText('Change saved.')).toBeVisible()
+    await expect(page.getByRole('cell', { name: 'Published', exact: true })).toBeVisible()
+    const published = await editFirstSetting(page)
+    await expect(published.getByText('Saving changes to this published setting may affect public content immediately.')).toBeVisible()
+    await published.getByRole('button', { name: 'Close' }).click()
+    await page.getByRole('button', { name: 'Archive', exact: true }).click()
+    await expect(page.getByRole('dialog').getByText('Archived settings cannot currently be restored through the application.')).toBeVisible()
+    await expect(page.getByRole('dialog').getByLabel('Archive reason')).toBeVisible()
+    expect(writes).toHaveLength(1)
+  } finally {
+    release.resolve()
+  }
+})
+
+test('Settings edit ignores a superseded detail and handles missing or archived detail safely', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const second = { ...setting, _id: 'c'.repeat(24), title: 'Second setting' }
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const settled = Promise.withResolvers()
+  let firstCalls = 0
+  let secondCalls = 0
+  await mockSettingsList(page, () => [setting, second])
+  await page.route(settingDetails(setting), async (route) => {
+    expect(route.request().method()).toBe('GET')
+    if (++firstCalls > 1) {
+      const error = mockFailure(404, 'NOT_FOUND')
+      return route.fulfill({ status: error.status, json: error.body })
+    }
+    started.resolve()
+    await release.promise
+    try {
+      await route.fulfill({ json: success({ ...setting, title: 'Obsolete settings detail' }) })
+    } finally {
+      settled.resolve()
+    }
+  })
+  await page.route(settingDetails(second), (route) => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({ json: success({ ...second, archived: ++secondCalls > 1 }) })
+  })
+  const edit = (title) => page.getByRole('row').filter({ hasText: title }).getByRole('button', { name: 'Edit' })
+  try {
+    await page.goto(settingsPath)
+    await edit(setting.title).click()
+    await started.promise
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const cancelled = page.waitForEvent('requestfailed', { predicate: (request) => request.url() === settingDetails(setting) })
+    await edit(second.title).click()
+    await cancelled
+    await expect(page.getByRole('dialog').getByLabel('Title')).toHaveValue(second.title)
+    release.resolve()
+    await settled.promise
+    await expect(page.getByRole('dialog').getByLabel('Title')).toHaveValue(second.title)
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click()
+    await edit(setting.title).click()
+    await expect(page.getByRole('alert')).toContainText('missing or archived')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await edit(second.title).click()
+    await expect(page.getByRole('alert')).toContainText('Could not load current settings')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  } finally {
+    release.resolve()
+  }
+})
+
+for (const [failure, resolution, finding] of [
+  ['conflict', 'different', 'Current values differ'],
+  ['malformed success', 'matching', 'Current values match'],
+  ['conflict', 'archived', 'This setting is now archived'],
+  ['conflict', 'missing', 'No setting with this ID was found'],
+  ['timeout', 'matching', 'Current values match'],
+  ['malformed success', 'failed', 'Could not verify the current setting'],
+]) {
+  test(`Settings reconciles ${failure} with a ${resolution} current record without replaying the PATCH`, async ({ page, mock }) => {
+    if (failure === 'timeout') test.slow()
+    await signIn(page, mock)
+    const attempted = 'Proposed settings title'
+    let reads = 0
+    let detailReads = 0
+    const writes = []
+    const release = Promise.withResolvers()
+    const attemptedRow = { ...setting, title: attempted }
+    let current = resolution === 'matching' ? attemptedRow : setting
+    await mockSettingsList(page, () => [setting], () => {
+      reads += 1
+      if (resolution === 'failed' && reads === 1) return [{ ...setting, _id: mediaId }]
+      if (resolution === 'missing') return []
+      if (resolution === 'archived') return [{ ...setting, archived: true, archiveReason: 'Archived elsewhere' }]
+      return [current]
+    })
+    await page.route(settingDetails(setting), async (route) => {
+      const request = route.request()
+      if (request.method() === 'GET') {
+        detailReads += 1
+        return route.fulfill({ json: success(detailReads === 1 ? setting : current) })
+      }
+      expect(request.method()).toBe('PATCH')
+      writes.push(request.postDataJSON())
+      if (failure === 'timeout') {
+        await release.promise
+        return route.fulfill({ json: success(attemptedRow) })
+      }
+      if (failure === 'conflict') {
+        const error = mockFailure(409, 'CONFLICT')
+        return route.fulfill({ status: error.status, json: error.body })
+      }
+      return route.fulfill({ json: success({ ...attemptedRow, archived: undefined }) })
+    })
+    try {
+      await page.goto(settingsPath)
+      const dialog = await editFirstSetting(page)
+      await dialog.getByLabel('Title').fill('  ' + attempted + '  ')
+      await dialog.getByRole('button', { name: 'Save content' }).click()
+      const recovery = page.getByRole('region', { name: 'Settings save recovery' })
+      await expect(recovery.getByRole('status')).toContainText(finding, { timeout: 18_000 })
+      release.resolve()
+      expect(writes).toEqual([{ title: attempted }])
+      expect(reads).toBe(1)
+      await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+      await expect(page.getByRole('button', { name: 'Add content' })).toBeDisabled()
+      await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeDisabled()
+      await expect(page.getByText('Change saved.')).toHaveCount(0)
+      await recovery.getByText('Review attempted changes').click()
+      await expect(recovery.getByText(attempted, { exact: true })).toBeVisible()
+      if (resolution === 'failed') {
+        await expect(recovery.getByRole('checkbox')).toHaveCount(0)
+        await expect(recovery.getByRole('button', { name: 'Reload current settings' })).toHaveCount(0)
+        await recovery.getByRole('button', { name: 'Check current setting' }).click()
+        await expect(recovery.getByRole('status')).toContainText('Current values differ')
+        expect(reads).toBe(2)
+      }
+      if (['archived', 'missing'].includes(resolution)) {
+        await expect(recovery.getByRole('button', { name: 'Reload current settings' })).toHaveCount(0)
+        const dismiss = recovery.getByRole('button', { name: 'Dismiss previous attempt' })
+        await expect(dismiss).toBeDisabled()
+        await recovery.getByRole('checkbox').check()
+        await dismiss.click()
+        await expect(recovery).toHaveCount(0)
+      } else {
+        const reload = recovery.getByRole('button', { name: 'Reload current settings' })
+        await expect(reload).toBeDisabled()
+        await recovery.getByRole('checkbox').check()
+        current = { ...current, body: 'Current body after reconciliation' }
+        await reload.click()
+        await expect(dialog.getByLabel('Body')).toHaveValue(current.body)
+        await expect(dialog.getByLabel('Title')).toHaveValue(current.title)
+        await expect(dialog.getByRole('button', { name: 'Save content' })).toBeDisabled()
+        expect(detailReads).toBe(2)
+      }
+      expect(writes).toEqual([{ title: attempted }])
+    } finally {
+      release.resolve()
+    }
+  })
+}
+
+test('Settings cancels obsolete reconciliation when leaving and retains the save lock on return', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const repeatStarted = Promise.withResolvers()
+  const repeatRelease = Promise.withResolvers()
+  const writes = []
+  let checks = 0
+  await mockSettingsList(page, () => [setting], async () => {
+    checks += 1
+    if (checks === 1) {
+      started.resolve()
+      await release.promise
+      return [{ ...setting, title: 'Attempted title' }]
+    }
+    if (checks === 3) {
+      repeatStarted.resolve()
+      await repeatRelease.promise
+    }
+    return [setting]
+  })
+  await page.route(settingDetails(setting), (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: success(setting) })
+    expect(request.method()).toBe('PATCH')
+    writes.push(request.postDataJSON())
+    const error = mockFailure(409, 'CONFLICT')
+    return route.fulfill({ status: error.status, json: error.body })
+  })
+  try {
+    await page.goto(settingsPath)
+    const dialog = await editFirstSetting(page)
+    await dialog.getByLabel('Title').fill('Attempted title')
+    await dialog.getByRole('button', { name: 'Save content' }).click()
+    await started.promise
+    const waitForCancelledCheck = () => page.waitForEvent('requestfailed', { predicate: (request) =>
+      request.url().startsWith(apiBase + settingsPath + '?') && new URL(request.url()).searchParams.has('id') })
+    const cancelled = waitForCancelledCheck()
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).click()
+    await cancelled
+    await page.goBack()
+    const recovery = page.getByRole('region', { name: 'Settings save recovery' })
+    await expect(recovery.getByText('The previous save outcome needs to be checked.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+    await recovery.getByRole('button', { name: 'Check current setting' }).click()
+    await expect(recovery.getByRole('status')).toContainText('Current values differ')
+    release.resolve()
+    await expect(recovery.getByRole('status')).toContainText('Current values differ')
+    expect(writes).toEqual([{ title: 'Attempted title' }])
+    expect(checks).toBe(2)
+    await recovery.getByRole('button', { name: 'Check current setting' }).click()
+    await repeatStarted.promise
+    const repeatCancelled = waitForCancelledCheck()
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).click()
+    await repeatCancelled
+    await page.goBack()
+    await expect(recovery.getByText('The previous save outcome needs to be checked.')).toBeVisible()
+    await expect(recovery.getByRole('checkbox')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+    expect(writes).toHaveLength(1)
+  } finally {
+    release.resolve()
+    repeatRelease.resolve()
+  }
+})
+
+const settingsRecoveryKey = 'schoolhub.settings-recovery.v1:mock-admin'
+
+function savedSettingsMarker(page) {
+  return page.evaluate((key) => sessionStorage.getItem(key), settingsRecoveryKey)
+}
+
+test('Settings recovery survives a full reload during PATCH and requires reconciliation, acknowledgment and a fresh read', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const patchStarted = Promise.withResolvers()
+  const patchRelease = Promise.withResolvers()
+  const freshStarted = Promise.withResolvers()
+  const freshRelease = Promise.withResolvers()
+  const writes = []
+  const current = { ...setting, title: 'Current authorized title', body: 'Current authorized body' }
+  let details = 0
+  await mockSettingsList(page, () => [setting], () => [current])
+  await page.route(settingDetails(setting), async (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') {
+      if (++details === 1) return route.fulfill({ json: success(setting) })
+      freshStarted.resolve()
+      await freshRelease.promise
+      return route.fulfill({ json: success(current) })
+    }
+    expect(request.method()).toBe('PATCH')
+    writes.push(request.postDataJSON())
+    patchStarted.resolve()
+    await patchRelease.promise
+    return route.fulfill({ json: success({ ...setting, ...writes[0] }) })
+  })
+  try {
+    await page.goto(settingsPath)
+    const dialog = await editFirstSetting(page)
+    await dialog.getByLabel('Title').fill('Local attempted title')
+    await dialog.getByRole('button', { name: 'Save content' }).click()
+    await patchStarted.promise
+    const marker = await savedSettingsMarker(page)
+    expect(JSON.parse(marker)).toEqual({ id: setting._id, attempt: expect.any(String) })
+    expect(marker).not.toContain('Local attempted title')
+    const cancelled = page.waitForEvent('requestfailed', { predicate: (request) =>
+      request.url() === settingDetails(setting) && request.method() === 'PATCH' })
+    await page.reload()
+    await cancelled
+    const recovery = page.getByRole('region', { name: 'Settings save recovery' })
+    await expect(recovery.getByText('The original save outcome cannot be determined after reloading this page.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Add content' })).toBeDisabled()
+    await expect(recovery.getByRole('checkbox')).toHaveCount(0)
+    expect(await savedSettingsMarker(page)).toBe(marker)
+
+    await recovery.getByRole('button', { name: 'Check current setting' }).click()
+    await expect(recovery.getByText(current.title, { exact: true })).toBeVisible()
+    await expect(recovery.getByText(current.body, { exact: true })).toBeVisible()
+    await expect(recovery.getByText('Local attempted title')).toHaveCount(0)
+    const reload = recovery.getByRole('button', { name: 'Reload current settings' })
+    await expect(reload).toBeDisabled()
+    await recovery.getByRole('checkbox').check()
+    await reload.click()
+    await freshStarted.promise
+    expect(await savedSettingsMarker(page)).toBe(marker)
+    await expect(dialog).toHaveCount(0)
+    freshRelease.resolve()
+    await expect(dialog.getByLabel('Title')).toHaveValue(current.title)
+    await expect(dialog.getByRole('button', { name: 'Save content' })).toBeDisabled()
+    expect(await savedSettingsMarker(page)).toBeNull()
+    patchRelease.resolve()
+    expect(writes).toEqual([{ title: 'Local attempted title' }])
+  } finally {
+    freshRelease.resolve()
+    patchRelease.resolve()
+  }
+})
+
+for (const resolution of ['missing', 'archived']) {
+  test(`Settings retains failed reconciliation across reload and keeps a confirmed ${resolution} record non-editable`, async ({ page, mock }) => {
+    await signIn(page, mock)
+    let result = 'malformed'
+    let writes = 0
+    const archived = { ...setting, archived: true, archiveReason: 'Archived elsewhere' }
+    await mockSettingsList(page, () => result === 'malformed' ? [setting] : [], () => {
+      if (result === 'malformed') return [{ ...setting, _id: mediaId }]
+      return result === 'archived' ? [archived] : []
+    })
+    await page.route(settingDetails(setting), (route) => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: success(setting) })
+      expect(route.request().method()).toBe('PATCH')
+      writes += 1
+      const error = mockFailure(409, 'CONFLICT')
+      return route.fulfill({ status: error.status, json: error.body })
+    })
+    await page.goto(settingsPath)
+    const dialog = await editFirstSetting(page)
+    await dialog.getByLabel('Title').fill('Not stored in the marker')
+    await dialog.getByRole('button', { name: 'Save content' }).click()
+    const recovery = page.getByRole('region', { name: 'Settings save recovery' })
+    await expect(recovery.getByRole('status')).toContainText('Could not verify the current setting')
+    const marker = await savedSettingsMarker(page)
+    expect(marker).not.toBeNull()
+    await page.reload()
+    await expect(recovery.getByText('The original save outcome cannot be determined after reloading this page.')).toBeVisible()
+    await recovery.getByRole('button', { name: 'Check current setting' }).click()
+    await expect(recovery.getByRole('status')).toContainText('Could not verify the current setting')
+    await expect(recovery.getByRole('checkbox')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+    expect(await savedSettingsMarker(page)).toBe(marker)
+    result = resolution
+    await recovery.getByRole('button', { name: 'Check current setting' }).click()
+    await expect(recovery.getByRole('status')).toContainText(resolution === 'missing' ? 'No setting with this ID' : 'now archived')
+    await expect(recovery.getByRole('button', { name: 'Reload current settings' })).toHaveCount(0)
+    const dismiss = recovery.getByRole('button', { name: 'Dismiss previous attempt' })
+    await expect(dismiss).toBeDisabled()
+    await recovery.getByRole('checkbox').check()
+    await dismiss.click()
+    await expect(recovery).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
+    await expect(dialog).toHaveCount(0)
+    expect(await savedSettingsMarker(page)).toBeNull()
+    expect(writes).toBe(1)
+  })
+}
+
+test('Settings marker is scoped to one admin and a definitive save clears only the current admin marker', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const otherEmail = 'second-admin@example.test'
+  const otherId = 'd'.repeat(24)
+  mock.parent.users[otherEmail] = { _id: otherId, name: 'Second fixture admin', role: 'admin' }
+  const marker = JSON.stringify({ id: setting._id, attempt: '10000000-0000-4000-8000-000000000001' })
+  await page.evaluate(({ key, value }) => sessionStorage.setItem(key, value), { key: settingsRecoveryKey, value: marker })
+  let exactReads = 0
+  const patchStarted = Promise.withResolvers()
+  const patchRelease = Promise.withResolvers()
+  await mockSettingsList(page, () => [setting], () => { exactReads += 1; return [setting] })
+  await page.route(settingDetails(setting), async (route) => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: success(setting) })
+    expect(request.method()).toBe('PATCH')
+    patchStarted.resolve()
+    await patchRelease.promise
+    return route.fulfill({ json: success({ ...setting, ...request.postDataJSON() }) })
+  })
+  async function switchAdmin(email) {
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect(signInButton(page)).toBeEnabled()
+    await logIn(page, email, mockPassword)
+    await expect(page).toHaveURL(/\/admin\/dashboard$/)
+    await page.goto(settingsPath)
+  }
+  try {
+    await page.goto(settingsPath)
+    const recovery = page.getByRole('region', { name: 'Settings save recovery' })
+    await expect(recovery).toBeVisible()
+    await switchAdmin(otherEmail)
+    await expect(recovery).toHaveCount(0)
+    const dialog = await editFirstSetting(page)
+    await dialog.getByLabel('Title').fill('Second admin update')
+    await dialog.getByRole('button', { name: 'Save content' }).click()
+    await patchStarted.promise
+    const otherKey = 'schoolhub.settings-recovery.v1:' + otherId
+    expect(await page.evaluate((key) => sessionStorage.getItem(key), otherKey)).not.toBeNull()
+    expect(await savedSettingsMarker(page)).toBe(marker)
+    patchRelease.resolve()
+    await expect(page.getByText('Change saved.')).toBeVisible()
+    expect(await page.evaluate((key) => sessionStorage.getItem(key), otherKey)).toBeNull()
+    await switchAdmin('admin@school.test')
+    await expect(recovery).toBeVisible()
+    expect(await savedSettingsMarker(page)).toBe(marker)
+    expect(exactReads).toBe(0)
+  } finally {
+    patchRelease.resolve()
+  }
+})
+
+test('Settings blocks changes when the restored storage marker is malformed', async ({ page, mock }) => {
+  await signIn(page, mock)
+  await mockSettingsList(page, () => [setting])
+  await page.evaluate((key) => sessionStorage.setItem(key, '{"id":42}'), settingsRecoveryKey)
+  await page.goto(settingsPath)
+  await expect(page.getByRole('heading', { name: 'Settings changes are locked' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Check recovery storage' }).click()
+  await expect(page.getByRole('heading', { name: 'Settings changes are locked' })).toBeVisible()
+  expect(await savedSettingsMarker(page)).toBe('{"id":42}')
+})
+
+test('Settings does not dispatch a PATCH when sessionStorage rejects the marker write', async ({ page, mock }) => {
+  await signIn(page, mock)
+  await mockSettingsList(page, () => [setting])
+  const methods = []
+  await page.route(settingDetails(setting), (route) => {
+    methods.push(route.request().method())
+    return route.fulfill({ json: success(setting) })
+  })
+  await page.goto(settingsPath)
+  const dialog = await editFirstSetting(page)
+  await dialog.getByLabel('Title').fill('A blocked save')
+  await page.evaluate((recoveryKey) => {
+    const prototype = Object.getPrototypeOf(sessionStorage)
+    const setItem = prototype.setItem
+    prototype.setItem = function (key, value) {
+      if (this === sessionStorage && key === recoveryKey) throw new Error('Synthetic storage write failure')
+      return setItem.call(this, key, value)
+    }
+  }, settingsRecoveryKey)
+  await dialog.getByRole('button', { name: 'Save content' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Could not establish settings recovery protection')
+  await expect(dialog.getByLabel('Title')).toHaveValue('A blocked save')
+  expect(await savedSettingsMarker(page)).toBeNull()
+  expect(methods).toEqual(['GET'])
+})
 
 async function signIn(page, mock, role = 'admin') {
   await page.goto('/login')
