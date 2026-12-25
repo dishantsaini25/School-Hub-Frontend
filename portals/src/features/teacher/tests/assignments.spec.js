@@ -413,6 +413,113 @@ test('keeps the assignment editor hidden after a conflict and denial until submi
   expect(workflow.calls.filter(({ method }) => method === 'PATCH').map(({ key }) => key)).toEqual(['submission', 'assignment'])
 })
 
+for (const operation of ['Publish', 'Archive', 'Edit']) {
+  test(`keeps access hidden after a completed edit conflict and direct ${operation} denial`, async ({ page, workflow }) => {
+    const draft = operation === 'Publish'
+    workflow.state.assignments = [f.assignment({ status: draft ? 'draft' : 'published' })]
+    workflow.state.submissions = [f.submission()]
+    const assignmentReply = workflow.replies.assignment
+    const submissionsReply = workflow.replies.assignmentSubmissions
+    await openAssignments(page)
+    await page.goto(`/teacher/assignments/${f.assignmentId}`)
+    await expect(page.getByText('Synthetic submitted work')).toBeVisible()
+    if (operation === 'Archive') {
+      workflow.replies.submission = () => 'network-failure'
+      await page.getByLabel(`Marks for ${f.students[0].name}`).fill('60')
+      await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Unconfirmed grading feedback')
+      await page.getByRole('button', { name: 'Save grade' }).click()
+      await expect(page.getByRole('button', { name: 'Retry grading' })).toBeDisabled()
+    }
+
+    workflow.replies.assignment = (call) => call.method === 'PATCH'
+      ? workflowFailure(409, 'CONFLICT') : assignmentReply(call)
+    const writes = () => workflow.calls.filter(({ key, method }) => key === 'assignment' && method !== 'GET')
+    const detailsReads = () => workflow.calls.filter(({ key, method }) => key === 'assignment' && method === 'GET')
+    const conflictReads = detailsReads().length
+    await page.getByLabel('Title').fill('Conflicting title')
+    await page.getByRole('button', { name: 'Save permitted edits' }).click()
+    await expect(page.getByText('This request conflicts with the current state.')).toBeVisible()
+    await expect(page.getByLabel('Title')).toHaveValue(workflow.state.assignments[0].title)
+    await expect(page.getByRole('button', { name: 'Save permitted edits' })).toBeEnabled()
+    expect(detailsReads()).toHaveLength(conflictReads + 1)
+    expect(writes()).toHaveLength(1)
+
+    const denied = workflowFailure(403, 'FORBIDDEN')
+    const held = workflow.hold(denied)
+    workflow.replies.assignment = (call) => call.method === 'GET' ? assignmentReply(call) : denied
+    workflow.replies.assignmentSubmissions = held.reply
+    const beforeDenial = detailsReads().length
+    if (operation === 'Edit') {
+      await page.getByLabel('Title').fill('Denied edit')
+      await page.getByRole('button', { name: 'Save permitted edits' }).click()
+    } else {
+      await page.getByRole('button', { name: `${operation} assignment`, exact: true }).click()
+      if (operation === 'Archive') await page.getByLabel('Archive reason').fill('Superseded assignment')
+      await page.getByRole('button', { name: `Confirm ${operation.toLowerCase()}`, exact: true }).click()
+    }
+    await held.started
+    const expectProtectedContentAbsent = async () => {
+      await expect(page.getByRole('heading', { name: 'Edit assignment' })).toHaveCount(0)
+      await expect(page.getByLabel('Title', { exact: true })).toHaveCount(0)
+      await expect(page.getByText(workflow.state.assignments[0].description, { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('heading', { name: workflow.state.assignments[0].title, exact: true })).toHaveCount(0)
+      await expect(page.getByText('Synthetic submitted work')).toHaveCount(0)
+      await expect(page.getByText(f.students[0].name, { exact: true })).toHaveCount(0)
+      for (const name of ['Save permitted edits', 'Publish assignment', 'Archive assignment', 'Save grade', 'Retry grading']) {
+        await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
+      }
+      if (operation === 'Archive') {
+        await expect(page.getByText(/A grading outcome remains unresolved/)).toBeVisible()
+        await expect(page.getByText('Unconfirmed grading feedback', { exact: true })).toHaveCount(0)
+      }
+    }
+    await expectProtectedContentAbsent()
+    await expect.poll(() => detailsReads().length).toBe(beforeDenial + 1)
+    await detailsReads().at(-1).settled
+    await expectProtectedContentAbsent()
+    held.release()
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+
+    const recheck = page.getByRole('button', { name: 'Recheck submission access' })
+    workflow.replies.assignmentSubmissions = () => denied
+    await recheck.click()
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expectProtectedContentAbsent()
+    workflow.replies.assignmentSubmissions = () => 'network-failure'
+    await recheck.click()
+    await expect(page.getByRole('heading', { name: 'Unable to load assignment submissions' })).toBeVisible()
+    await expectProtectedContentAbsent()
+    const freshDetails = workflow.hold(assignmentReply)
+    workflow.replies.assignment = freshDetails.reply
+    workflow.replies.assignmentSubmissions = submissionsReply
+    const priorSubmissions = workflow.calls.filter(({ key }) => key === 'assignmentSubmissions').length
+    await recheck.click()
+    await freshDetails.started
+    await expect.poll(() => workflow.calls.filter(({ key }) => key === 'assignmentSubmissions').length).toBe(priorSubmissions + 1)
+    await workflow.calls.filter(({ key }) => key === 'assignmentSubmissions').at(-1).settled
+    await expectProtectedContentAbsent()
+    freshDetails.release()
+    workflow.replies.assignment = assignmentReply
+    await expect(page.getByRole('button', { name: 'Save permitted edits' })).toBeEnabled()
+    await expect(page.getByRole('button', { name: 'Archive assignment' })).toBeEnabled()
+    if (operation === 'Archive') {
+      await expect(page.getByRole('button', { name: 'Retry grading' })).toBeDisabled()
+      await expect(page.getByRole('button', { name: 'Acknowledge grading retry risk' })).toBeVisible()
+      expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
+    } else {
+      await expect(page.getByRole('button', { name: 'Save grade' })).toBeEnabled()
+    }
+    await expect(page.getByRole('button', { name: 'Publish assignment' })).toHaveCount(draft ? 1 : 0)
+    expect(writes()).toHaveLength(2)
+    expect(writes().at(-1).method).toBe(operation === 'Archive' ? 'DELETE' : 'PATCH')
+    await page.getByLabel('Title').fill('Saved after authorization')
+    await page.getByRole('button', { name: 'Save permitted edits' }).click()
+    await expect(page.getByRole('heading', { name: 'Saved after authorization', exact: true })).toBeVisible()
+    expect(writes().at(-1).body).toEqual({ title: 'Saved after authorization' })
+    expect(writes()).toHaveLength(3)
+  })
+}
+
 test('after an uncertain create, reload waits for a successful authorized assignments read', async ({ page, workflow }) => {
   await openAssignments(page)
   workflow.state.failNextAssignmentCreate = true
