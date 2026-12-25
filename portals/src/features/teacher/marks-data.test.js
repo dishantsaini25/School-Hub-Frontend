@@ -53,6 +53,8 @@ test('accepts successive batches of at most 100 from a roster larger than 100', 
     _id: (1000 + index).toString(16).padStart(24, '0'), name: `Synthetic learner ${index + 1}`, rollNo: String(index + 1),
   }))
   const firstValues = Object.fromEntries(largeRoster.slice(0, 100).map((student) => [student._id, { marks: '50', isAbsent: false }]))
+  const oversized = { ...firstValues, [largeRoster[100]._id]: { marks: '50', isAbsent: false } }
+  assert.throws(() => validateMarkEntries(exam, largeRoster, oversized, []), { code: 'INVALID' })
   const first = validateMarkEntries(exam, largeRoster, firstValues, [])
   assert.equal(first.entries.length, 100)
 

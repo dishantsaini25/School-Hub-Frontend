@@ -189,6 +189,44 @@ test('a rejected acknowledged correction retry preserves the original uncertaint
   expect(workflow.calls.filter(({ key, method }) => key === 'mark' && method === 'PATCH')).toHaveLength(2)
 })
 
+test('matching marks after an uncertain correction report current values without claiming request success', async ({ page, workflow }) => {
+  workflow.state.marks = [f.mark()]
+  workflow.state.failNextMarkCorrectionAfterWrite = true
+  await openExams(page)
+  await selectExam(page)
+  await page.getByRole('spinbutton', { name: `Correct marks for ${f.students[0].name}` }).fill('90')
+  await page.getByLabel('Correction reason').fill('Rechecked the score.')
+  await page.getByRole('button', { name: 'Save correction' }).click()
+  await expect(page.getByText('Current server values match the attempted changes. The outcome of the earlier request remains unknown.')).toBeVisible()
+  await expect(page.getByText('Correction saved and confirmed.')).toHaveCount(0)
+  expect(workflow.calls.filter(({ key, method }) => key === 'mark' && method === 'PATCH')).toHaveLength(1)
+})
+
+test('a correction 403 removes protected marks until a fresh authorized marks read succeeds', async ({ page, workflow }) => {
+  workflow.state.marks = [f.mark()]
+  await openExams(page)
+  await selectExam(page)
+  const original = workflow.replies.marks
+  const deniedRead = workflow.hold(workflowFailure(403, 'FORBIDDEN'))
+  workflow.replies.mark = () => workflowFailure(403, 'FORBIDDEN')
+  workflow.replies.marks = deniedRead.reply
+  await page.getByRole('spinbutton', { name: `Correct marks for ${f.students[0].name}` }).fill('90')
+  await page.getByLabel('Correction reason').fill('Rechecked the score.')
+  await page.getByRole('button', { name: 'Save correction' }).click()
+  await deniedRead.started
+  await expect(page.getByText('75 / 100 marks')).toHaveCount(0)
+  await expect(page.getByText(f.students[0].name, { exact: true })).toHaveCount(0)
+  deniedRead.release()
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  await expect(page.getByText('75 / 100 marks')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Save correction' })).toHaveCount(0)
+  workflow.replies.marks = original
+  await page.getByRole('button', { name: 'Recheck marks access' }).click()
+  await expect(page.getByText('75 / 100 marks')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save correction' })).toBeEnabled()
+  expect(workflow.calls.filter(({ key, method }) => key === 'mark' && method === 'PATCH')).toHaveLength(1)
+})
+
 test('published exams remain visible but prevent marks entry and correction', async ({ page, workflow }) => {
   workflow.state.exams = [f.exam({ published: true })]
   workflow.state.marks = [f.mark()]

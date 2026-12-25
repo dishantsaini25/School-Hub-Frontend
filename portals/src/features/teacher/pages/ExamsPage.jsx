@@ -12,7 +12,7 @@ function readTarget(read, target) {
   return read.attempt >= target
 }
 
-function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, onUnresolvedChange, blocked }) {
+function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, onUnresolvedChange, blocked, scopeVisible }) {
   const [marks, setMarks] = useState(String(mark.marksObtained))
   const [isAbsent, setIsAbsent] = useState(mark.isAbsent)
   const [reason, setReason] = useState('')
@@ -26,7 +26,7 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
     current.enteredBy === actorId && current.marksObtained === write.payload?.marksObtained && current.isAbsent === write.payload?.isAbsent
 
   async function submit() {
-    if (lock.current || blocked || exam.published || (write.status === 'awaiting' && !write.acknowledged)) return
+    if (lock.current || !scopeVisible || blocked || exam.published || (write.status === 'awaiting' && !write.acknowledged)) return
     let payload
     try {
       payload = write.status === 'awaiting' && write.acknowledged ? write.payload :
@@ -40,7 +40,8 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
     lock.current = true
     setError('')
     setWrite({ status: 'pending' })
-    onUnresolvedChange(true, { type: 'correction', markId: mark._id, studentId: mark.studentId, studentName: student.name })
+    onUnresolvedChange(true, { type: 'correction', markId: mark._id, studentId: mark.studentId })
+    let outcome = 'success'
     try {
       await correctMark(mark, payload, actorId)
     } catch (failure) {
@@ -52,12 +53,14 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
         } else {
           setWrite({ status: 'error', message: failure.message })
           onUnresolvedChange(false)
+          if (failure.status === 403) onRefresh()
         }
         lock.current = false
         return
       }
+      outcome = failure?.status === 409 ? 'conflict' : 'uncertain'
     }
-    setWrite({ status: 'awaiting', payload, examId: mark.examId, studentId: mark.studentId,
+    setWrite({ status: 'awaiting', payload, outcome, examId: mark.examId, studentId: mark.studentId,
       targetAttempt: (marksRead.attempt ?? 0) + 1, acknowledged: false })
     onRefresh()
     lock.current = false
@@ -68,6 +71,7 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
     onRefresh()
   }
 
+  if (!scopeVisible) return null
   return (
     <div role="group" aria-label={`Correct marks for ${student.name}`} className="mt-3 grid min-w-0 gap-3 rounded-control border border-silver-linen p-3 sm:grid-cols-2">
       <Input label={`Correct marks for ${student.name}`} type="number" min="0" max={exam.maxMarks} step="1" value={marks} required
@@ -91,7 +95,11 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
           onClick={() => setWrite((state) => ({ ...state, acknowledged: true }))}>Acknowledge correction retry risk</Button>}
         {write.acknowledged && <p role="status">Retry risk acknowledged. Select Retry correction to deliberately resend the same correction.</p>}
       </div>}
-      {matching && <p role="status" className="sm:col-span-2">Correction saved and confirmed.</p>}
+      {matching && <p role="status" className="sm:col-span-2">{write.outcome === 'success'
+        ? 'Correction saved and confirmed.'
+        : write.outcome === 'conflict'
+          ? 'Current server values match the attempted changes. The earlier correction was rejected.'
+          : 'Current server values match the attempted changes. The outcome of the earlier request remains unknown.'}</p>}
       {error && <p role="alert" className="text-sm text-error sm:col-span-2">{error}</p>}
       {matching ? <Button type="button" className="sm:col-span-2" onClick={() => {
         setMarks(String(current.marksObtained)); setIsAbsent(current.isAbsent); setReason(''); setWrite({ status: 'idle' }); onUnresolvedChange(false)
@@ -104,16 +112,16 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
   )
 }
 
-function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, examAttempt, marksStatus, examsStatus, exams, onUnresolvedChange, blocked, unresolvedCorrectionId, correctionScopeValid }) {
+function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, examAttempt, marksStatus, examsStatus, exams, onUnresolvedChange, blocked, unresolvedCorrectionId, correctionScopeValid, scopeVisible }) {
   const [values, setValues] = useState({})
   const [error, setError] = useState('')
   const [write, setWrite] = useState({ status: 'idle' })
   const lock = useRef(false)
   const existing = new Map(marks.filter((mark) => mark.examId === exam._id).map((mark) => [mark.studentId, mark]))
-  const allowedToWrite = !exam.published && !blocked
+  const allowedToWrite = scopeVisible && !exam.published && !blocked
 
   async function create(entries, previous = null) {
-    if (lock.current || exam.published || blocked && !previous || write.status === 'awaiting' && !previous) return
+    if (lock.current || !scopeVisible || exam.published || blocked && !previous || write.status === 'awaiting' && !previous) return
     lock.current = true
     setError('')
     setWrite({ status: 'pending' })
@@ -132,6 +140,7 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
         } else {
           setWrite({ status: 'error', message: failure.message })
           onUnresolvedChange(false)
+          if (failure.status === 403) onRefresh()
         }
         lock.current = false
         return
@@ -167,7 +176,7 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
   }
 
   const pendingBatch = write.status === 'awaiting' ? write.batch : null
-  const readsReady = pendingBatch && marksAttempt >= pendingBatch.targetMarksAttempt && examAttempt >= pendingBatch.targetExamAttempt &&
+  const readsReady = scopeVisible && pendingBatch && marksAttempt >= pendingBatch.targetMarksAttempt && examAttempt >= pendingBatch.targetExamAttempt &&
     marksStatus === 'ready' && examsStatus === 'ready'
   const readsFailed = pendingBatch && marksAttempt >= pendingBatch.targetMarksAttempt && examAttempt >= pendingBatch.targetExamAttempt &&
     (marksStatus === 'error' || examsStatus === 'error')
@@ -175,7 +184,8 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
   const freshExam = exams.find((row) => row._id === pendingBatch?.examId)
   const lockedAfterRead = pendingBatch && readsReady && (!freshExam || freshExam.published)
   const batchResolved = assessment?.kind === 'matching'
-  const retryEntries = assessment?.kind === 'inconclusive' && !lockedAfterRead ? assessment.retryable : []
+  const retryEntries = assessment?.kind === 'inconclusive' && !lockedAfterRead
+    ? assessment.retryable.filter(({ studentId }) => roster.some(({ _id }) => _id === studentId)) : []
   const unresolved = Boolean(pendingBatch && !batchResolved)
 
   function retryBatchRead() {
@@ -224,15 +234,18 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
             const mark = existing.get(student._id)
             return <div key={student._id} className="grid min-w-0 gap-3 p-4 md:grid-cols-[minmax(0,1fr)_minmax(12rem,1fr)]">
               <div className="min-w-0">
-                <h4 className="break-words font-semibold">{student.name}</h4>
-                <p className="text-sm text-accessible-muted">{student.code || 'Code unavailable'} · Roll {student.rollNo}</p>
-                {mark && <p className="mt-2">{mark.isAbsent ? 'Absent · 0 marks' : `${mark.marksObtained} / ${exam.maxMarks} marks`}</p>}
+                {scopeVisible && <>
+                  <h4 className="break-words font-semibold">{student.name}</h4>
+                  <p className="text-sm text-accessible-muted">{student.code || 'Code unavailable'} · Roll {student.rollNo}</p>
+                  {mark && <p className="mt-2">{mark.isAbsent ? 'Absent · 0 marks' : `${mark.marksObtained} / ${exam.maxMarks} marks`}</p>}
+                </>}
                 {mark && !exam.published && <MarkCorrection mark={mark} student={student} exam={exam} actorId={actorId}
                   marksRead={{ attempt: marksAttempt, status: marksStatus, data: marks }} onRefresh={onRefresh}
-                  onUnresolvedChange={onUnresolvedChange} blocked={!correctionScopeValid || blocked && unresolvedCorrectionId !== mark._id} />}
+                  onUnresolvedChange={onUnresolvedChange} scopeVisible={scopeVisible}
+                  blocked={!correctionScopeValid || blocked && unresolvedCorrectionId !== mark._id} />}
                 {mark && exam.published && <p className="text-sm text-accessible-muted">Correction locked because the exam is published.</p>}
               </div>
-              {!mark && <div className="grid gap-3 sm:grid-cols-2">
+              {scopeVisible && !mark && <div className="grid gap-3 sm:grid-cols-2">
                 <Input label={`Marks for ${student.name}`} type="number" min="0" max={exam.maxMarks} step="1"
                   value={values[student._id]?.marks ?? ''} disabled={!allowedToWrite || unresolved}
                     onChange={(event) => { setValues((current) => ({ ...current, [student._id]: { ...current[student._id], marks: event.target.value, isAbsent: false } })); setError('') }} />
@@ -312,6 +325,7 @@ function ExamMarks({ actorId }) {
   function refresh() {
     marksRead.retry()
     examsRead.retry()
+    allocationsRead.retry()
     roster.retry()
   }
 
@@ -341,9 +355,14 @@ function ExamMarks({ actorId }) {
       {allocationsRead.status === 'error' && <TeacherReadError resource="teacher allocations" error={allocationsRead.error} onRetry={allocationsRead.retry} />}
       {marksRead.status === 'error' && <TeacherReadError resource="entered marks" error={marksRead.error} onRetry={marksRead.retry} />}
       {hasErrors && hasUnresolvedBatch && <p role="alert">A marks write is unresolved. Refresh authorized marks and exam status before retrying.</p>}
-      {correctionNoLongerActionable && <p role="alert">A mark correction remains unresolved. The latest authorized exam, allocation, or roster state no longer permits a safe retry.</p>}
+      {!hasErrors && hasUnresolvedBatch && !unresolvedCorrection?.markId && !protectedDataVisible &&
+        <p role="status">A marks batch remains unresolved while access is being checked.</p>}
+      {correctionNoLongerActionable && <p role="alert">A mark correction remains unresolved. A safe retry requires current authorization and a fresh read of the original mark.</p>}
       {selectedExamId && roster.status === 'loading' && <LoadingState label="Refreshing the authorized exam roster…" />}
       {selectedExamId && roster.status === 'error' && <TeacherReadError resource="exam roster" error={roster.error} onRetry={roster.retry} />}
+      {([examsRead, allocationsRead, marksRead, roster].some((read) => read.error?.status === 403) ||
+        selectedExamId && allReadsReady && (!freshSelectedExam || !allocation)) &&
+        <Button variant="outline" type="button" onClick={refresh}>Recheck marks access</Button>}
       {showWorkspace && <div hidden={!protectedDataVisible} aria-hidden={!protectedDataVisible}>
         {options.length === 0 ? <EmptyState title="No authorized exams" description="No active exams are available in your current teacher allocations." /> : (
           <>
@@ -367,6 +386,7 @@ function ExamMarks({ actorId }) {
                   actorId={actorId} onRefresh={refresh} marksAttempt={marksRead.attempt} examAttempt={examsRead.attempt}
                   marksStatus={marksRead.status} examsStatus={examsRead.status} exams={examsRead.status === 'ready' ? examsRead.data : [editorExam]}
                   onUnresolvedChange={updateUnresolved} blocked={hasUnresolvedBatch} unresolvedCorrectionId={unresolvedCorrection?.markId}
+                  scopeVisible={protectedDataVisible}
                   correctionScopeValid={Boolean(freshSelectedExam && !freshSelectedExam.published && allocation && roster.status === 'ready')} />}
             <section aria-labelledby="teacher-entered-marks-heading" className="space-y-3">
               <h2 id="teacher-entered-marks-heading" className="text-xl font-semibold">Marks entered by you</h2>

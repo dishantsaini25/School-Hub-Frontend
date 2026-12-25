@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { useNavigate } from 'react-router-dom'
 import { Button, Input, Pagination, Select } from '../../../shared/components/ui/index.js'
@@ -7,7 +7,7 @@ import { LoadingState } from '../../../shared/components/common/LoadingState.jsx
 import { readAssignments, readClasses, createAssignment } from '../api.js'
 import { isId, isRecord } from '../dashboard-data.js'
 import {
-  clearAssignmentCreateRecovery, persistAssignmentCreateRecovery, readAssignmentCreateRecovery,
+  clearAssignmentCreateRecovery, isCurrentAssignmentCreate, persistAssignmentCreateRecovery, readAssignmentCreateRecovery,
   validateAssignmentFields,
 } from '../assignment-data.js'
 import TeacherReadError from '../components/TeacherReadError.jsx'
@@ -28,7 +28,8 @@ function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated
   const [errors, setErrors] = useState({})
   const [confirmPublish, setConfirmPublish] = useState(false)
   const [write, setWrite] = useState({ status: 'idle' })
-  const pending = useRef(false)
+  const pending = useRef(null)
+  useLayoutEffect(() => () => { pending.current = null }, [])
   const pairs = allocations.filter(({ sectionId, subjectId }) => isRecord(sectionId) && isRecord(subjectId) &&
     isId(sectionId._id) && isId(subjectId._id) && sectionId.classId === subjectId.classId)
   const options = pairs.map((row) => ({
@@ -73,7 +74,8 @@ function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated
       setWrite({ status: 'error', message: 'The recovery marker could not be stored, so the assignment was not sent. Check browser storage before trying again.' })
       return
     }
-    pending.current = true
+    pending.current = marker.attemptId
+    const isCurrent = () => pending.current === marker.attemptId && isCurrentAssignmentCreate(actorId, marker)
     setWrite({ status: 'pending' })
     try {
       const assignment = await createAssignment({
@@ -85,15 +87,17 @@ function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated
         dueDate: values.dueDate,
         status: values.status,
       }, actorId)
-      const cleared = clearAssignmentCreateRecovery(actorId)
+      if (!isCurrent()) return
+      const cleared = clearAssignmentCreateRecovery(actorId, marker)
       onRecoveryFinished(marker, cleared)
       setWrite({ status: 'idle' })
       setConfirmPublish(false)
       onCreated(assignment)
     } catch (error) {
+      if (!isCurrent()) return
       setConfirmPublish(false)
       if (error?.definitive) {
-        const cleared = clearAssignmentCreateRecovery(actorId)
+        const cleared = clearAssignmentCreateRecovery(actorId, marker)
         onRecoveryFinished(marker, cleared)
         setWrite({ status: 'error', message: writeMessage(error) })
       } else {
@@ -101,7 +105,7 @@ function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated
         onRecoveryUncertain(marker)
       }
     } finally {
-      pending.current = false
+      if (pending.current === marker.attemptId) pending.current = null
     }
   }
 
@@ -183,8 +187,11 @@ function AssignmentList({ teacherId }) {
 
   function acknowledgeRecovery() {
     if (recovery?.kind !== 'unresolved' || !recoveryReconciled) return
-    if (clearAssignmentCreateRecovery(teacherId)) setRecovery(null)
-    else setRecovery({ kind: 'unavailable' })
+    if (clearAssignmentCreateRecovery(teacherId, recovery.marker)) setRecovery(null)
+    else {
+      setRecovery(readAssignmentCreateRecovery(teacherId) ?? { kind: 'unavailable' })
+      assignments.retry()
+    }
   }
 
   return (

@@ -75,10 +75,11 @@ export function readAssignmentCreateRecovery(actorId, storage) {
     const raw = storage.getItem(assignmentCreateRecoveryKey(actorId))
     if (raw === null) return null
     const marker = JSON.parse(raw)
-    if (marker?.version !== 1 || marker.teacherId !== actorId || !Number.isSafeInteger(marker.startedAt)) {
+    if (marker?.version !== 1 || marker.teacherId !== actorId ||
+        !(typeof marker.attemptId === 'string' && marker.attemptId || Number.isSafeInteger(marker.startedAt))) {
       return { kind: 'unavailable' }
     }
-    return { kind: 'unresolved', marker, requiredAttempt: null, reconciled: false }
+    return { kind: 'unresolved', marker, requiredAttempt: null }
   } catch {
     return { kind: 'unavailable' }
   }
@@ -86,24 +87,33 @@ export function readAssignmentCreateRecovery(actorId, storage) {
 
 export function persistAssignmentCreateRecovery(actorId, storage) {
   if (!isId(actorId)) throw new ApiError('RECOVERY_REQUIRED')
-  const marker = { version: 1, teacherId: actorId, startedAt: Date.now() }
   try {
     storage ??= globalThis.localStorage
-    if (!storage) throw new ApiError('RECOVERY_REQUIRED')
+    if (!storage || readAssignmentCreateRecovery(actorId, storage) !== null) throw new ApiError('RECOVERY_REQUIRED')
+    const marker = { version: 1, teacherId: actorId, attemptId: globalThis.crypto.randomUUID() }
     storage.setItem(assignmentCreateRecoveryKey(actorId), JSON.stringify(marker))
+    if (!isCurrentAssignmentCreate(actorId, marker, storage)) throw new ApiError('RECOVERY_REQUIRED')
+    return marker
   } catch {
     throw new ApiError('RECOVERY_REQUIRED')
   }
-  return marker
 }
 
-export function clearAssignmentCreateRecovery(actorId, storage) {
+export function isCurrentAssignmentCreate(actorId, marker, storage) {
+  const stored = readAssignmentCreateRecovery(actorId, storage)?.marker
+  if (!stored || !marker || marker.teacherId !== actorId) return false
+  if (marker.attemptId) return stored.attemptId === marker.attemptId
+  // Previously stored markers can only be acknowledged, since their requests no longer have a live caller.
+  return !stored.attemptId && stored.startedAt === marker.startedAt
+}
+
+export function clearAssignmentCreateRecovery(actorId, marker, storage) {
   if (!isId(actorId)) return false
   try {
     storage ??= globalThis.localStorage
-    if (!storage) return false
+    if (!storage || !isCurrentAssignmentCreate(actorId, marker, storage)) return false
     storage.removeItem(assignmentCreateRecoveryKey(actorId))
-    return true
+    return readAssignmentCreateRecovery(actorId, storage) === null
   } catch {
     return false
   }

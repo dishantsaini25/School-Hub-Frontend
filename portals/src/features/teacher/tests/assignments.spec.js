@@ -2,6 +2,7 @@ import { dashboardHeading, logIn } from '../../../../e2e/helpers/portal.js'
 import { mockPassword } from '../../../../e2e/fixtures/mock-api.js'
 import { workflowFailure, workflowFixtures as f, workflowSuccess } from './response-fixtures.js'
 import { test, expect } from './workflow-mock.js'
+import { assignmentCreateRecoveryKey } from '../assignment-data.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
 
@@ -100,6 +101,65 @@ test('failed assignment-list reconciliation retains the create guard until refre
   expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
   await page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' }).click()
   await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeEnabled()
+})
+
+test('does not dispatch a create when browser storage silently drops the marker', async ({ page, workflow }) => {
+  await openAssignments(page)
+  await page.evaluate((key) => {
+    const setItem = globalThis.Storage.prototype.setItem
+    globalThis.Storage.prototype.setItem = function (name, value) {
+      if (name !== key) setItem.call(this, name, value)
+    }
+  }, assignmentCreateRecoveryKey(f.teacherId))
+  await fillAssignment(page)
+  await page.getByRole('button', { name: 'Create draft', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('the assignment was not sent')
+  expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(0)
+})
+
+test('a late create response cannot navigate, change the current form, or clear a newer attempt', async ({ page, workflow }) => {
+  const original = workflow.replies.assignments
+  const first = workflow.hold(original)
+  const second = workflow.hold(original)
+  workflow.replies.assignments = (call) => call.method !== 'POST' ? original(call) :
+    call.body.title === 'Attempt A' ? first.reply(call) : second.reply(call)
+  const attempt = () => page.evaluate((key) => JSON.parse(globalThis.localStorage.getItem(key))?.attemptId,
+    assignmentCreateRecoveryKey(f.teacherId))
+  try {
+    await openAssignments(page)
+    await fillAssignment(page, { title: 'Attempt A' })
+    await page.getByRole('button', { name: 'Create draft', exact: true }).click()
+    const requestA = await first.started
+    const attemptA = await attempt()
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).click()
+    await page.getByRole('link', { name: 'Assignments', exact: true }).click()
+    await page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' }).click()
+    await fillAssignment(page, { title: 'Attempt B' })
+    await page.getByRole('button', { name: 'Create draft', exact: true }).click()
+    await second.started
+    const attemptB = await attempt()
+    expect(attemptB).toBeTruthy()
+    expect(attemptB).not.toBe(attemptA)
+
+    const responseA = page.waitForResponse((response) => response.request().method() === 'POST' &&
+      response.request().postDataJSON()?.title === 'Attempt A')
+    first.release()
+    await requestA.settled
+    expect(await (await responseA).finished()).toBeNull()
+    await page.evaluate(() => new Promise((resolve) => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))))
+    await expect(page).toHaveURL(/\/teacher\/assignments$/)
+    await expect(page.getByLabel('Title')).toHaveValue('Attempt B')
+    await expect(page.getByLabel('Title')).toBeDisabled()
+    expect(await attempt()).toBe(attemptB)
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeDisabled()
+    expect(await attempt()).toBe(attemptB)
+    expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(2)
+  } finally {
+    first.release()
+    second.release()
+  }
 })
 
 test('a create response with the wrong owner is not accepted as success and keeps recovery guarded', async ({ page, workflow }) => {
@@ -283,6 +343,76 @@ test('keeps edits blocked when conflict reconciliation fails until explicit retr
   expect(workflow.calls.filter(({ key, method }) => key === 'assignment' && method === 'PATCH')).toHaveLength(1)
 })
 
+test('keeps the assignment editor hidden after a conflict and denial until submissions access returns', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'draft' })]
+  workflow.state.submissions = [f.submission()]
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await expect(page.getByRole('button', { name: 'Publish assignment' })).toBeVisible()
+  workflow.replies.submission = () => 'network-failure'
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('60')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Review the explanation.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByText(/the earlier write outcome remains inconclusive/)).toBeVisible()
+
+  const originalAssignment = workflow.replies.assignment
+  const originalSubmissions = workflow.replies.assignmentSubmissions
+  const denied = workflowFailure(403, 'FORBIDDEN')
+  const repeatedDenial = workflow.hold(denied)
+  const restored = workflow.hold(originalSubmissions)
+  workflow.replies.assignment = (call) => call.method === 'PATCH' ? workflowFailure(409, 'CONFLICT') : originalAssignment(call)
+  workflow.replies.assignmentSubmissions = () => denied
+  await page.getByLabel('Title').fill('Conflicting title')
+  await page.getByRole('button', { name: 'Save permitted edits' }).click()
+
+  const expectProtectedContentAbsent = async () => {
+    await expect(page.getByRole('heading', { name: 'Edit assignment' })).toHaveCount(0)
+    await expect(page.getByLabel('Title', { exact: true })).toHaveCount(0)
+    for (const name of ['Save permitted edits', 'Publish assignment', 'Archive assignment', 'Save grade', 'Retry grading']) {
+      await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
+    }
+    await expect(page.getByText('Synthetic submitted work')).toHaveCount(0)
+    await expect(page.getByText(f.students[0].name, { exact: true })).toHaveCount(0)
+    await expect(page.getByText('Review the explanation.', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('A grading outcome remains unresolved. Protected submission details are hidden until an authorized submissions read succeeds.')).toBeVisible()
+  }
+  const recheck = page.getByRole('button', { name: 'Recheck submission access' })
+  await expect(page.getByText('This request conflicts with the current state.')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  await expectProtectedContentAbsent()
+
+  workflow.replies.assignmentSubmissions = repeatedDenial.reply
+  await recheck.click()
+  await repeatedDenial.started
+  await expect(page.getByRole('heading', { level: 1, name: workflow.state.assignments[0].title })).toBeVisible()
+  await expect(page.getByText('Loading authorized submissions…')).toBeVisible()
+  await expectProtectedContentAbsent()
+  repeatedDenial.release()
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  await expectProtectedContentAbsent()
+
+  workflow.replies.assignmentSubmissions = () => workflowFailure(500, 'INTERNAL')
+  await recheck.click()
+  const retry = page.getByRole('button', { name: 'Retry reconciliation' })
+  await expect(retry).toBeVisible()
+  await expectProtectedContentAbsent()
+
+  workflow.state.submissions = [f.submission({ marks: 60, feedback: 'Review the explanation.' })]
+  workflow.replies.assignmentSubmissions = restored.reply
+  await retry.click()
+  await restored.started
+  await expect(page.getByRole('heading', { level: 1, name: workflow.state.assignments[0].title })).toBeVisible()
+  await expectProtectedContentAbsent()
+  restored.release()
+  await expect(page.getByRole('heading', { name: 'Edit assignment' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save permitted edits' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Publish assignment' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Archive assignment' })).toBeVisible()
+  await expect(page.getByText('Marks: 60 / 100')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save grade' })).toHaveCount(0)
+  expect(workflow.calls.filter(({ method }) => method === 'PATCH').map(({ key }) => key)).toEqual(['submission', 'assignment'])
+})
+
 test('after an uncertain create, reload waits for a successful authorized assignments read', async ({ page, workflow }) => {
   await openAssignments(page)
   workflow.state.failNextAssignmentCreate = true
@@ -373,6 +503,38 @@ test('allocation revocation hides cached submission details and grade controls a
   expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
 })
 
+test('a grading 403 hides protected data and assignment controls until a fresh authorized submissions read', async ({ page, workflow }) => {
+  workflow.state.submissions = [f.submission()]
+  const original = workflow.replies.assignmentSubmissions
+  const deniedRead = workflow.hold(workflowFailure(403, 'FORBIDDEN'))
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await expect(page.getByRole('button', { name: 'Publish assignment' })).toBeVisible()
+  workflow.replies.submission = () => workflowFailure(403, 'FORBIDDEN')
+  workflow.replies.assignmentSubmissions = deniedRead.reply
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('80')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Review completed.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await deniedRead.started
+  const expectHidden = async () => {
+    await expect(page.getByText('Synthetic submitted work')).toHaveCount(0)
+    await expect(page.getByText(f.students[0].name, { exact: true })).toHaveCount(0)
+    for (const name of ['Save grade', 'Publish assignment', 'Archive assignment', 'Save permitted edits']) {
+      await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
+    }
+  }
+  await expectHidden()
+  deniedRead.release()
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  await expectHidden()
+  workflow.replies.assignmentSubmissions = original
+  await page.getByRole('button', { name: 'Recheck submission access' }).click()
+  await expect(page.getByText('Synthetic submitted work')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Publish assignment' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save grade' })).toBeEnabled()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
+})
+
 test('validates grading fields and never offers grading for a saved zero mark', async ({ page, workflow }) => {
   workflow.state.assignments = [f.assignment({ status: 'published' })]
   workflow.state.submissions = [f.submission()]
@@ -414,6 +576,7 @@ test('reconciles an uncertain grade from a fresh submission read without automat
   await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Full marks.')
   await page.getByRole('button', { name: 'Save grade' }).click()
   await expect(page.getByText('Marks: 100 / 100')).toBeVisible()
+  await expect(page.getByText('Current server values match the attempted changes. The outcome of the earlier request remains unknown.')).toBeVisible()
   await expect(page.getByText('Feedback: Full marks.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Save grade' })).toHaveCount(0)
   expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)

@@ -97,7 +97,7 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
   const graded = submission.marks !== undefined || submission.feedback !== undefined
   const readReady = write.status === 'awaiting' && submissionsRead.attempt >= write.targetAttempt &&
     submissionsRead.status === 'ready'
-  const readConfirmed = write.status === 'awaiting' && submissionsRead.status === 'ready' && graded
+  const readConfirmed = readReady && graded
   const readFailed = write.status === 'awaiting' && submissionsRead.attempt >= write.targetAttempt &&
     submissionsRead.status === 'error'
   useEffect(() => {
@@ -133,6 +133,7 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
         } else {
           setWrite({ status: 'error', message: error.message })
           onUnresolvedChange(submission._id, submission.studentId.name, false)
+          if (error.status === 403) onRefresh()
         }
         lock.current = false
         return
@@ -157,6 +158,7 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
   }
 
   const gradeMatches = graded && submission.marks === write.payload?.marks && submission.feedback === write.payload?.feedback
+  if (!scopeReady) return null
   return (
     <article className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4">
       <h3 className="break-words text-lg font-semibold">{submission.studentId.name}</h3>
@@ -166,7 +168,11 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
         <div className="space-y-1">
           <p className="font-medium">Marks: {submission.marks ?? 'Unavailable'} / {maxMarks}</p>
           {submission.feedback !== undefined && <p className="whitespace-pre-wrap text-sm">Feedback: {submission.feedback}</p>}
-          {readConfirmed && <p role="status">{write.outcome === 'conflict' || !gradeMatches ? 'This submission is already graded. The saved result is shown above.' : 'Grade saved and confirmed.'}</p>}
+          {readConfirmed && <p role="status">{!gradeMatches || write.outcome === 'conflict'
+            ? 'This submission is already graded. The saved result is shown above.'
+            : write.outcome === 'uncertain'
+              ? 'Current server values match the attempted changes. The outcome of the earlier request remains unknown.'
+              : 'Grade saved and confirmed.'}</p>}
         </div>
       ) : (
         <form className="space-y-3" noValidate onSubmit={submit}>
@@ -209,11 +215,17 @@ function AssignmentDetails({ id, actorId }) {
   const navigate = useNavigate()
   const assignmentRead = useCallback((signal) => readAssignment(id, signal), [id])
   const [submissionCache, setSubmissionCache] = useState({ id, rows: [] })
+  const [submissionsAccessWasDenied, setSubmissionsAccessWasDenied] = useState(false)
   const [unresolvedGrades, setUnresolvedGrades] = useState({})
   const submissionRead = useCallback(async (signal) => {
-    const rows = await readAssignmentSubmissions(id, signal)
-    if (!signal.aborted) setSubmissionCache({ id, rows })
-    return rows
+    try {
+      const rows = await readAssignmentSubmissions(id, signal)
+      if (!signal.aborted) setSubmissionCache({ id, rows })
+      return rows
+    } catch (error) {
+      if (!signal.aborted && [401, 403, 404].includes(error?.status)) setSubmissionsAccessWasDenied(true)
+      throw error
+    }
   }, [id])
   const assignment = useTeacherRead(assignmentRead)
   const submissions = useTeacherRead(submissionRead)
@@ -232,7 +244,10 @@ function AssignmentDetails({ id, actorId }) {
   const reconciliationComplete = reconciliationAttemptsMatch &&
     assignment.status === 'ready' && submissions.status === 'ready'
   const reconciliationLoading = reconciliation.status === 'pending' && !reconciliationFailed && !reconciliationComplete
-  const blocked = write.status === 'pending' || write.status === 'uncertain' ||
+  const submissionsKnown = submissions.status === 'ready'
+  // Once denied, only a ready result from the current submissions read can show the editor.
+  const awaitingSubmissionAccess = submissionsAccessWasDenied && !submissionsKnown
+  const blocked = !submissionsKnown || write.status === 'pending' || write.status === 'uncertain' ||
     reconciliationLoading || reconciliationFailed
   const updateUnresolvedGrade = useCallback((submissionId, studentName, pending) => {
     setUnresolvedGrades((current) => {
@@ -265,6 +280,11 @@ function AssignmentDetails({ id, actorId }) {
     } catch (error) {
       setWrite(error?.definitive ? { status: 'error', message: writeMessage(error) }
         : { status: 'uncertain', message: 'The write outcome is unconfirmed. No automatic retry was made. Reload the assignment and verify its current state before trying another change.' })
+      if (error?.status === 403) {
+        setPublishOpen(false)
+        setArchiveOpen(false)
+        submissions.retry()
+      }
     } finally {
       lock.current = false
     }
@@ -279,6 +299,7 @@ function AssignmentDetails({ id, actorId }) {
           retryReconciliation()
         } else {
           setReconciliation({ status: 'idle' })
+          if (error.status === 403) submissions.retry()
         }
       } else {
         setWrite({ status: 'uncertain', message: 'The write outcome is unconfirmed. No automatic retry was made. Reload the assignment and verify its current state before trying another change.' })
@@ -314,6 +335,9 @@ function AssignmentDetails({ id, actorId }) {
   ) : <LoadingState label="Loading assignment…" page />
   if (assignment.status === 'error') return <section className="max-w-4xl space-y-4">
     {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
+    {Object.keys(unresolvedGrades).length > 0 && <p role="alert" className="text-sm text-error">
+      A grading outcome remains unresolved. Protected submission details are hidden until authorization is rechecked.
+    </p>}
     {reconciliationFailed && <p role="alert" className="text-sm text-error">The assignment could not be reconciled. Editing remains blocked until both assignment and submission data refresh successfully.</p>}
     <TeacherReadError resource="assignment" error={assignment.error}
       onRetry={reconciliationFailed ? retryReconciliation : assignment.retry}
@@ -321,7 +345,6 @@ function AssignmentDetails({ id, actorId }) {
   </section>
   if (!record) return null
 
-  const submissionsKnown = submissions.status === 'ready'
   const cachedRows = submissionCache.id === id ? submissionCache.rows : []
   const rows = submissionsKnown ? submissions.data : cachedRows
   const hasSubmissions = rows.length > 0
@@ -347,13 +370,14 @@ function AssignmentDetails({ id, actorId }) {
       {missingGradeReconciliations.map(([submissionId]) => <p key={submissionId} role="alert" className="text-sm text-error">
         A grading outcome remains unresolved, but the submission is no longer in the active authorized list. No retry is available from this view.
       </p>)}
-      <div className="flex flex-wrap gap-3">
+      {submissionsKnown && <div className="flex flex-wrap gap-3">
         {record.status === 'draft' && <Button onClick={() => setPublishOpen(true)} disabled={blocked}>Publish assignment</Button>}
         <Button variant="destructive" onClick={() => setArchiveOpen(true)} disabled={blocked}>Archive assignment</Button>
-      </div>
+      </div>}
 
-      <AssignmentEditor key={record._id + '/' + record.updatedAt + '/' + assignment.attempt + '/' + submissions.attempt} assignment={record} actorId={actorId} submissionsKnown={submissionsKnown}
-        hasSubmissions={hasSubmissions} blocked={blocked} onBegin={beginEdit} onSaved={refreshAfterEdit} />
+      {(!awaitingSubmissionAccess && (submissionsKnown || reconciliationLoading || reconciliationFailed)) &&
+        <AssignmentEditor key={record._id + '/' + record.updatedAt + '/' + assignment.attempt + '/' + submissions.attempt} assignment={record} actorId={actorId} submissionsKnown={submissionsKnown}
+          hasSubmissions={hasSubmissions} blocked={blocked} onBegin={beginEdit} onSaved={refreshAfterEdit} />}
 
       <section aria-labelledby="assignment-submissions-heading" className="space-y-3">
         <h2 id="assignment-submissions-heading" className="text-xl font-semibold">Student submissions</h2>
@@ -361,6 +385,8 @@ function AssignmentDetails({ id, actorId }) {
         {submissions.status === 'error' && <TeacherReadError resource="assignment submissions" error={submissions.error}
           onRetry={reconciliationFailed ? retryReconciliation : submissions.retry}
           retryLabel={reconciliationFailed ? 'Retry reconciliation' : undefined} />}
+        {submissions.error?.status === 403 && <Button variant="outline" type="button"
+          onClick={reconciliationFailed ? retryReconciliation : submissions.retry}>Recheck submission access</Button>}
         <div hidden={!submissionsKnown} aria-hidden={!submissionsKnown}>
           {rows.length === 0 && submissionsKnown ?
             <EmptyState title="No active submissions" description="No active submissions are visible. Archived historical submissions may still restrict maximum marks; the server enforces that rule." /> : rows.length > 0 ?
@@ -374,7 +400,7 @@ function AssignmentDetails({ id, actorId }) {
         </div>
       </section>
 
-      <Modal open={publishOpen} onClose={() => setPublishOpen(false)} title="Publish assignment?"
+      <Modal open={publishOpen && submissionsKnown} onClose={() => setPublishOpen(false)} title="Publish assignment?"
         description="Eligible students in this section will be notified. This assignment cannot be returned to Draft after submissions exist."
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>
@@ -386,7 +412,7 @@ function AssignmentDetails({ id, actorId }) {
         <p className="text-sm">The server sends the publication notification when the status changes.</p>
       </Modal>
 
-      <Modal open={archiveOpen} onClose={() => setArchiveOpen(false)} title="Archive assignment?"
+      <Modal open={archiveOpen && submissionsKnown} onClose={() => setArchiveOpen(false)} title="Archive assignment?"
         description="This removes the assignment from active assignment lists. Archival cannot be undone here."
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>

@@ -77,10 +77,15 @@ test('assignment create recovery markers are actor-scoped and remain until expli
   assert.equal(readAssignmentCreateRecovery(f.teacherId, storage), null)
   const marker = persistAssignmentCreateRecovery(f.teacherId, storage)
   assert.deepEqual(readAssignmentCreateRecovery(f.teacherId, storage), {
-    kind: 'unresolved', marker, requiredAttempt: null, reconciled: false,
+    kind: 'unresolved', marker, requiredAttempt: null,
   })
   assert.equal(readAssignmentCreateRecovery(f.otherTeacherId, storage), null)
-  assert.equal(clearAssignmentCreateRecovery(f.teacherId, storage), true)
+  assert.equal(clearAssignmentCreateRecovery(f.teacherId, marker, storage), true)
+  const next = persistAssignmentCreateRecovery(f.teacherId, storage)
+  assert.notEqual(next.attemptId, marker.attemptId)
+  assert.equal(clearAssignmentCreateRecovery(f.teacherId, marker, storage), false)
+  assert.equal(readAssignmentCreateRecovery(f.teacherId, storage).marker.attemptId, next.attemptId)
+  assert.equal(clearAssignmentCreateRecovery(f.teacherId, next, storage), true)
   assert.equal(readAssignmentCreateRecovery(f.teacherId, storage), null)
 })
 
