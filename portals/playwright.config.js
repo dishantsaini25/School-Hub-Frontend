@@ -1,8 +1,10 @@
 import process from 'node:process'
 import { defineConfig } from '@playwright/test'
-import { portalOrigin } from './e2e/helpers/portal.js'
+import { liveAddresses, portalOrigin } from './e2e/helpers/portal.js'
 
 const live = process.env.SCHOOLHUB_PLAYWRIGHT_LIVE === '1'
+const addresses = live && liveAddresses(process.env.SCHOOLHUB_LIVE_VERIFIED_API_BASE)
+if (live && !addresses) throw new Error('Use npm run test:live to verify the local backend first.')
 process.env.PLAYWRIGHT_BROWSERS_PATH = '0'
 if (!live && process.env.SCHOOLHUB_PLAYWRIGHT_MOCK_SERVER !== '1') {
   throw new Error('Use npm run test:browser to start a dedicated mock test frontend.')
@@ -28,7 +30,7 @@ export default defineConfig({
   use: {
     browserName: 'chromium',
     headless: true,
-    baseURL: portalOrigin,
+    baseURL: live ? addresses.portalOrigin : portalOrigin,
     viewport: { width: 1440, height: 900 },
     actionTimeout: 5000,
     navigationTimeout: 8000,
