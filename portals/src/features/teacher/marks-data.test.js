@@ -66,4 +66,3 @@ test('accepts successive batches of at most 100 from a roster larger than 100', 
   const second = validateMarkEntries(exam, largeRoster, nextValues, firstRecords)
   assert.deepEqual(second.entries, [{ studentId: largeRoster[100]._id, marksObtained: 60, isAbsent: false }])
 })
-
