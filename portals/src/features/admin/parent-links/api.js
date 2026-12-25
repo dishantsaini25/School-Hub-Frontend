@@ -1,6 +1,7 @@
 import { apiClient } from '../../../app/store.js'
 import { ApiError } from '../../../shared/api/errors.js'
 import { listAccounts } from '../accounts/api.js'
+import { parseManagementPage } from '../academics/api.js'
 
 const endpoint = '/admin/parent-links'
 const maxPage = 10000
@@ -64,6 +65,26 @@ export async function listParentLinks(signal) {
   return validateParentLinks(data)
 }
 
+export async function browseParentLinks(params, signal) {
+  return parseParentLinkPage(await apiClient.get(endpoint + '/browse', { params, signal }), params)
+}
+
+export function parseParentLinkPage(response, params) {
+  const page = parseManagementPage(response, (value) => {
+    if (typeof value?.archived !== 'boolean' ||
+        (params.status !== 'all' && value.archived !== (params.status === 'archived')) ||
+        (params.id && value._id !== params.id) ||
+        (params.parentId && value.parentId !== params.parentId) ||
+        (params.studentId && value.studentId !== params.studentId)) {
+      throw new ApiError('INVALID_RESPONSE')
+    }
+    return validateParentLink(value, { archived: value.archived })
+  })
+  if (page.pagination.page !== (params.page ?? 1) || page.pagination.limit !== (params.limit ?? 25))
+    throw new ApiError('INVALID_RESPONSE')
+  return page
+}
+
 export async function createParentLink(payload, signal) {
   const { data } = await apiClient.post(endpoint, payload, { signal })
   return validateParentLink(data, { expected: payload })
@@ -120,5 +141,15 @@ export function describeLinkOutcome(links, operation) {
 }
 
 export async function reconcileParentLink(operation, signal) {
-  return describeLinkOutcome(await listParentLinks(signal), operation)
+  if (operation.mode === 'archive') {
+    const { rows } = await browseParentLinks({ id: operation.id, status: 'all', limit: 2 }, signal)
+    const current = rows.find(({ _id }) => _id === operation.id)
+    return current?.archived
+      ? 'The exact link ID is archived. This does not confirm that the archive request committed.'
+      : describeLinkOutcome(current ? [current] : [], operation)
+  }
+  const { rows } = await browseParentLinks({
+    parentId: operation.parentId, studentId: operation.studentId, status: 'active', limit: 2,
+  }, signal)
+  return describeLinkOutcome(rows, operation)
 }

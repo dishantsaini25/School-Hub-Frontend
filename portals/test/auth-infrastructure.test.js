@@ -61,6 +61,7 @@ function setup(handler) {
       path, method: config.method, signal: config.signal, body: config.data,
       bearer: config.headers.get('Authorization'), portal: config.headers.get('X-Portal'),
       credentials: config.withCredentials, redirect: config.fetchOptions.redirect,
+      contentType: config.headers.getContentType(),
     }
     calls.push(request)
     const reply = await handler?.(request, calls) ?? (
@@ -81,6 +82,62 @@ function setup(handler) {
 }
 
 const count = (calls, path) => calls.filter((call) => call.path === path).length
+
+function syntheticUpload() {
+  const form = new globalThis.FormData()
+  form.append('file', new globalThis.Blob(['fixture image'], { type: 'image/png' }), 'fixture.png')
+  return form
+}
+
+test('protected multipart keeps native FormData while JSON preserves serialization and headers', async () => {
+  const { service, calls } = setup()
+  await service.login(credentials)
+  const form = syntheticUpload()
+  await service.client.post('/admin/media', form)
+  await service.client.post('/admin/example', { name: 'fixture' })
+  const upload = calls.find(({ path }) => path === '/admin/media')
+  assert.equal(upload.body, form)
+  assert.equal(upload.contentType, false)
+  assert.equal(upload.bearer, 'Bearer private-bearer')
+  assert.equal(upload.credentials, 'omit')
+  assert.equal(upload.redirect, 'error')
+  const json = calls.find(({ path }) => path === '/admin/example')
+  assert.equal(json.contentType, 'application/json')
+  assert.deepEqual(JSON.parse(json.body), { name: 'fixture' })
+  assert.equal(json.bearer, upload.bearer)
+})
+
+test('protected multipart respects cancellation and rejects stale session settlement', async () => {
+  const started = deferred()
+  const finish = deferred()
+  const { service, calls, displace } = setup(async ({ path }) => {
+    if (path !== '/admin/media') return
+    started.resolve()
+    await finish.promise
+    return success(null)
+  })
+  await service.login(credentials)
+  const caller = new AbortController()
+  caller.abort()
+  await assert.rejects(service.client.post('/admin/media', syntheticUpload(), { signal: caller.signal }), { code: 'CANCELLED' })
+  assert.equal(count(calls, '/admin/media'), 0)
+  const late = assert.rejects(service.client.post('/admin/media', syntheticUpload()), { code: 'STALE_SESSION' })
+  await started.promise
+  displace()
+  finish.resolve()
+  await late
+  assert.equal(count(calls, '/admin/media'), 1)
+})
+
+test('protected multipart never retries an uncertain upload or refreshes on mutation denial', async () => {
+  for (const failure of ['offline', denial]) {
+    const { service, calls } = setup(({ path }) => path === '/admin/media' ? failure : undefined)
+    await service.login(credentials)
+    await assert.rejects(service.client.post('/admin/media', syntheticUpload()))
+    assert.equal(count(calls, '/admin/media'), 1)
+    assert.equal(count(calls, '/auth/refresh'), 0)
+  }
+})
 
 test('a queued password change cancelled before dispatch leaves the session and marker state intact', async () => {
   const { service, store, calls, coordinator, mutations } = setup()

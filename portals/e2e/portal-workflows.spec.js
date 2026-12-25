@@ -1,7 +1,7 @@
 import { expect, mockPassword, test } from './fixtures/mock-api.js'
-import { dashboardHeading, logIn } from './helpers/portal.js'
+import { apiBase, dashboardHeading, logIn } from './helpers/portal.js'
 
-test('administrator academic links distinguish guarded master lists from API-free placeholders', async ({ page, mock }) => {
+test('administrator academic links open guarded master and operational lists', async ({ page, mock }) => {
   await page.goto('/admin/academics/sessions')
   await expect(page).toHaveURL(/\/login$/)
   await logIn(page, 'admin@school.test', mockPassword)
@@ -38,19 +38,29 @@ test('administrator academic links distinguish guarded master lists from API-fre
     for (const endpoint of endpoints) expect(reads.filter((read) => read === endpoint).length).toBeLessThanOrEqual(2)
   }
 
-  const calls = mock.calls.length
-  const placeholders = [
+  const operations = [
     ['Enrollments', 'enrollments'], ['Allocations', 'allocations'], ['Timetables', 'timetables'], ['Exams', 'exams'],
   ]
-  for (const [label, slug] of placeholders) {
+  const operationalReads = []
+  await page.route((url) => operations.some(([, slug]) => url.pathname === '/api/v1/admin/' + slug), async (route) => {
+    const request = route.request()
+    expect(request.method()).toBe('GET')
+    expect(request.headers().authorization).toMatch(/^Bearer /)
+    operationalReads.push(new URL(request.url()).pathname)
+    await route.fulfill({ json: { success: true, data: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 0 } } })
+  })
+  for (const [label, slug] of operations) {
     const link = navigation.getByRole('link', { name: label, exact: true })
+    const read = page.waitForRequest((request) => request.url().startsWith(apiBase + '/admin/' + slug + '?'))
     await link.click()
+    await read
     await expect(page).toHaveURL('/admin/academics/' + slug)
     await expect(link).toHaveAttribute('aria-current', 'page')
-    await expect(page.getByRole('heading', { name: label })).toBeVisible()
-    await expect(page.getByText('Coming Soon')).toBeVisible()
+    await expect(page.getByRole('heading', { name: label, exact: true })).toBeVisible()
+    await expect(page.getByRole('table', { name: label, exact: true })).toBeVisible()
+    await expect(page.getByRole('navigation', { name: 'Pagination' })).toContainText('0 items')
   }
-  expect(mock.calls).toHaveLength(calls)
+  expect(new Set(operationalReads)).toEqual(new Set(operations.map(([, slug]) => '/api/v1/admin/' + slug)))
   await page.goto('/admin/academics/unknown')
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible()
 })

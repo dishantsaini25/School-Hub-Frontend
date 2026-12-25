@@ -20,10 +20,13 @@ function publish(owner, values) {
 
 function naturalKey(kind, value) {
   if (!value) return null
-  const fields = kind === 'sections' ? ['sessionId', 'classId', 'name']
-    : kind === 'subjects' ? ['classId', 'code'] : ['name']
-  if (fields.some((field) => typeof value[field] !== 'string' || !value[field].trim())) return null
-  return JSON.stringify(fields.map((field) => value[field].trim().toLowerCase()))
+  const fields = {
+    sections: ['sessionId', 'classId', 'name'], subjects: ['classId', 'code'],
+    enrollments: ['studentId', 'sessionId'], allocations: ['teacherId', 'sectionId', 'subjectId'],
+    timetables: ['sectionId', 'day', 'period'], exams: ['sectionId', 'subjectId', 'name'],
+  }[kind] ?? ['name']
+  if (fields.some((field) => value[field] == null || !String(value[field]).trim())) return null
+  return JSON.stringify(fields.map((field) => String(value[field]).trim().toLowerCase()))
 }
 
 export function relatedMasterMutations(values, context) {

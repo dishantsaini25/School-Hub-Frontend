@@ -4,9 +4,11 @@ import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { Button, DataTable, Input, Modal, Select } from '../../../shared/components/ui/index.js'
 import {
-  archiveParentLink, createParentLink, linkArchivePayload, linkedAccountLabel, listParentLinks,
+  archiveParentLink, browseParentLinks, createParentLink, linkArchivePayload, linkedAccountLabel,
   loadLinkAccounts, matchesUnresolvedLink, parentLinkPayload, reconcileParentLink,
 } from './api.js'
+import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
+import { isManagementId } from '../cms/api.js'
 
 const sessionEnded = (error) => ['STALE_SESSION', 'DISPLACED'].includes(error?.code)
 
@@ -23,9 +25,9 @@ function useLinkRead(load) {
       if (signal.aborted) return
       try {
         const data = await load(signal)
-        if (!signal.aborted) setResult({ attempt, data })
+        if (!signal.aborted) setResult({ attempt, load, data })
       } catch (error) {
-        if (!signal.aborted && !sessionEnded(error) && error.code !== 'CANCELLED') setResult({ attempt, error })
+        if (!signal.aborted && !sessionEnded(error) && error.code !== 'CANCELLED') setResult({ attempt, load, error })
       }
     }
 
@@ -34,7 +36,7 @@ function useLinkRead(load) {
   }, [load, attempt])
 
   return {
-    ...(result?.attempt === attempt ? result : {}),
+    ...(result?.attempt === attempt && result.load === load ? result : {}),
     retry: () => setAttempt((value) => value + 1),
   }
 }
@@ -204,7 +206,11 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
 }
 
 function ParentLinksContent() {
-  const links = useLinkRead(listParentLinks)
+  const [query, setQuery] = useState({ page: 1 })
+  const [recordId, setRecordId] = useState('')
+  const [idError, setIdError] = useState('')
+  const loadLinks = useCallback((signal) => browseParentLinks(query, signal), [query])
+  const links = useLinkRead(loadLinks)
   const loadParents = useCallback((signal) => loadLinkAccounts('parents', signal), [])
   const loadStudents = useCallback((signal) => loadLinkAccounts('students', signal), [])
   const parents = useLinkRead(loadParents)
@@ -218,7 +224,15 @@ function ParentLinksContent() {
     { key: 'parent', header: 'Parent', rowHeader: true, render: (link) => linkedAccountLabel(parents.data, link.parentId, 'parent') },
     { key: 'student', header: 'Student', render: (link) => linkedAccountLabel(students.data, link.studentId, 'student') },
     { key: 'relation', header: 'Relationship' },
+    { key: 'archived', header: 'Visibility', render: (link) => link.archived ? 'Archived' : 'Active' },
   ]
+  const any = { value: '', label: 'Any' }
+  const accountOptions = (state) => [any, ...[...(state.data ?? [])].map(([id, account]) => ({
+    value: id, label: account.name + ' (' + account.email + ')',
+  }))]
+  function filter(field, value) {
+    setQuery((current) => ({ ...current, [field]: value || undefined, page: 1 }))
+  }
 
   useEffect(() => {
     if (dialog || !opener.current) return
@@ -242,6 +256,30 @@ function ParentLinksContent() {
         )}
       </header>
       <Button ref={addButton} disabled={!canCreate} onClick={(event) => open(event, {})}>Add link</Button>
+      <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+        event.preventDefault()
+        const id = recordId.trim()
+        if (id && !isManagementId(id)) {
+          setIdError('Use a 24-character hexadecimal ID.')
+          return
+        }
+        setIdError('')
+        filter('id', id)
+      }}>
+        <Input label="Record ID" value={recordId} onChange={(event) => setRecordId(event.target.value)} />
+        <Button type="submit" variant="outline">Apply ID filter</Button>
+      </form>
+      {idError && <p role="alert">{idError}</p>}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Select label="Visibility" value={query.status ?? 'active'} onChange={(event) => filter('status', event.target.value)}
+          options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} />
+        <Select label="Sort" value={query.sort ?? 'newest'} onChange={(event) => filter('sort', event.target.value)}
+          options={[{ value: 'newest', label: 'Newest' }, { value: 'oldest', label: 'Oldest' }]} />
+        <Select label="Filter by parent" value={query.parentId ?? ''} options={accountOptions(parents)}
+          onChange={(event) => filter('parentId', event.target.value)} />
+        <Select label="Filter by student" value={query.studentId ?? ''} options={accountOptions(students)}
+          onChange={(event) => filter('studentId', event.target.value)} />
+      </div>
       {parents.error && (
         <ErrorState title="Parent options are incomplete" message={parents.error.message} retryLabel="Retry parent options" onRetry={parents.retry} />
       )}
@@ -253,13 +291,18 @@ function ParentLinksContent() {
         <EmptyState title="No eligible account options" description="An active parent and an active student are required to add a link." />
       )}
       {links.error ? <ErrorState title="Unable to load parent links" message={links.error.message} onRetry={links.retry} /> : (
-        <DataTable caption="Active parent links" columns={columns} rows={links.data ?? []} loading={!links.data}
-          getRowId={(link) => link._id} emptyTitle="No active parent links"
-          renderActions={(link) => (
+        <>
+        <DataTable caption={query.status === 'archived' ? 'Archived parent links' : query.status === 'all' ? 'All parent links' : 'Active parent links'}
+          columns={columns} rows={links.data?.rows ?? []} loading={!links.data}
+          getRowId={(link) => link._id} emptyTitle={query.status === 'archived' ? 'No archived parent links' : query.status === 'all' ? 'No parent links' : 'No active parent links'}
+          renderActions={(link) => link.archived ? null : (
             <Button variant="outline" size="sm" onClick={(event) => open(event, { link })}
               aria-label={'Archive link for ' + linkedAccountLabel(parents.data, link.parentId, 'parent') + ' and ' +
                 linkedAccountLabel(students.data, link.studentId, 'student')}>Archive</Button>
           )} />
+        {links.data && <Pagination pagination={links.data.pagination} label="Parent link pages"
+          onPageChange={(page) => setQuery((current) => ({ ...current, page }))} />}
+        </>
       )}
       {dialog && (
         <LinkDialog link={dialog.link} parents={parents.data} students={students.data} unresolved={unresolved}

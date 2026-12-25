@@ -152,6 +152,12 @@ test('cancels an obsolete search and ignores its delayed error', async ({ page, 
 
 test('shows archived and all visibility, filters by role only in users and checks archived detail', async ({ page, mock }) => {
   mock.addLinkOptions([accountFixture(30, { archived: true, archiveReason: 'End of term' })])
+  await page.route(`${apiBase}/admin/parent-links/browse**`, async (route) => {
+    expect(route.request().method()).toBe('GET')
+    await route.fulfill({ json: {
+      success: true, data: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 0 },
+    } })
+  })
   await openAccounts(page)
   await expect(row(page, 'Account 01')).toBeVisible()
   await expect(row(page, 'Fixture 30')).toHaveCount(0)
