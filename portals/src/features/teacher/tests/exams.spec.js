@@ -254,4 +254,3 @@ test('allocation revocation hides cached student marks and correction controls w
   await expect(page.getByRole('button', { name: 'Retry correction' })).toBeHidden()
   expect(workflow.calls.filter(({ key, method }) => key === 'mark' && method === 'PATCH')).toHaveLength(1)
 })
-
