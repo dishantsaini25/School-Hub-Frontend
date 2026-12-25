@@ -2,6 +2,7 @@
 import { apiClient } from '../../app/store.js'
 import { ApiError } from '../../shared/api/errors.js'
 import { parseAttendance, parseResults, parseTimetable, studentIdPattern } from './academicData.js'
+import { parseChildInvoices, parseParentPayments, parsePaymentReceipt } from './financeData.js'
 
 export async function getLinkedChildren(signal) {
   const { data } = await apiClient.get('/parent/children', {
@@ -53,4 +54,26 @@ export function getChildTimetable(studentId, signal) {
 
 export function getChildResults(studentId, signal) {
   return getChildAcademic(studentId, signal, 'results', parseResults)
+}
+
+function requireFinanceId(id) {
+  if (typeof id !== 'string' || !studentIdPattern.test(id)) throw new ApiError('INVALID')
+}
+
+export async function getChildInvoices(studentId, signal) {
+  requireFinanceId(studentId)
+  const response = await apiClient.get(`/parent/children/${studentId}/invoices`, { signal })
+  return parseChildInvoices(response, studentId)
+}
+
+export async function getParentPayments(payerId, signal) {
+  requireFinanceId(payerId)
+  const response = await apiClient.get('/parent/payments', { signal })
+  return parseParentPayments(response, payerId)
+}
+
+export async function getPaymentReceipt(paymentId, signal) {
+  requireFinanceId(paymentId)
+  const { data } = await apiClient.get(`/payments/${paymentId}/receipt`, { signal })
+  return parsePaymentReceipt(data, paymentId)
 }
