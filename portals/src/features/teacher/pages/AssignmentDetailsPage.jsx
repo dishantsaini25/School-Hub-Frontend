@@ -1,0 +1,266 @@
+import { useCallback, useRef, useState } from 'react'
+import { useSelector } from 'react-redux'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Button, Input, Modal } from '../../../shared/components/ui/index.js'
+import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
+import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
+import { archiveAssignment, readAssignment, readAssignmentSubmissions, updateAssignment } from '../api.js'
+import { changedAssignmentFields, validateAssignmentFields } from '../assignment-data.js'
+import TeacherReadError from '../components/TeacherReadError.jsx'
+import { useTeacherRead } from '../useTeacherRead.js'
+
+function writeMessage(error) {
+  if (error?.status === 409) return error.message || 'This request conflicts with the current assignment state.'
+  if (error?.status === 403) return 'Your current teacher allocation does not allow this assignment change.'
+  if (error?.status === 400) return 'The assignment details were not accepted. Review the highlighted fields and try again.'
+  return 'The assignment could not be saved.'
+}
+
+function AssignmentEditor({ assignment, submissionsKnown, hasSubmissions, onSaved, onBegin, blocked }) {
+  const [form, setForm] = useState({ title: assignment.title, description: assignment.description,
+    maxMarks: String(assignment.maxMarks), dueDate: assignment.dueDate })
+  const [errors, setErrors] = useState({})
+  const [saving, setSaving] = useState(false)
+  const lock = useRef(false)
+
+  function update(field) {
+    return (event) => {
+      setForm((current) => ({ ...current, [field]: event.target.value }))
+      setErrors((current) => ({ ...current, [field]: undefined }))
+    }
+  }
+
+  async function submit(event) {
+    event.preventDefault()
+    if (lock.current || blocked || !onBegin()) return
+    const nextErrors = validateAssignmentFields({ ...form, maxMarks: form.maxMarks }, { includeScope: false })
+    setErrors(nextErrors)
+    const changes = changedAssignmentFields(assignment, form)
+    if (Object.keys(nextErrors).length || !Object.keys(changes).length) {
+      onSaved(null, { definitive: true, status: 400 })
+      return
+    }
+    if (!submissionsKnown && Object.hasOwn(changes, 'maxMarks')) {
+      setErrors({ maxMarks: 'Load the submission list before changing maximum marks.' })
+      onSaved(null, { definitive: true, status: 400 })
+      return
+    }
+    if (hasSubmissions) delete changes.maxMarks
+    if (!Object.keys(changes).length) {
+      onSaved(null, { definitive: true, status: 400 })
+      return
+    }
+    lock.current = true
+    setSaving(true)
+    try {
+      const updated = await updateAssignment(assignment._id, changes)
+      onSaved(updated)
+    } catch (error) {
+      onSaved(null, error)
+    } finally {
+      lock.current = false
+      setSaving(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-4 rounded-card border border-silver-linen bg-porcelain p-4 sm:p-6">
+      <h2 className="text-xl font-semibold">Edit assignment</h2>
+      {hasSubmissions && <p className="text-sm text-accessible-muted">Maximum marks cannot be changed after submissions exist. Other assignment details remain editable.</p>}
+      {!submissionsKnown && <p className="text-sm text-accessible-muted">Submission status is not confirmed. Maximum marks editing is unavailable until submissions load.</p>}
+      <div className="grid min-w-0 gap-4 md:grid-cols-2">
+        <Input label="Title" value={form.title} onChange={update('title')} maxLength={180} required disabled={saving || blocked} error={errors.title} />
+        <Input label="Maximum marks" type="number" min="1" max="100000000" step="1" value={form.maxMarks}
+          onChange={update('maxMarks')} required disabled={saving || blocked || !submissionsKnown || hasSubmissions} error={errors.maxMarks} />
+        <Input label="Due date" type="date" value={form.dueDate} onChange={update('dueDate')} required disabled={saving || blocked} error={errors.dueDate} />
+      </div>
+      <label htmlFor="assignment-edit-description" className="block space-y-2 text-sm font-semibold text-royal-midnight">
+        <span>Description</span>
+        <textarea id="assignment-edit-description" className="portal-field min-h-28 w-full" value={form.description}
+          onChange={update('description')} maxLength={2000} required disabled={saving || blocked}
+          aria-invalid={Boolean(errors.description)} aria-describedby={errors.description ? 'assignment-edit-description-error' : undefined} />
+        {errors.description && <span id="assignment-edit-description-error" className="block font-normal text-error">{errors.description}</span>}
+      </label>
+      <Button type="submit" loading={saving} disabled={blocked || !submissionsKnown && form.maxMarks !== String(assignment.maxMarks)}>
+        Save permitted edits
+      </Button>
+    </form>
+  )
+}
+
+function AssignmentDetails({ id }) {
+  const navigate = useNavigate()
+  const assignmentRead = useCallback((signal) => readAssignment(id, signal), [id])
+  const submissionRead = useCallback((signal) => readAssignmentSubmissions(id, signal), [id])
+  const assignment = useTeacherRead(assignmentRead)
+  const submissions = useTeacherRead(submissionRead)
+  const [publishOpen, setPublishOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const [reasonError, setReasonError] = useState('')
+  const [write, setWrite] = useState({ status: 'idle' })
+  const [reconciliation, setReconciliation] = useState({ status: 'idle' })
+  const lock = useRef(false)
+  const record = assignment.status === 'ready' ? assignment.data : null
+  const reconciliationAttemptsMatch = reconciliation.status === 'pending' &&
+    assignment.attempt === reconciliation.assignmentAttempt && submissions.attempt === reconciliation.submissionAttempt
+  const reconciliationFailed = reconciliationAttemptsMatch &&
+    (assignment.status === 'error' || submissions.status === 'error')
+  const reconciliationComplete = reconciliationAttemptsMatch &&
+    assignment.status === 'ready' && submissions.status === 'ready'
+  const reconciliationLoading = reconciliation.status === 'pending' && !reconciliationFailed && !reconciliationComplete
+  const blocked = write.status === 'pending' || write.status === 'uncertain' ||
+    reconciliationLoading || reconciliationFailed
+
+  function retryReconciliation() {
+    setReconciliation({ status: 'pending',
+      assignmentAttempt: (assignment.attempt ?? 0) + 1,
+      submissionAttempt: (submissions.attempt ?? 0) + 1 })
+    assignment.retry()
+    submissions.retry()
+  }
+
+  async function mutate(work, onSuccess) {
+    if (lock.current || blocked) return
+    lock.current = true
+    setWrite({ status: 'pending' })
+    try {
+      const result = await work()
+      setWrite({ status: 'idle' })
+      onSuccess(result)
+    } catch (error) {
+      setWrite(error?.definitive ? { status: 'error', message: writeMessage(error) }
+        : { status: 'uncertain', message: 'The write outcome is unconfirmed. No automatic retry was made. Reload the assignment and verify its current state before trying another change.' })
+    } finally {
+      lock.current = false
+    }
+  }
+
+  function refreshAfterEdit(updated, error) {
+    lock.current = false
+    if (error) {
+      if (error?.definitive) {
+        setWrite({ status: 'error', message: writeMessage(error) })
+        if (error.status === 409) {
+          retryReconciliation()
+        } else {
+          setReconciliation({ status: 'idle' })
+        }
+      } else {
+        setWrite({ status: 'uncertain', message: 'The write outcome is unconfirmed. No automatic retry was made. Reload the assignment and verify its current state before trying another change.' })
+      }
+      return
+    }
+    setWrite({ status: 'idle' })
+    assignment.retry()
+    submissions.retry()
+  }
+
+  function beginEdit() {
+    if (lock.current || blocked) return false
+    lock.current = true
+    setWrite({ status: 'pending' })
+    return true
+  }
+
+  async function confirmArchive() {
+    const clean = reason.trim()
+    if (!clean || clean.length > 180) {
+      setReasonError('Enter an archive reason between 1 and 180 characters.')
+      return
+    }
+    await mutate(() => archiveAssignment(id, clean), () => navigate('/teacher/assignments', { replace: true }))
+  }
+
+  if (assignment.status === 'loading') return reconciliationLoading ? (
+    <section className="max-w-4xl space-y-4">
+      {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
+      <LoadingState label="Refreshing assignment and submissions…" page />
+    </section>
+  ) : <LoadingState label="Loading assignment…" page />
+  if (assignment.status === 'error') return <section className="max-w-4xl space-y-4">
+    {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
+    {reconciliationFailed && <p role="alert" className="text-sm text-error">The assignment could not be reconciled. Editing remains blocked until both assignment and submission data refresh successfully.</p>}
+    <TeacherReadError resource="assignment" error={assignment.error}
+      onRetry={reconciliationFailed ? retryReconciliation : assignment.retry}
+      retryLabel={reconciliationFailed ? 'Retry reconciliation' : undefined} />
+  </section>
+  if (!record) return null
+
+  const submissionsKnown = submissions.status === 'ready'
+  const rows = submissionsKnown ? submissions.data : []
+  const hasSubmissions = rows.length > 0
+
+  return (
+    <section aria-labelledby="teacher-assignment-detail-heading" className="min-w-0 max-w-5xl space-y-6">
+      <header className="space-y-2">
+        <Link className="text-sm font-medium text-scholar-teal underline" to="/teacher/assignments">Back to assignments</Link>
+        <h1 id="teacher-assignment-detail-heading" className="break-words text-3xl font-semibold">{record.title}</h1>
+        <p className="text-sm text-accessible-muted">{record.status === 'published' ? 'Published' : 'Draft'} · Due {record.dueDate} · Maximum marks {record.maxMarks}</p>
+      </header>
+      <p className="whitespace-pre-wrap break-words rounded-card border border-silver-linen bg-porcelain p-4">{record.description}</p>
+      {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
+      {write.status === 'uncertain' && <p role="alert" className="text-sm text-error">{write.message}</p>}
+      {reconciliationFailed && <div className="space-y-2" role="alert">
+        <p className="text-sm text-error">The assignment could not be reconciled. Editing remains blocked until both assignment and submission data refresh successfully.</p>
+      </div>}
+      <div className="flex flex-wrap gap-3">
+        {record.status === 'draft' && <Button onClick={() => setPublishOpen(true)} disabled={blocked}>Publish assignment</Button>}
+        <Button variant="destructive" onClick={() => setArchiveOpen(true)} disabled={blocked}>Archive assignment</Button>
+      </div>
+
+      <AssignmentEditor key={record._id + '/' + record.updatedAt + '/' + assignment.attempt + '/' + submissions.attempt} assignment={record} submissionsKnown={submissionsKnown}
+        hasSubmissions={hasSubmissions} blocked={blocked} onBegin={beginEdit} onSaved={refreshAfterEdit} />
+
+      <section aria-labelledby="assignment-submissions-heading" className="space-y-3">
+        <h2 id="assignment-submissions-heading" className="text-xl font-semibold">Student submissions</h2>
+        {submissions.status === 'loading' ? <LoadingState label="Loading submissions…" /> : submissions.status === 'error' ?
+          <TeacherReadError resource="assignment submissions" error={submissions.error}
+            onRetry={reconciliationFailed ? retryReconciliation : submissions.retry}
+            retryLabel={reconciliationFailed ? 'Retry reconciliation' : undefined} /> : rows.length === 0 ?
+          <EmptyState title="No active submissions" description="No active submissions are visible. Archived historical submissions may still restrict maximum marks; the server enforces that rule." /> :
+            <div className="grid min-w-0 gap-4">
+              {rows.map((submission) => (
+                <article key={submission._id} className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4">
+                  <h3 className="break-words text-lg font-semibold">{submission.studentId.name}</h3>
+                  <p className="text-sm">{submission.isLate ? 'Submitted late' : 'Submitted on time'}</p>
+                  <p className="whitespace-pre-wrap break-words">{submission.text}</p>
+                  {submission.marks === undefined ? <p className="text-sm text-accessible-muted">Not graded</p> :
+                    <p className="text-sm">Marks: {submission.marks} / {record.maxMarks}</p>}
+                  {submission.feedback !== undefined && <p className="whitespace-pre-wrap break-words text-sm">Feedback: {submission.feedback}</p>}
+                </article>
+              ))}
+            </div>}
+      </section>
+
+      <Modal open={publishOpen} onClose={() => setPublishOpen(false)} title="Publish assignment?"
+        description="Eligible students in this section will be notified. This assignment cannot be returned to Draft after submissions exist."
+        dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
+        footer={<>
+          <Button variant="outline" disabled={write.status === 'pending'} onClick={() => setPublishOpen(false)}>Cancel</Button>
+          <Button loading={write.status === 'pending'} onClick={() => void mutate(() => updateAssignment(id, { status: 'published' }), () => {
+            setPublishOpen(false); assignment.retry(); submissions.retry()
+          })}>Confirm publish</Button>
+        </>}>
+        <p className="text-sm">The server sends the publication notification when the status changes.</p>
+      </Modal>
+
+      <Modal open={archiveOpen} onClose={() => setArchiveOpen(false)} title="Archive assignment?"
+        description="This removes the assignment from active assignment lists. Archival cannot be undone here."
+        dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
+        footer={<>
+          <Button variant="outline" disabled={write.status === 'pending'} onClick={() => setArchiveOpen(false)}>Cancel</Button>
+          <Button variant="destructive" loading={write.status === 'pending'} onClick={() => void confirmArchive()}>Confirm archive</Button>
+        </>}>
+        <Input label="Archive reason" value={reason} onChange={(event) => { setReason(event.target.value); setReasonError('') }}
+          maxLength={180} required disabled={write.status === 'pending'} error={reasonError} />
+      </Modal>
+    </section>
+  )
+}
+
+export default function AssignmentDetailsPage() {
+  const { id } = useParams()
+  const teacherId = useSelector((state) => state.auth.user?.id)
+  return <AssignmentDetails key={`${teacherId ?? 'no-teacher'}/${id}`} id={id} />
+}

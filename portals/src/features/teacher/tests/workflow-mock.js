@@ -3,6 +3,8 @@ import { apiBase, dashboardHeading, logIn, portalOrigin } from '../../../../e2e/
 import { workflowFixtures as f, workflowFailure, workflowSuccess } from './response-fixtures.js'
 import { attendanceStatuses, isAttendanceRevision, isCalendarDate, todayIST } from '../attendance-data.js'
 
+const id = (number) => number.toString(16).padStart(24, '0')
+
 export const fixtureDate = todayIST(Date.now() - 86400000)
 export const fixtureScope = { classId: f.classId, sectionId: f.cedar._id, subjectId: f.science._id, date: fixtureDate, period: 1 }
 const base = new URL(apiBase)
@@ -10,9 +12,12 @@ const paths = new Map([
   ['/teacher/classes', 'classes'], ['/public/classes', 'classNames'], ['/teacher/attendance', 'attendance'],
   ['/teacher/attendance/bulk', 'bulk'], ['/teacher/timetable', 'timetable'],
   ['/teacher/class-teacher-sections', 'classTeacherSections'],
+  ['/teacher/assignments', 'assignments'],
 ])
 const rosterPath = /^\/teacher\/classes\/([a-f0-9]{24})\/students$/
 const correctionPath = /^\/teacher\/attendance\/([a-f0-9]{24})$/
+const assignmentPath = /^\/teacher\/assignments\/([a-f0-9]{24})$/
+const assignmentSubmissionsPath = /^\/teacher\/assignments\/([a-f0-9]{24})\/submissions$/
 const headers = {
   'Access-Control-Allow-Origin': portalOrigin,
   'Access-Control-Allow-Headers': 'Authorization, Content-Type',
@@ -22,7 +27,8 @@ const headers = {
 function match(url) {
   if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname + '/')) return null
   const path = url.pathname.slice(base.pathname.length)
-  return paths.get(path) ?? (rosterPath.test(path) ? 'roster' : correctionPath.test(path) ? 'correction' : null)
+  return paths.get(path) ?? (rosterPath.test(path) ? 'roster' : correctionPath.test(path) ? 'correction'
+    : assignmentSubmissionsPath.test(path) ? 'assignmentSubmissions' : assignmentPath.test(path) ? 'assignment' : null)
 }
 
 export const test = authTest.extend({
@@ -37,6 +43,7 @@ export const test = authTest.extend({
     const state = {
       records: [], allocations: f.allocations,
       dailySections: [{ ...f.cedar, classId: f.classNames[0], sessionId: f.sessionId }],
+      assignments: [f.assignment()], submissions: [], notifications: [], failNextAssignmentCreate: false,
     }
     let nextId = 100
     const dailySections = (actorId) => actorId === f.teacherId ? state.dailySections : []
@@ -104,6 +111,51 @@ export const test = authTest.extend({
         return workflowSuccess(updated)
       },
       timetable: ({ actorId }) => workflowSuccess(f.timetable.map((row) => ({ ...row, teacherId: actorId }))),
+      assignments: ({ method, query, body, actorId }) => {
+        if (method === 'GET') {
+          const page = Number(query.page ?? 1)
+          const limit = Number(query.limit ?? 25)
+          const rows = state.assignments.filter((row) => !row.archived).slice((page - 1) * limit, page * limit)
+          const total = state.assignments.filter((row) => !row.archived).length
+          return { status: 200, body: { success: true, message: 'OK', data: rows,
+            pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } } }
+        }
+        if (method !== 'POST') return workflowFailure(405, 'INVALID')
+        if (state.failNextAssignmentCreate) return 'network-failure'
+        const row = f.assignment({ ...body, _id: id(nextId++), teacherId: actorId })
+        state.assignments = [row, ...state.assignments]
+        if (row.status === 'published') state.notifications.push(row._id)
+        return workflowSuccess(row, 201)
+      },
+      assignment: ({ method, path, body, actorId }) => {
+        const rowId = assignmentPath.exec(path)[1]
+        const row = state.assignments.find((item) => item._id === rowId && !item.archived)
+        if (!row) return workflowFailure(404, 'NOT_FOUND')
+        if (method === 'GET') return workflowSuccess(row)
+        if (row.teacherId !== actorId) return workflowFailure(403, 'FORBIDDEN')
+        if (method === 'PATCH') {
+          if (state.submissions.some((item) => item.assignmentId === rowId) &&
+              ((body.maxMarks !== undefined && body.maxMarks !== row.maxMarks) || body.status === 'draft')) return workflowFailure(409, 'CONFLICT')
+          const previousStatus = row.status
+          Object.assign(row, body, { updatedAt: '2026-08-03T00:00:00.000Z' })
+          if (previousStatus !== 'published' && row.status === 'published') state.notifications.push(rowId)
+          return workflowSuccess(row)
+        }
+        if (method === 'DELETE') {
+          row.archived = true
+          row.archiveReason = body.reason
+          return workflowSuccess(row)
+        }
+        return workflowFailure(405, 'INVALID')
+      },
+      assignmentSubmissions: ({ path, actorId }) => {
+        const rowId = assignmentSubmissionsPath.exec(path)[1]
+        const row = state.assignments.find((item) => item._id === rowId && !item.archived)
+        if (!row) return workflowFailure(404, 'NOT_FOUND')
+        if (row.teacherId !== actorId || !state.allocations.some(({ sectionId, subjectId }) =>
+          sectionId._id === row.sectionId && subjectId._id === row.subjectId)) return workflowFailure(403, 'FORBIDDEN')
+        return workflowSuccess(state.submissions.filter((item) => item.assignmentId === rowId && !item.archived))
+      },
     }
 
     page.on('response', (response) => {
@@ -119,13 +171,16 @@ export const test = authTest.extend({
       const key = match(url)
       const method = request.method()
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers })
-      expect(method).toBe(key === 'bulk' ? 'POST' : key === 'correction' ? 'PATCH' : 'GET')
+      const methods = { bulk: ['POST'], correction: ['PATCH'], assignments: ['GET', 'POST'],
+        assignment: ['GET', 'PATCH', 'DELETE'], assignmentSubmissions: ['GET'] }
+      expect(methods[key] ?? ['GET']).toContain(method)
       const session = await issuedSession
       expect(Boolean(session?.accessToken) && await request.headerValue('authorization') === `Bearer ${session.accessToken}`).toBe(true)
       expect(session?.user?.role).toBe('teacher')
       const query = Object.fromEntries(url.searchParams)
       expect([...url.searchParams.keys()].sort()).toEqual(key === 'roster'
-        ? query.mode === 'daily' ? ['mode', 'sectionId'] : ['sectionId', 'subjectId'] : [])
+        ? query.mode === 'daily' ? ['mode', 'sectionId'] : ['sectionId', 'subjectId']
+        : key === 'assignments' && method === 'GET' ? ['limit', 'page'] : [])
       const done = Promise.withResolvers()
       active.add(done.promise)
       const call = { key, method, actorId: session.user._id, path: url.pathname.slice(base.pathname.length), query, body: method !== 'GET' ? request.postDataJSON() : undefined, settled: done.promise }

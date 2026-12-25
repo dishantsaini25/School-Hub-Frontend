@@ -67,9 +67,30 @@ const students = [
 const sessionId = id(30)
 const teacherId = id(6)
 const otherTeacherId = id(14)
+const assignmentId = id(80)
+const submissionId = id(81)
+
+function assignment(values = {}) {
+  return {
+    _id: assignmentId, sectionId: cedar._id, subjectId: science._id, teacherId,
+    title: 'Example science task', description: 'Synthetic assignment description', maxMarks: 100,
+    dueDate: '2026-12-20', status: 'draft', archived: false,
+    createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+    ...values,
+  }
+}
+
+function submission(values = {}) {
+  return {
+    _id: submissionId, assignmentId, studentId: { _id: students[0]._id, name: students[0].name }, text: 'Synthetic submitted work', isLate: false,
+    archived: false, createdAt: '2026-08-02T00:00:00.000Z', updatedAt: '2026-08-02T00:00:00.000Z',
+    ...values,
+  }
+}
 
 export const workflowFixtures = {
   classId, otherClassId, cedar, maple, birch, science, mathematics, history, students, sessionId, teacherId, otherTeacherId,
+  assignmentId, submissionId, assignment, submission,
   allocations: [...assigned, allocation(13, birch, history)],
   classNames: [{ _id: classId, name: 'Example Grade A' }, { _id: otherClassId, name: 'Example Grade B' }],
   roster(sectionId) {
