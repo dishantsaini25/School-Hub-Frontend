@@ -6,6 +6,7 @@ import { navigation } from '../../shared/config/navigation.js'
 import RoleRoute from '../../shared/components/common/RoleRoute.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
 import ProfilePage from './pages/ProfilePage.jsx'
+import AssignmentsPage from './pages/AssignmentsPage.jsx'
 
 export default function StudentRoutes() {
   return (
@@ -15,6 +16,7 @@ export default function StudentRoutes() {
         {navigation.student.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
           <Route key={path} path={path} element={path === 'profile'
             ? <ProfilePage />
+            : path === 'assignments' ? <AssignmentsPage />
             : <WorkflowPlaceholder title={label} />}
           />
         ))}
