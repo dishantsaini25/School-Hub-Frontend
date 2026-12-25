@@ -137,7 +137,9 @@ function Collection({ owner, kind }) {
     } catch (error) {
       const current = error?.definitive ? null : {
         ...operation, pending: false,
-        finding: isMedia && mode === 'create' ? 'The upload may have completed. Review the catalog before starting another upload.' : 'The change may have committed.',
+        finding: isMedia && mode === 'create'
+          ? 'The upload outcome could not be confirmed. A missing Media catalog record does not mean the provider upload failed. Reconcile the previous attempt before uploading the same file again.'
+          : 'The change may have committed.',
       }
       setOperation(operationKey, current)
       if (mounted.current) {

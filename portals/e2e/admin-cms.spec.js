@@ -42,8 +42,8 @@ async function receiver({ uncertain = false } = {}) {
         authorized: /^Bearer [^\s]+$/.test(req.headers.authorization ?? ''),
       })
       const row = { _id: mediaId, url: 'https://fixture.invalid/synthetic.png', archived: false }
-      media.push(row)
       if (uncertain) { req.socket.destroy(); return }
+      media.push(row)
       res.writeHead(201, { 'Content-Type': 'application/json' })
         .end(JSON.stringify(success({ ...row, publicId: 'fixture/synthetic' })))
     } catch {
@@ -71,23 +71,40 @@ for (const uncertain of [false, true]) {
       const fixture = await receiver({ uncertain })
       try {
         await signIn(page, mock)
-        await page.route(`${apiBase}/admin/media/catalog?*`, (route) => route.fulfill({ json: success(fixture.media, true) }))
+        let catalogReads = 0
+        await page.route(`${apiBase}/admin/media/catalog?*`, (route) => {
+          catalogReads += 1
+          return route.fulfill({ json: success(fixture.media, true) })
+        })
         // Continue the browser's native request, including its original body,
         // to the test-owned receiver. The test never fetches or reconstructs it.
         await page.route(`${apiBase}/admin/media`, (route) => route.request().method() === 'POST'
           ? route.continue({ url: fixture.url }) : route.fallback())
         await page.goto('/admin/cms/media')
+        const emptyCatalog = page.getByRole('heading', { name: 'No results' })
+        await expect(emptyCatalog).toBeVisible()
+        const initialReads = catalogReads
         await page.getByRole('button', { name: 'Upload image' }).click()
         await page.getByLabel('Image file').setInputFiles({ name: 'synthetic.png', mimeType: 'image/png', buffer: image })
         const upload = page.getByRole('dialog').getByRole('button', { name: 'Upload', exact: true })
         await upload.click()
         if (uncertain) {
-          await expect(page.getByText('Outcome unconfirmed.', { exact: true })).toBeVisible()
+          const dialog = page.getByRole('dialog')
+          await expect(dialog.getByText('Outcome unconfirmed.', { exact: true })).toBeVisible()
+          await expect(dialog.getByText(
+            'The upload outcome could not be confirmed. A missing Media catalog record does not mean the provider upload failed. Reconcile the previous attempt before uploading the same file again.',
+          )).toBeVisible()
+          await expect.poll(() => catalogReads).toBeGreaterThan(initialReads)
+          await expect(emptyCatalog).toBeVisible()
+          await expect(upload).toBeDisabled()
+          await dialog.getByRole('checkbox').check()
+          await expect(upload).toBeEnabled()
+          await dialog.getByRole('checkbox').uncheck()
           await expect(upload).toBeDisabled()
         } else {
           await expect(page.getByText('Image uploaded.', { exact: true })).toBeVisible()
+          await expect(page.getByRole('cell', { name: 'https://fixture.invalid/synthetic.png' })).toBeVisible()
         }
-        await expect(page.getByRole('cell', { name: 'https://fixture.invalid/synthetic.png' })).toBeVisible()
         expect(fixture.received).toEqual([{
           boundary: true, fields: ['file'], name: 'synthetic.png', type: 'image/png', matches: true, authorized: true,
         }])
