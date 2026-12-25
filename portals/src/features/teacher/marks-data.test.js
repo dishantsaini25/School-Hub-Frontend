@@ -48,3 +48,20 @@ test('never retries records already confirmed by the original bulk response', ()
   assert.deepEqual(result.retryable, [{ studentId: roster[1]._id, marksObtained: 70, isAbsent: false }])
 })
 
+test('accepts successive batches of at most 100 from a roster larger than 100', () => {
+  const largeRoster = Array.from({ length: 101 }, (_, index) => ({
+    _id: (1000 + index).toString(16).padStart(24, '0'), name: `Synthetic learner ${index + 1}`, rollNo: String(index + 1),
+  }))
+  const firstValues = Object.fromEntries(largeRoster.slice(0, 100).map((student) => [student._id, { marks: '50', isAbsent: false }]))
+  const first = validateMarkEntries(exam, largeRoster, firstValues, [])
+  assert.equal(first.entries.length, 100)
+
+  const firstRecords = first.entries.map((entry, index) => f.mark({
+    _id: (2000 + index).toString(16).padStart(24, '0'), examId: exam._id, studentId: entry.studentId,
+    marksObtained: entry.marksObtained, isAbsent: entry.isAbsent,
+  }))
+  const nextValues = { [largeRoster[100]._id]: { marks: '60', isAbsent: false } }
+  const second = validateMarkEntries(exam, largeRoster, nextValues, firstRecords)
+  assert.deepEqual(second.entries, [{ studentId: largeRoster[100]._id, marksObtained: 60, isAbsent: false }])
+})
+

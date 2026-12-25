@@ -32,6 +32,83 @@ export function parseAssignment(row) {
   return row
 }
 
+function sameAssignmentFields(row, expected, actorId) {
+  return row.teacherId === actorId && row.sectionId === expected.sectionId && row.subjectId === expected.subjectId &&
+    row.title === expected.title && row.description === expected.description && row.maxMarks === expected.maxMarks &&
+    row.dueDate === expected.dueDate && row.status === expected.status
+}
+
+export function validateCreatedAssignment(data, payload, actorId) {
+  const row = parseAssignment(data)
+  if (!isId(actorId) || row.archived !== false || !sameAssignmentFields(row, payload, actorId)) invalidResponse()
+  return row
+}
+
+export function validateUpdatedAssignment(data, original, payload, actorId) {
+  const row = parseAssignment(data)
+  const expected = { ...original, ...payload }
+  if (!isId(actorId) || row._id !== original._id || original.teacherId !== actorId || row.archived !== false ||
+      !sameAssignmentFields(row, expected, actorId)) invalidResponse()
+  return row
+}
+
+export function validateArchivedAssignment(data, original, reason, actorId) {
+  const row = parseAssignment(data)
+  if (!isId(actorId) || row._id !== original._id || original.teacherId !== actorId || row.teacherId !== actorId ||
+      row.sectionId !== original.sectionId || row.subjectId !== original.subjectId || row.title !== original.title ||
+      row.description !== original.description || row.maxMarks !== original.maxMarks || row.dueDate !== original.dueDate ||
+      row.status !== original.status || row.archived !== true || row.archiveReason !== reason) invalidResponse()
+  return row
+}
+
+const recoveryPrefix = 'schoolhub.teacher.assignment-create-recovery.v1:'
+
+export function assignmentCreateRecoveryKey(actorId) {
+  return `${recoveryPrefix}${actorId}`
+}
+
+export function readAssignmentCreateRecovery(actorId, storage) {
+  if (!isId(actorId)) return { kind: 'unavailable' }
+  try {
+    storage ??= globalThis.localStorage
+    if (!storage) return { kind: 'unavailable' }
+    const raw = storage.getItem(assignmentCreateRecoveryKey(actorId))
+    if (raw === null) return null
+    const marker = JSON.parse(raw)
+    if (marker?.version !== 1 || marker.teacherId !== actorId || !Number.isSafeInteger(marker.startedAt)) {
+      return { kind: 'unavailable' }
+    }
+    return { kind: 'unresolved', marker, requiredAttempt: null, reconciled: false }
+  } catch {
+    return { kind: 'unavailable' }
+  }
+}
+
+export function persistAssignmentCreateRecovery(actorId, storage) {
+  if (!isId(actorId)) throw new ApiError('RECOVERY_REQUIRED')
+  const marker = { version: 1, teacherId: actorId, startedAt: Date.now() }
+  try {
+    storage ??= globalThis.localStorage
+    if (!storage) throw new ApiError('RECOVERY_REQUIRED')
+    storage.setItem(assignmentCreateRecoveryKey(actorId), JSON.stringify(marker))
+  } catch {
+    throw new ApiError('RECOVERY_REQUIRED')
+  }
+  return marker
+}
+
+export function clearAssignmentCreateRecovery(actorId, storage) {
+  if (!isId(actorId)) return false
+  try {
+    storage ??= globalThis.localStorage
+    if (!storage) return false
+    storage.removeItem(assignmentCreateRecoveryKey(actorId))
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function parseAssignmentPage(response) {
   const pagination = response?.pagination
   if (!Array.isArray(response?.data) || !isRecord(pagination) ||

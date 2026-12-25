@@ -49,7 +49,7 @@ export const test = authTest.extend({
       dailySections: [{ ...f.cedar, classId: f.classNames[0], sessionId: f.sessionId }],
       assignments: [f.assignment()], submissions: [], notifications: [], failNextAssignmentCreate: false,
       exams: [f.exam()], marks: [], failNextGradeAfterWrite: false, failNextMarksBulkAfterWrite: false,
-      failNextMarkCorrectionAfterWrite: false,
+      failNextMarkCorrectionAfterWrite: false, rosters: {},
     }
     let nextId = 100
     const dailySections = (actorId) => actorId === f.teacherId ? state.dailySections : []
@@ -64,7 +64,8 @@ export const test = authTest.extend({
     const authorized = (row, actorId) => row.period === 0
       ? dailySections(actorId).some(({ _id }) => _id === row.sectionId)
       : subjectAuthority(row.sectionId, row.subjectId)
-    const eligible = (sectionId, studentId) => f.roster(sectionId).some((row) => row.studentId._id === studentId)
+    const rosterFor = (sectionId) => state.rosters[sectionId] ?? f.roster(sectionId)
+    const eligible = (sectionId, studentId) => rosterFor(sectionId).some((row) => row.studentId._id === studentId)
     const validDate = (date) => isCalendarDate(date) && date <= todayIST() && date >= todayIST(Date.now() - 30 * 86400000)
     const replies = {
       classes: ({ actorId }) => workflowSuccess(allocationsFor(actorId)),
@@ -79,7 +80,7 @@ export const test = authTest.extend({
           ? dailySections(actorId).some(({ _id, classId: subjectClass }) => _id === query.sectionId && subjectClass._id === classId)
           : allocationsFor(actorId).some(({ sectionId, subjectId }) =>
             sectionId.classId === classId && sectionId._id === query.sectionId && subjectId._id === query.subjectId)
-        return allowed ? workflowSuccess(f.roster(query.sectionId)) : workflowFailure(403, 'FORBIDDEN')
+        return allowed ? workflowSuccess(rosterFor(query.sectionId)) : workflowFailure(403, 'FORBIDDEN')
       },
       attendance: ({ actorId }) => workflowSuccess(state.records
         .filter((row) => row.markedBy === actorId && !row.archived && authorized(row, actorId))

@@ -52,6 +52,70 @@ test('requires confirmation for create-as-published and sends one publication re
   expect(workflow.state.notifications).toHaveLength(1)
 })
 
+test('reload during unresolved published creation retains a teacher-scoped recovery guard', async ({ page, workflow }) => {
+  const original = workflow.replies.assignments
+  const hold = workflow.hold((call) => original(call))
+  workflow.replies.assignments = (call) => call.method === 'POST' ? hold.reply(call) : original(call)
+  try {
+    await openAssignments(page)
+    await fillAssignment(page, { status: 'published' })
+    await page.getByRole('button', { name: 'Create and publish', exact: true }).click()
+    await page.getByRole('button', { name: 'Confirm publish', exact: true }).click()
+    await hold.started
+    const markerKey = await page.evaluate(() => Object.keys(globalThis.localStorage).find((key) =>
+      key.startsWith('schoolhub.teacher.assignment-create-recovery.v1:')))
+    expect(markerKey).toContain(f.teacherId)
+
+    await page.reload()
+    await expect(page.getByText(/A previous creation request may still have succeeded/)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeDisabled()
+    expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
+
+    await page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' }).click()
+    await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeEnabled()
+    expect(await page.evaluate((key) => globalThis.localStorage.getItem(key), markerKey)).toBeNull()
+  } finally {
+    hold.release()
+  }
+})
+
+test('failed assignment-list reconciliation retains the create guard until refresh and acknowledgement', async ({ page, workflow }) => {
+  const original = workflow.replies.assignments
+  let failReconciliation = false
+  workflow.replies.assignments = (call) => {
+    if (call.method === 'POST') return 'network-failure'
+    if (failReconciliation) { failReconciliation = false; return workflowFailure(500, 'INTERNAL') }
+    return original(call)
+  }
+  await openAssignments(page)
+  failReconciliation = true
+  await fillAssignment(page)
+  await page.getByRole('button', { name: 'Create draft', exact: true }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Creation remains blocked until the authorized assignment list refreshes successfully' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeDisabled()
+  expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
+  await page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' }).click()
+  await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeEnabled()
+})
+
+test('a create response with the wrong owner is not accepted as success and keeps recovery guarded', async ({ page, workflow }) => {
+  const original = workflow.replies.assignments
+  workflow.replies.assignments = (call) => call.method === 'POST'
+    ? workflowSuccess(f.assignment({ status: 'draft', teacherId: f.otherTeacherId }))
+    : original(call)
+  await openAssignments(page)
+  await fillAssignment(page)
+  await page.getByRole('button', { name: 'Create draft', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Assignments', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeDisabled()
+  expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
+})
+
 test('lists assignments with pagination and opens the selected details page', async ({ page, workflow }) => {
   workflow.state.assignments = Array.from({ length: 26 }, (_, index) => f.assignment({
     _id: id(100 + index), title: `Synthetic assignment ${index + 1}`,
@@ -151,7 +215,7 @@ test('does not automatically replay a create whose network outcome is unknown', 
   workflow.state.failNextAssignmentCreate = true
   await fillAssignment(page)
   await page.getByRole('button', { name: 'Create draft', exact: true }).click()
-  await expect(page.getByText(/The save outcome is unconfirmed\. No automatic retry was made\./)).toBeVisible()
+  await expect(page.getByText(/A previous creation request may still have succeeded/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeDisabled()
   expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
 })
@@ -224,7 +288,7 @@ test('after an uncertain create, reload waits for a successful authorized assign
   workflow.state.failNextAssignmentCreate = true
   await fillAssignment(page)
   await page.getByRole('button', { name: 'Create draft', exact: true }).click()
-  await expect(page.getByText(/The save outcome is unconfirmed\. No automatic retry was made\./)).toBeVisible()
+  await expect(page.getByText(/A previous creation request may still have succeeded/)).toBeVisible()
 
   const originalRead = workflow.replies.assignments
   const heldRead = workflow.hold(originalRead)
@@ -236,8 +300,11 @@ test('after an uncertain create, reload waits for a successful authorized assign
   expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
 
   heldRead.release()
+  await expect(page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' }).click()
   await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeEnabled()
-  expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'GET')).toHaveLength(2)
+  expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'GET').length).toBeGreaterThanOrEqual(2)
   expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
 })
 
@@ -246,13 +313,12 @@ test('after reload, a failed assignments reconciliation keeps creation blocked u
   workflow.state.failNextAssignmentCreate = true
   await fillAssignment(page)
   await page.getByRole('button', { name: 'Create draft', exact: true }).click()
-  await expect(page.getByText(/The save outcome is unconfirmed\. No automatic retry was made\./)).toBeVisible()
+  await expect(page.getByText(/A previous creation request may still have succeeded/)).toBeVisible()
 
   const originalRead = workflow.replies.assignments
-  let failNextRead = true
+  let failReconciliation = true
   workflow.replies.assignments = (call) => {
-    if (call.method === 'GET' && failNextRead) {
-      failNextRead = false
+    if (call.method === 'GET' && failReconciliation) {
       return workflowFailure(500, 'INTERNAL')
     }
     return originalRead(call)
@@ -260,7 +326,11 @@ test('after reload, a failed assignments reconciliation keeps creation blocked u
   await page.reload()
   await expect(page.getByText(/Creation remains blocked until the authorized assignment list refreshes successfully\./)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toHaveCount(0)
+  failReconciliation = false
   await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'I reviewed the assignments list; allow another creation' }).click()
   await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeEnabled()
   expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
 })
@@ -281,6 +351,26 @@ test('grades a submission with zero marks and reconciles the saved result withou
   expect(gradingCalls).toHaveLength(1)
   expect(gradingCalls[0].body).toEqual({ marks: 0, feedback: 'Keep practising this topic.' })
   expect(workflow.state.submissions[0]).toMatchObject({ marks: 0, feedback: 'Keep practising this topic.' })
+})
+
+test('allocation revocation hides cached submission details and grade controls after a denied fresh read', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await expect(page.getByText('Synthetic submitted work')).toBeVisible()
+  await expect(page.getByLabel(`Marks for ${f.students[0].name}`)).toBeVisible()
+
+  workflow.replies.assignmentSubmissions = () => workflowFailure(403, 'FORBIDDEN')
+  workflow.replies.submission = 'network-failure'
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('80')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Review completed.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByText('Protected submission details are hidden until an authorized submissions read succeeds.')).toBeVisible()
+  await expect(page.getByText('Synthetic submitted work')).toBeHidden()
+  await expect(page.getByRole('heading', { name: f.students[0].name, exact: true })).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Retry grading' })).toBeHidden()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
 })
 
 test('validates grading fields and never offers grading for a saved zero mark', async ({ page, workflow }) => {
@@ -392,7 +482,7 @@ test('keeps the unresolved warning when reconciliation removes the submission fr
   await page.getByLabel(`Marks for ${f.students[0].name}`).fill('45')
   await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Needs another pass.')
   await page.getByRole('button', { name: 'Save grade' }).click()
-  await expect(page.getByRole('alert').filter({ hasText: 'is unresolved, but that submission is no longer' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'A grading outcome remains unresolved, but the submission is no longer in the active authorized list' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Retry grading' })).toHaveCount(0)
   expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
 })

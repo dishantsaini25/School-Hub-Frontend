@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { changedAssignmentFields, isAssignmentDate, parseAssignment, parseAssignmentPage, parseAssignmentSubmissions, validateAssignmentFields } from './assignment-data.js'
+import {
+  changedAssignmentFields, clearAssignmentCreateRecovery, isAssignmentDate, parseAssignment, parseAssignmentPage,
+  parseAssignmentSubmissions, persistAssignmentCreateRecovery, readAssignmentCreateRecovery, validateArchivedAssignment,
+  validateCreatedAssignment, validateUpdatedAssignment, validateAssignmentFields,
+} from './assignment-data.js'
 import { workflowFixtures as f } from './tests/response-fixtures.js'
 
 test('assignment form validation matches create and patch field constraints', () => {
@@ -37,3 +41,47 @@ test('patch generation includes only changed editable fields', () => {
   const current = f.assignment()
   assert.deepEqual(changedAssignmentFields(current, { ...current, title: 'Updated title', maxMarks: '100' }), { title: 'Updated title' })
 })
+
+test('assignment mutation responses must match expected identity, fields and lifecycle', () => {
+  const current = f.assignment()
+  const created = f.assignment({ _id: id(90), status: 'published' })
+  const createPayload = { sectionId: created.sectionId, subjectId: created.subjectId, teacherId: f.teacherId,
+    title: created.title, description: created.description, maxMarks: created.maxMarks, dueDate: created.dueDate, status: created.status }
+  assert.deepEqual(validateCreatedAssignment(created, createPayload, f.teacherId), created)
+  assert.throws(() => validateCreatedAssignment({ ...created, teacherId: f.otherTeacherId }, createPayload, f.teacherId),
+    { code: 'INVALID_RESPONSE' })
+
+  const updatePayload = { title: 'Updated title' }
+  assert.deepEqual(validateUpdatedAssignment({ ...current, ...updatePayload }, current, updatePayload, f.teacherId),
+    { ...current, ...updatePayload })
+  assert.throws(() => validateUpdatedAssignment({ ...current, _id: id(92), ...updatePayload }, current, updatePayload, f.teacherId),
+    { code: 'INVALID_RESPONSE' })
+  assert.throws(() => validateUpdatedAssignment({ ...current, status: 'draft' }, current, { status: 'published' }, f.teacherId),
+    { code: 'INVALID_RESPONSE' })
+
+  const archived = { ...current, archived: true, archiveReason: 'Duplicate record' }
+  assert.deepEqual(validateArchivedAssignment(archived, current, 'Duplicate record', f.teacherId), archived)
+  assert.throws(() => validateArchivedAssignment({ ...archived, archived: false }, current, 'Duplicate record', f.teacherId),
+    { code: 'INVALID_RESPONSE' })
+  assert.throws(() => validateArchivedAssignment({ ...archived, _id: id(93) }, current, 'Duplicate record', f.teacherId),
+    { code: 'INVALID_RESPONSE' })
+})
+
+test('assignment create recovery markers are actor-scoped and remain until explicit removal', () => {
+  const values = new Map()
+  const storage = {
+    getItem(key) { return values.get(key) ?? null },
+    setItem(key, value) { values.set(key, value) },
+    removeItem(key) { values.delete(key) },
+  }
+  assert.equal(readAssignmentCreateRecovery(f.teacherId, storage), null)
+  const marker = persistAssignmentCreateRecovery(f.teacherId, storage)
+  assert.deepEqual(readAssignmentCreateRecovery(f.teacherId, storage), {
+    kind: 'unresolved', marker, requiredAttempt: null, reconciled: false,
+  })
+  assert.equal(readAssignmentCreateRecovery(f.otherTeacherId, storage), null)
+  assert.equal(clearAssignmentCreateRecovery(f.teacherId, storage), true)
+  assert.equal(readAssignmentCreateRecovery(f.teacherId, storage), null)
+})
+
+function id(number) { return number.toString(16).padStart(24, '0') }

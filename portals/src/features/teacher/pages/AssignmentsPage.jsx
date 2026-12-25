@@ -6,7 +6,10 @@ import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { readAssignments, readClasses, createAssignment } from '../api.js'
 import { isId, isRecord } from '../dashboard-data.js'
-import { validateAssignmentFields } from '../assignment-data.js'
+import {
+  clearAssignmentCreateRecovery, persistAssignmentCreateRecovery, readAssignmentCreateRecovery,
+  validateAssignmentFields,
+} from '../assignment-data.js'
 import TeacherReadError from '../components/TeacherReadError.jsx'
 import { useTeacherRead } from '../useTeacherRead.js'
 import { Modal } from '../../../shared/components/ui/index.js'
@@ -20,7 +23,7 @@ function writeMessage(error) {
   return 'The assignment could not be saved.'
 }
 
-function AssignmentCreateForm({ allocations, onCreated }) {
+function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated, onRecoveryStarted, onRecoveryFinished, onRecoveryUncertain }) {
   const [form, setForm] = useState(emptyForm)
   const [errors, setErrors] = useState({})
   const [confirmPublish, setConfirmPublish] = useState(false)
@@ -55,13 +58,21 @@ function AssignmentCreateForm({ allocations, onCreated }) {
     }
     const nextErrors = validateAssignmentFields(values)
     setErrors(nextErrors)
-    if (Object.keys(nextErrors).length || write.status === 'uncertain') return
+    if (Object.keys(nextErrors).length || creationBlocked) return
     if (form.status === 'published') setConfirmPublish(true)
     else void submit(values)
   }
 
   async function submit(values) {
-    if (pending.current || write.status === 'uncertain') return
+    if (pending.current || creationBlocked) return
+    let marker
+    try {
+      marker = persistAssignmentCreateRecovery(actorId)
+      onRecoveryStarted(marker)
+    } catch {
+      setWrite({ status: 'error', message: 'The recovery marker could not be stored, so the assignment was not sent. Check browser storage before trying again.' })
+      return
+    }
     pending.current = true
     setWrite({ status: 'pending' })
     try {
@@ -73,13 +84,22 @@ function AssignmentCreateForm({ allocations, onCreated }) {
         maxMarks: Number(values.maxMarks),
         dueDate: values.dueDate,
         status: values.status,
-      })
+      }, actorId)
+      const cleared = clearAssignmentCreateRecovery(actorId)
+      onRecoveryFinished(marker, cleared)
       setWrite({ status: 'idle' })
       setConfirmPublish(false)
       onCreated(assignment)
     } catch (error) {
-      setWrite(error?.definitive ? { status: 'error', message: writeMessage(error) }
-        : { status: 'uncertain', message: 'The save outcome is unconfirmed. No automatic retry was made. Refresh and inspect the assignment list before starting another creation.' })
+      setConfirmPublish(false)
+      if (error?.definitive) {
+        const cleared = clearAssignmentCreateRecovery(actorId)
+        onRecoveryFinished(marker, cleared)
+        setWrite({ status: 'error', message: writeMessage(error) })
+      } else {
+        setWrite({ status: 'idle' })
+        onRecoveryUncertain(marker)
+      }
     } finally {
       pending.current = false
     }
@@ -92,27 +112,26 @@ function AssignmentCreateForm({ allocations, onCreated }) {
         <form onSubmit={prepare} className="space-y-4">
           <div className="grid min-w-0 gap-4 md:grid-cols-2">
             <Select label="Authorized section and subject" options={options} value={form.allocation} onChange={update('allocation')}
-              placeholder="Select an allocation" required disabled={write.status === 'pending' || write.status === 'uncertain'}
+              placeholder="Select an allocation" required disabled={creationBlocked || write.status === 'pending'}
               error={errors.sectionId} />
             <Input label="Title" value={form.title} onChange={update('title')} maxLength={180} required
-              disabled={write.status === 'pending' || write.status === 'uncertain'} error={errors.title} />
+              disabled={creationBlocked || write.status === 'pending'} error={errors.title} />
             <Input label="Maximum marks" type="number" min="1" max="100000000" step="1" value={form.maxMarks}
-              onChange={update('maxMarks')} required disabled={write.status === 'pending' || write.status === 'uncertain'} error={errors.maxMarks} />
+              onChange={update('maxMarks')} required disabled={creationBlocked || write.status === 'pending'} error={errors.maxMarks} />
             <Input label="Due date" type="date" value={form.dueDate} onChange={update('dueDate')} required
-              disabled={write.status === 'pending' || write.status === 'uncertain'} error={errors.dueDate} />
+              disabled={creationBlocked || write.status === 'pending'} error={errors.dueDate} />
             <Select label="Initial status" options={[{ value: 'draft', label: 'Draft' }, { value: 'published', label: 'Published' }]}
-              value={form.status} onChange={update('status')} disabled={write.status === 'pending' || write.status === 'uncertain'} error={errors.status} />
+              value={form.status} onChange={update('status')} disabled={creationBlocked || write.status === 'pending'} error={errors.status} />
           </div>
           <label className="block space-y-2 text-sm font-semibold text-royal-midnight" htmlFor="assignment-description">
             <span>Description</span>
             <textarea id="assignment-description" className="portal-field min-h-28 w-full" value={form.description}
-              onChange={update('description')} maxLength={2000} required disabled={write.status === 'pending' || write.status === 'uncertain'}
+              onChange={update('description')} maxLength={2000} required disabled={creationBlocked || write.status === 'pending'}
               aria-invalid={Boolean(errors.description)} aria-describedby={errors.description ? 'assignment-description-error' : undefined} />
             {errors.description && <span id="assignment-description-error" className="block font-normal text-error">{errors.description}</span>}
           </label>
           {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
-          {write.status === 'uncertain' && <p role="alert" className="text-sm text-error">{write.message}</p>}
-          <Button type="submit" loading={write.status === 'pending'} disabled={write.status === 'uncertain'}>
+          <Button type="submit" loading={write.status === 'pending'} disabled={creationBlocked || write.status === 'pending'}>
             {form.status === 'published' ? 'Create and publish' : 'Create draft'}
           </Button>
         </form>
@@ -122,8 +141,8 @@ function AssignmentCreateForm({ allocations, onCreated }) {
         description="Eligible students in this section will be notified when the published assignment is created."
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>
-          <Button variant="outline" disabled={write.status === 'pending'} onClick={() => setConfirmPublish(false)}>Cancel</Button>
-          <Button loading={write.status === 'pending'} onClick={() => void submit({ ...form })}>Confirm publish</Button>
+          <Button variant="outline" disabled={creationBlocked || write.status === 'pending'} onClick={() => setConfirmPublish(false)}>Cancel</Button>
+          <Button loading={write.status === 'pending'} disabled={creationBlocked || write.status === 'pending'} onClick={() => void submit({ ...form })}>Confirm publish</Button>
         </>}>
         <p className="text-sm">This creates the assignment as published. The notification is sent by the server.</p>
       </Modal>
@@ -139,6 +158,34 @@ function AssignmentList({ teacherId }) {
   const assignments = useTeacherRead(listRead)
   const allocationRead = useCallback((signal) => readClasses(signal), [])
   const allocations = useTeacherRead(allocationRead)
+  const [recovery, setRecovery] = useState(() => readAssignmentCreateRecovery(teacherId))
+
+  const recoveryReconciled = recovery?.kind === 'unresolved' && recovery.phase !== 'pending' &&
+    assignments.status === 'ready' &&
+    (recovery.requiredAttempt === null || assignments.attempt >= recovery.requiredAttempt)
+
+  function recoveryStarted(marker) {
+    setRecovery({ kind: 'unresolved', marker, phase: 'pending', requiredAttempt: null })
+  }
+
+  function recoveryNeedsReview(marker) {
+    setRecovery({ kind: 'unresolved', marker, phase: 'unresolved', requiredAttempt: (assignments.attempt ?? 0) + 1 })
+    assignments.retry()
+  }
+
+  function recoveryFinished(marker, cleared) {
+    if (cleared) {
+      setRecovery(null)
+      return
+    }
+    recoveryNeedsReview(marker)
+  }
+
+  function acknowledgeRecovery() {
+    if (recovery?.kind !== 'unresolved' || !recoveryReconciled) return
+    if (clearAssignmentCreateRecovery(teacherId)) setRecovery(null)
+    else setRecovery({ kind: 'unavailable' })
+  }
 
   return (
     <section aria-labelledby="teacher-assignments-heading" className="min-w-0 max-w-6xl space-y-6">
@@ -167,9 +214,22 @@ function AssignmentList({ teacherId }) {
       {assignments.status === 'error' && <p role="alert" className="text-sm text-error">
         Creation remains blocked until the authorized assignment list refreshes successfully. Retry the list before starting another assignment.
       </p>}
+      {recovery?.kind === 'unavailable' && <p role="alert" className="text-sm text-error">
+        Creation is blocked because the recovery marker cannot be read or cleared safely. Do not retry until browser storage is available.
+      </p>}
+      {recovery?.kind === 'unresolved' && <div className="space-y-2 rounded-card border border-error/30 p-4">
+        <p role="alert" className="text-sm text-error">
+          A previous creation request may still have succeeded. The authorized list refresh does not prove it failed. Review the current list and explicitly acknowledge the risk before another creation.
+        </p>
+        {recoveryReconciled && <Button type="button" variant="outline" onClick={acknowledgeRecovery}>
+          I reviewed the assignments list; allow another creation
+        </Button>}
+      </div>}
       {assignments.status === 'ready' && (allocations.status === 'loading' ? <LoadingState label="Loading authorized allocations…" /> : allocations.status === 'error' ?
         <TeacherReadError resource="authorized allocations" error={allocations.error} onRetry={allocations.retry} /> :
-        <AssignmentCreateForm key={teacherId} allocations={allocations.data} onCreated={(assignment) => navigate(`/teacher/assignments/${assignment._id}`)} />)}
+        <AssignmentCreateForm key={teacherId} actorId={teacherId} allocations={allocations.data}
+          creationBlocked={Boolean(recovery)} onRecoveryStarted={recoveryStarted} onRecoveryFinished={recoveryFinished}
+          onRecoveryUncertain={recoveryNeedsReview} onCreated={(assignment) => navigate(`/teacher/assignments/${assignment._id}`)} />)}
     </section>
   )
 }

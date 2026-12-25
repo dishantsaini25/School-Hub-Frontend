@@ -3,7 +3,10 @@ import { parseAllocations, parseDashboardCounts } from './dashboard-data.js'
 import { parseClassTeacherSections, parsePublicClasses } from './academic-data.js'
 import { parseAttendance, parseRoster, validateCorrectedAttendance, validateCreatedAttendance } from './attendance-data.js'
 import { parseTimetable } from './timetable-data.js'
-import { parseAssignment, parseAssignmentPage, parseAssignmentSubmissions, parseGradedSubmission, validateGradingFields } from './assignment-data.js'
+import {
+  parseAssignment, parseAssignmentPage, parseAssignmentSubmissions, parseGradedSubmission, validateArchivedAssignment,
+  validateCreatedAssignment, validateGradingFields, validateUpdatedAssignment,
+} from './assignment-data.js'
 import { parseExams, parseMarks, validateCorrectedMark, validateCreatedMarks } from './marks-data.js'
 
 export async function readDashboard(signal) {
@@ -62,19 +65,19 @@ export async function readAssignment(id, signal) {
   return parseAssignment(data)
 }
 
-export async function createAssignment(payload) {
+export async function createAssignment(payload, actorId) {
   const { data } = await apiClient.post('/teacher/assignments', payload)
-  return parseAssignment(data)
+  return validateCreatedAssignment(data, payload, actorId)
 }
 
-export async function updateAssignment(id, payload) {
+export async function updateAssignment(id, payload, original, actorId) {
   const { data } = await apiClient.patch(`/teacher/assignments/${id}`, payload)
-  return parseAssignment(data)
+  return validateUpdatedAssignment(data, original, payload, actorId)
 }
 
-export async function archiveAssignment(id, reason) {
+export async function archiveAssignment(id, reason, original, actorId) {
   const { data } = await apiClient.delete(`/teacher/assignments/${id}`, { data: { reason } })
-  return parseAssignment(data)
+  return validateArchivedAssignment(data, original, reason, actorId)
 }
 
 export async function readAssignmentSubmissions(id, signal) {

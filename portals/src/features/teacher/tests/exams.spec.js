@@ -48,6 +48,32 @@ test('validates and submits a marks batch including absent zero, then confirms i
   await expect(page.getByText('Absent · 0 marks', { exact: true })).toBeVisible()
 })
 
+test('allows successive valid mark batches from a 101-student roster', async ({ page, workflow }) => {
+  const largeRoster = Array.from({ length: 101 }, (_, index) => {
+    const student = index === 0 ? f.students[0] : {
+      _id: (300 + index).toString(16).padStart(24, '0'), name: `Synthetic learner ${index + 1}`, code: `S-${index + 1}`,
+    }
+    return { _id: (500 + index).toString(16).padStart(24, '0'), studentId: student,
+      sectionId: f.cedar._id, sessionId: f.sessionId, rollNo: String(index + 1), archived: false }
+  })
+  workflow.state.rosters[f.cedar._id] = largeRoster
+  await openExams(page)
+  await selectExam(page)
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('80')
+  await page.getByRole('button', { name: 'Save exam marks' }).click()
+  await expect(page.getByText('All marks in the earlier batch are confirmed in the refreshed records.')).toBeVisible()
+  await page.getByRole('button', { name: 'Continue' }).click()
+
+  const lastStudent = largeRoster[100].studentId
+  await page.getByLabel(`Marks for ${lastStudent.name}`).fill('90')
+  await page.getByRole('button', { name: 'Save exam marks' }).click()
+  await expect(page.getByText('All marks in the earlier batch are confirmed in the refreshed records.')).toBeVisible()
+  const batches = workflow.calls.filter(({ key, method }) => key === 'marksBulk' && method === 'POST')
+  expect(batches).toHaveLength(2)
+  expect(batches[0].body.entries).toEqual([{ studentId: f.students[0]._id, marksObtained: 80, isAbsent: false }])
+  expect(batches[1].body.entries).toEqual([{ studentId: lastStudent._id, marksObtained: 90, isAbsent: false }])
+})
+
 test('shows validation feedback without writing invalid mark values', async ({ page, workflow }) => {
   await openExams(page)
   await selectExam(page)
@@ -172,5 +198,22 @@ test('published exams remain visible but prevent marks entry and correction', as
   await expect(page.getByRole('button', { name: 'Save exam marks' })).toBeDisabled()
   await expect(page.getByText('Correction locked because the exam is published.')).toBeVisible()
   expect(workflow.calls.filter(({ key, method }) => ['marksBulk', 'mark'].includes(key) && ['POST', 'PATCH'].includes(method))).toHaveLength(0)
+})
+
+test('allocation revocation hides cached student marks and correction controls while keeping the uncertain write guarded', async ({ page, workflow }) => {
+  workflow.state.marks = [f.mark()]
+  await openExams(page)
+  await selectExam(page)
+  await expect(page.getByText('75 / 100 marks')).toBeVisible()
+  workflow.state.allocations = []
+  workflow.replies.mark = 'network-failure'
+  await page.getByRole('spinbutton', { name: `Correct marks for ${f.students[0].name}` }).fill('90')
+  await page.getByLabel('Correction reason').fill('Reviewed score.')
+  await page.getByRole('button', { name: 'Save correction' }).click()
+  await expect(page.getByText(/A mark correction remains unresolved/)).toBeVisible()
+  await expect(page.getByText('75 / 100 marks')).toBeHidden()
+  await expect(page.getByRole('heading', { name: f.students[0].name, exact: true })).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Retry correction' })).toBeHidden()
+  expect(workflow.calls.filter(({ key, method }) => key === 'mark' && method === 'PATCH')).toHaveLength(1)
 })
 

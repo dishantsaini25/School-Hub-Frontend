@@ -16,7 +16,7 @@ function writeMessage(error) {
   return 'The assignment could not be saved.'
 }
 
-function AssignmentEditor({ assignment, submissionsKnown, hasSubmissions, onSaved, onBegin, blocked }) {
+function AssignmentEditor({ assignment, actorId, submissionsKnown, hasSubmissions, onSaved, onBegin, blocked }) {
   const [form, setForm] = useState({ title: assignment.title, description: assignment.description,
     maxMarks: String(assignment.maxMarks), dueDate: assignment.dueDate })
   const [errors, setErrors] = useState({})
@@ -53,7 +53,7 @@ function AssignmentEditor({ assignment, submissionsKnown, hasSubmissions, onSave
     lock.current = true
     setSaving(true)
     try {
-      const updated = await updateAssignment(assignment._id, changes)
+      const updated = await updateAssignment(assignment._id, changes, assignment, actorId)
       onSaved(updated)
     } catch (error) {
       onSaved(null, error)
@@ -205,7 +205,7 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
   )
 }
 
-function AssignmentDetails({ id }) {
+function AssignmentDetails({ id, actorId }) {
   const navigate = useNavigate()
   const assignmentRead = useCallback((signal) => readAssignment(id, signal), [id])
   const [submissionCache, setSubmissionCache] = useState({ id, rows: [] })
@@ -303,7 +303,7 @@ function AssignmentDetails({ id }) {
       setReasonError('Enter an archive reason between 1 and 180 characters.')
       return
     }
-    await mutate(() => archiveAssignment(id, clean), () => navigate('/teacher/assignments', { replace: true }))
+    await mutate(() => archiveAssignment(id, clean, record, actorId), () => navigate('/teacher/assignments', { replace: true }))
   }
 
   if (assignment.status === 'loading') return reconciliationLoading ? (
@@ -322,10 +322,11 @@ function AssignmentDetails({ id }) {
   if (!record) return null
 
   const submissionsKnown = submissions.status === 'ready'
-  const rows = submissionsKnown ? submissions.data : submissionCache.id === id ? submissionCache.rows : []
+  const cachedRows = submissionCache.id === id ? submissionCache.rows : []
+  const rows = submissionsKnown ? submissions.data : cachedRows
   const hasSubmissions = rows.length > 0
   const missingGradeReconciliations = Object.entries(unresolvedGrades).filter(([submissionId]) =>
-    !rows.some(({ _id }) => _id === submissionId))
+    submissionsKnown && !rows.some(({ _id }) => _id === submissionId))
 
   return (
     <section aria-labelledby="teacher-assignment-detail-heading" className="min-w-0 max-w-5xl space-y-6">
@@ -340,34 +341,37 @@ function AssignmentDetails({ id }) {
       {reconciliationFailed && <div className="space-y-2" role="alert">
         <p className="text-sm text-error">The assignment could not be reconciled. Editing remains blocked until both assignment and submission data refresh successfully.</p>
       </div>}
-      {missingGradeReconciliations.map(([submissionId, studentName]) => <p key={submissionId} role="alert" className="text-sm text-error">
-        The grading outcome for {studentName} is unresolved, but that submission is no longer in the current active authorized list. No retry is available from this view.
+      {Object.keys(unresolvedGrades).length > 0 && submissions.status !== 'ready' && <p role="alert" className="text-sm text-error">
+        A grading outcome remains unresolved. Protected submission details are hidden until an authorized submissions read succeeds.
+      </p>}
+      {missingGradeReconciliations.map(([submissionId]) => <p key={submissionId} role="alert" className="text-sm text-error">
+        A grading outcome remains unresolved, but the submission is no longer in the active authorized list. No retry is available from this view.
       </p>)}
       <div className="flex flex-wrap gap-3">
         {record.status === 'draft' && <Button onClick={() => setPublishOpen(true)} disabled={blocked}>Publish assignment</Button>}
         <Button variant="destructive" onClick={() => setArchiveOpen(true)} disabled={blocked}>Archive assignment</Button>
       </div>
 
-      <AssignmentEditor key={record._id + '/' + record.updatedAt + '/' + assignment.attempt + '/' + submissions.attempt} assignment={record} submissionsKnown={submissionsKnown}
+      <AssignmentEditor key={record._id + '/' + record.updatedAt + '/' + assignment.attempt + '/' + submissions.attempt} assignment={record} actorId={actorId} submissionsKnown={submissionsKnown}
         hasSubmissions={hasSubmissions} blocked={blocked} onBegin={beginEdit} onSaved={refreshAfterEdit} />
 
       <section aria-labelledby="assignment-submissions-heading" className="space-y-3">
         <h2 id="assignment-submissions-heading" className="text-xl font-semibold">Student submissions</h2>
-        {submissions.status === 'loading' && rows.length === 0 ? <LoadingState label="Loading submissions…" /> : <>
-          {submissions.status === 'loading' && rows.length > 0 && <p role="status" className="text-sm text-accessible-muted">Refreshing authorized submissions; existing rows are retained until the read completes.</p>}
-          {submissions.status === 'error' && <TeacherReadError resource="assignment submissions" error={submissions.error}
-            onRetry={reconciliationFailed ? retryReconciliation : submissions.retry}
-            retryLabel={reconciliationFailed ? 'Retry reconciliation' : undefined} />}
-          {rows.length === 0 && submissions.status === 'ready' ?
-          <EmptyState title="No active submissions" description="No active submissions are visible. Archived historical submissions may still restrict maximum marks; the server enforces that rule." /> : rows.length > 0 ?
-            <div className="grid min-w-0 gap-4">
-              {rows.map((submission) => (
-                <SubmissionGrade key={submission._id} submission={submission} maxMarks={record.maxMarks}
-                  submissionsRead={submissions} onRefresh={submissions.retry} onUnresolvedChange={updateUnresolvedGrade}
-                  scopeReady={submissions.status === 'ready'} />
-              ))}
-            </div> : null}
-        </>}
+        {submissions.status === 'loading' && <LoadingState label="Loading authorized submissions…" />}
+        {submissions.status === 'error' && <TeacherReadError resource="assignment submissions" error={submissions.error}
+          onRetry={reconciliationFailed ? retryReconciliation : submissions.retry}
+          retryLabel={reconciliationFailed ? 'Retry reconciliation' : undefined} />}
+        <div hidden={!submissionsKnown} aria-hidden={!submissionsKnown}>
+          {rows.length === 0 && submissionsKnown ?
+            <EmptyState title="No active submissions" description="No active submissions are visible. Archived historical submissions may still restrict maximum marks; the server enforces that rule." /> : rows.length > 0 ?
+              <div className="grid min-w-0 gap-4">
+                {rows.map((submission) => (
+                  <SubmissionGrade key={submission._id} submission={submission} maxMarks={record.maxMarks}
+                    submissionsRead={submissions} onRefresh={submissions.retry} onUnresolvedChange={updateUnresolvedGrade}
+                    scopeReady={submissionsKnown} />
+                ))}
+              </div> : null}
+        </div>
       </section>
 
       <Modal open={publishOpen} onClose={() => setPublishOpen(false)} title="Publish assignment?"
@@ -375,7 +379,7 @@ function AssignmentDetails({ id }) {
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>
           <Button variant="outline" disabled={write.status === 'pending'} onClick={() => setPublishOpen(false)}>Cancel</Button>
-          <Button loading={write.status === 'pending'} onClick={() => void mutate(() => updateAssignment(id, { status: 'published' }), () => {
+          <Button loading={write.status === 'pending'} disabled={blocked} onClick={() => void mutate(() => updateAssignment(id, { status: 'published' }, record, actorId), () => {
             setPublishOpen(false); assignment.retry(); submissions.retry()
           })}>Confirm publish</Button>
         </>}>
@@ -387,7 +391,7 @@ function AssignmentDetails({ id }) {
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>
           <Button variant="outline" disabled={write.status === 'pending'} onClick={() => setArchiveOpen(false)}>Cancel</Button>
-          <Button variant="destructive" loading={write.status === 'pending'} onClick={() => void confirmArchive()}>Confirm archive</Button>
+          <Button variant="destructive" loading={write.status === 'pending'} disabled={blocked} onClick={() => void confirmArchive()}>Confirm archive</Button>
         </>}>
         <Input label="Archive reason" value={reason} onChange={(event) => { setReason(event.target.value); setReasonError('') }}
           maxLength={180} required disabled={write.status === 'pending'} error={reasonError} />
@@ -399,5 +403,5 @@ function AssignmentDetails({ id }) {
 export default function AssignmentDetailsPage() {
   const { id } = useParams()
   const teacherId = useSelector((state) => state.auth.user?.id)
-  return <AssignmentDetails key={`${teacherId ?? 'no-teacher'}/${id}`} id={id} />
+  return <AssignmentDetails key={`${teacherId ?? 'no-teacher'}/${id}`} id={id} actorId={teacherId} />
 }

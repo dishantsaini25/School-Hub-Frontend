@@ -214,7 +214,7 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
       </div>}
       {batchResolved && <div className="space-y-2">
         <p role="status">All marks in the earlier batch are confirmed in the refreshed records.</p>
-        <Button type="button" variant="outline" onClick={() => { setWrite({ status: 'idle' }); onUnresolvedChange(false) }}>Continue</Button>
+        <Button type="button" variant="outline" onClick={() => { setWrite({ status: 'idle' }); setValues({}); setError(''); onUnresolvedChange(false) }}>Continue</Button>
       </div>}
       {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
       {exam.published && <p role="status" className="text-sm text-accessible-muted">This exam is published. New marks and corrections are locked.</p>}
@@ -246,8 +246,8 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
         </div>
         {error && <p role="alert" className="text-sm text-error">{error}</p>}
         {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
-        {roster.length > 100 && <p role="alert" className="text-sm text-error">The API accepts at most 100 students per batch.</p>}
-        <Button type="submit" loading={write.status === 'pending'} disabled={!allowedToWrite || unresolved || write.status === 'awaiting' || write.status === 'pending' || roster.length === 0 || roster.length > 100}>
+        {roster.length > 100 && <p className="text-sm text-accessible-muted">Each save accepts up to 100 students. Enter a subset, confirm it, then enter the remaining students in another batch.</p>}
+        <Button type="submit" loading={write.status === 'pending'} disabled={!allowedToWrite || unresolved || write.status === 'awaiting' || write.status === 'pending' || roster.length === 0}>
           Save exam marks
         </Button>
       </form>
@@ -262,13 +262,8 @@ function ExamMarks({ actorId }) {
   const [selectedExamSnapshot, setSelectedExamSnapshot] = useState(null)
   const [hasUnresolvedBatch, setHasUnresolvedBatch] = useState(false)
   const [unresolvedCorrection, setUnresolvedCorrection] = useState(null)
-  const [marksCache, setMarksCache] = useState([])
-  const readMarksCached = useCallback(async (signal) => {
-    const rows = await readMarks(signal)
-    if (!signal.aborted) setMarksCache(rows)
-    return rows
-  }, [])
-  const marksRead = useTeacherRead(readMarksCached)
+  const [rosterCache, setRosterCache] = useState({ scope: null, rows: [] })
+  const marksRead = useTeacherRead(readMarks)
   const freshSelectedExam = examsRead.status === 'ready' ? examsRead.data.find((row) => row._id === selectedExamId) ?? null : null
   const exam = freshSelectedExam ?? (hasUnresolvedBatch ? selectedExamSnapshot : null)
   const allocation = exam && allocationsRead.status === 'ready' ? allocationsRead.data.find(({ sectionId, subjectId }) =>
@@ -276,31 +271,58 @@ function ExamMarks({ actorId }) {
   const rosterClassId = allocation?.sectionId.classId
   const rosterSectionId = exam?.sectionId
   const rosterSubjectId = exam?.subjectId
-  const rosterRead = useCallback((signal) => rosterClassId && rosterSectionId && rosterSubjectId
-    ? readRoster({ classId: rosterClassId, sectionId: rosterSectionId, subjectId: rosterSubjectId }, signal)
-    : Promise.resolve([]), [rosterClassId, rosterSectionId, rosterSubjectId])
+  const rosterScope = rosterClassId && rosterSectionId && rosterSubjectId
+    ? `${rosterClassId}/${rosterSectionId}/${rosterSubjectId}` : null
+  const rosterRead = useCallback(async (signal) => {
+    const [classId, sectionId, subjectId] = rosterScope?.split('/') ?? []
+    const rows = rosterScope ? await readRoster({ classId, sectionId, subjectId }, signal) : []
+    if (!signal.aborted) setRosterCache({ scope: rosterScope, rows })
+    return rows
+  }, [rosterScope])
   const roster = useTeacherRead(rosterRead)
+  const rosterRows = roster.status === 'ready' ? roster.data : rosterCache.scope === rosterScope ? rosterCache.rows : []
   const options = examsRead.status === 'ready' ? examsRead.data.map((row) => {
     const pair = allocationsRead.status === 'ready' ? allocationsRead.data.find(({ sectionId, subjectId }) =>
       sectionId?._id === row.sectionId && subjectId?._id === row.subjectId && sectionId.classId === subjectId.classId) : null
     return { value: row._id, label: `${row.name} · ${row.date}${pair ? ` · ${pair.sectionId.name} · ${pair.subjectId.name}` : ''}` }
   }) : []
+  // Keep the unresolved editor mounted while its protected workspace is hidden during reconciliation.
   if (hasUnresolvedBatch && selectedExamSnapshot && !options.some(({ value }) => value === selectedExamSnapshot._id)) {
     options.push({ value: selectedExamSnapshot._id, label: `${selectedExamSnapshot.name} · ${selectedExamSnapshot.date}` })
   }
-  const records = marksRead.status === 'ready' ? marksRead.data : hasUnresolvedBatch ? marksCache : []
+  const allReadsReady = examsRead.status === 'ready' && allocationsRead.status === 'ready' && marksRead.status === 'ready'
+  const selectedScopeReady = !selectedExamId || Boolean(freshSelectedExam && allocation && roster.status === 'ready')
+  const protectedDataVisible = allReadsReady && selectedScopeReady
+  const records = protectedDataVisible ? marksRead.data.filter((mark) => {
+    const currentExam = examsRead.data.find((row) => row._id === mark.examId)
+    const authorizedPair = currentExam && allocationsRead.data.some(({ sectionId, subjectId }) =>
+      sectionId?._id === currentExam.sectionId && subjectId?._id === currentExam.subjectId && sectionId.classId === subjectId.classId)
+    const currentRosterMember = !selectedExamId || mark.examId !== selectedExamId || rosterRows.some(({ _id }) => _id === mark.studentId)
+    return authorizedPair && currentRosterMember
+  }) : []
+  const recoverySnapshot = unresolvedCorrection?.snapshot
+  const editorExam = exam ?? (hasUnresolvedBatch ? recoverySnapshot?.exam : null)
+  const editorAllocation = allocation ?? (hasUnresolvedBatch ? recoverySnapshot?.allocation : null)
+  const editorRoster = allocation && roster.status === 'ready' ? rosterRows :
+    hasUnresolvedBatch ? recoverySnapshot?.roster ?? [] : []
+  const editorRecords = protectedDataVisible ? records : hasUnresolvedBatch ? recoverySnapshot?.marks ?? [] : []
   const hasErrors = examsRead.status === 'error' || allocationsRead.status === 'error' || marksRead.status === 'error'
-  const showWorkspace = examsRead.status === 'ready' && allocationsRead.status === 'ready' && marksRead.status === 'ready' ||
-    hasUnresolvedBatch && Boolean(exam) && allocationsRead.status === 'ready'
+  const showWorkspace = allReadsReady || hasUnresolvedBatch && Boolean(exam)
 
   function refresh() {
     marksRead.retry()
     examsRead.retry()
+    roster.retry()
   }
 
   function updateUnresolved(value, context = null) {
     setHasUnresolvedBatch(value)
-    setUnresolvedCorrection(value ? context : null)
+    setUnresolvedCorrection(value ? { ...context, snapshot: {
+      exam: freshSelectedExam ?? exam,
+      allocation,
+      roster: rosterRows,
+      marks: records,
+    } } : null)
   }
   const correctionNoLongerActionable = unresolvedCorrection && (!records.some(({ _id }) => _id === unresolvedCorrection.markId) ||
     examsRead.status === 'ready' && (!freshSelectedExam || freshSelectedExam.published) ||
@@ -319,8 +341,11 @@ function ExamMarks({ actorId }) {
       {allocationsRead.status === 'error' && <TeacherReadError resource="teacher allocations" error={allocationsRead.error} onRetry={allocationsRead.retry} />}
       {marksRead.status === 'error' && <TeacherReadError resource="entered marks" error={marksRead.error} onRetry={marksRead.retry} />}
       {hasErrors && hasUnresolvedBatch && <p role="alert">A marks write is unresolved. Refresh authorized marks and exam status before retrying.</p>}
-      {correctionNoLongerActionable && <p role="alert">The correction for {unresolvedCorrection.studentName} remains unresolved. The latest authorized exam, allocation, or roster state no longer permits a safe retry.</p>}
-      {showWorkspace && (options.length === 0 ? <EmptyState title="No authorized exams" description="No active exams are available in your current teacher allocations." /> : (
+      {correctionNoLongerActionable && <p role="alert">A mark correction remains unresolved. The latest authorized exam, allocation, or roster state no longer permits a safe retry.</p>}
+      {selectedExamId && roster.status === 'loading' && <LoadingState label="Refreshing the authorized exam roster…" />}
+      {selectedExamId && roster.status === 'error' && <TeacherReadError resource="exam roster" error={roster.error} onRetry={roster.retry} />}
+      {showWorkspace && <div hidden={!protectedDataVisible} aria-hidden={!protectedDataVisible}>
+        {options.length === 0 ? <EmptyState title="No authorized exams" description="No active exams are available in your current teacher allocations." /> : (
           <>
             <Select label="Authorized exam" options={options} value={selectedExamId} placeholder="Select an exam"
               onChange={(event) => {
@@ -335,21 +360,21 @@ function ExamMarks({ actorId }) {
             {exam && !allocation && <p role="alert" className="text-sm text-error">{hasUnresolvedBatch ?
               'The exam allocation is no longer available. The previous marks write remains unresolved and cannot be retried in this scope.' :
               'The exam no longer has a matching active teacher allocation. Refresh exams and allocations before continuing.'}</p>}
-            {exam && allocation && (roster.status === 'loading' ? <LoadingState label="Loading authorized exam roster…" /> : roster.status === 'error' ?
-              <TeacherReadError resource="exam roster" error={roster.error} onRetry={roster.retry} /> : roster.data.length === 0 ?
-                <EmptyState title="No eligible students" description="There are no active enrolled students in this exam section." /> :
-                <MarksEditor key={`${exam._id}/${roster.attempt}/${actorId}`} exam={exam} roster={roster.data} marks={records}
+            {exam && allocation && roster.status === 'ready' && rosterRows.length === 0 &&
+              <EmptyState title="No eligible students" description="There are no active enrolled students in this exam section." />}
+            {editorExam && editorAllocation && editorRoster.length > 0 && (roster.status === 'ready' || hasUnresolvedBatch) &&
+                <MarksEditor key={`${editorExam._id}/${actorId}`} exam={editorExam} roster={editorRoster} marks={editorRecords}
                   actorId={actorId} onRefresh={refresh} marksAttempt={marksRead.attempt} examAttempt={examsRead.attempt}
-                  marksStatus={marksRead.status} examsStatus={examsRead.status} exams={examsRead.status === 'ready' ? examsRead.data : [exam]}
+                  marksStatus={marksRead.status} examsStatus={examsRead.status} exams={examsRead.status === 'ready' ? examsRead.data : [editorExam]}
                   onUnresolvedChange={updateUnresolved} blocked={hasUnresolvedBatch} unresolvedCorrectionId={unresolvedCorrection?.markId}
-                  correctionScopeValid={Boolean(freshSelectedExam && !freshSelectedExam.published && allocation)} />)}
+                  correctionScopeValid={Boolean(freshSelectedExam && !freshSelectedExam.published && allocation && roster.status === 'ready')} />}
             <section aria-labelledby="teacher-entered-marks-heading" className="space-y-3">
               <h2 id="teacher-entered-marks-heading" className="text-xl font-semibold">Marks entered by you</h2>
               {records.length === 0 ? <EmptyState title="No marks entered" description="Marks you enter for currently authorized exams will appear here." /> :
                 <ul className="grid min-w-0 gap-3 sm:grid-cols-2">
                   {records.map((mark) => {
                     const rowExam = (examsRead.data ?? [exam].filter(Boolean)).find((entry) => entry._id === mark.examId)
-                    const student = rowExam?._id === exam?._id && roster.status === 'ready' ? roster.data.find((row) => row._id === mark.studentId) : null
+                    const student = rowExam?._id === exam?._id && roster.status === 'ready' ? rosterRows.find((row) => row._id === mark.studentId) : null
                     return <li key={mark._id} className="min-w-0 rounded-card border border-silver-linen bg-porcelain p-4">
                       <p className="break-words font-semibold">{student?.name ?? (rowExam ? rowExam.name : 'Authorized exam mark')}</p>
                       {student?.code && <p className="text-sm text-accessible-muted">{student.code} · Roll {student.rollNo}</p>}
@@ -360,7 +385,8 @@ function ExamMarks({ actorId }) {
                 </ul>}
             </section>
           </>
-        ))}
+        )}
+      </div>}
     </section>
   )
 }
