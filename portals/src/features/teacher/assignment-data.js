@@ -60,6 +60,24 @@ export function parseAssignmentSubmissions(data, assignmentId) {
   })
 }
 
+export function validateGradingFields(marks, feedback, maxMarks) {
+  const clean = typeof feedback === 'string' ? feedback.trim() : ''
+  if (!Number.isSafeInteger(marks) || marks < 0 || marks > maxMarks || !clean || clean.length > 2000) {
+    throw new ApiError('INVALID')
+  }
+  return { marks, feedback: clean }
+}
+
+export function parseGradedSubmission(data, submissionId, payload) {
+  if (!isRecord(data) || data._id !== submissionId || !isId(data.assignmentId) || !isId(data.studentId) ||
+      typeof data.text !== 'string' || typeof data.isLate !== 'boolean' || data.archived !== false ||
+      !Number.isSafeInteger(data.marks) || data.marks < 0 || typeof data.feedback !== 'string' ||
+      data.marks !== payload.marks || data.feedback !== payload.feedback) {
+    invalidResponse()
+  }
+  return data
+}
+
 export function changedAssignmentFields(original, value) {
   const changes = {}
   for (const field of ['title', 'description', 'maxMarks', 'dueDate']) {

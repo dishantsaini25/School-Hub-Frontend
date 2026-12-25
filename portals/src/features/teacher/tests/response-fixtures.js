@@ -69,6 +69,8 @@ const teacherId = id(6)
 const otherTeacherId = id(14)
 const assignmentId = id(80)
 const submissionId = id(81)
+const examId = id(82)
+const markId = id(83)
 
 function assignment(values = {}) {
   return {
@@ -88,9 +90,24 @@ function submission(values = {}) {
   }
 }
 
+function exam(values = {}) {
+  return {
+    _id: examId, sectionId: cedar._id, subjectId: science._id, name: 'Synthetic science exam',
+    date: '2026-12-21', maxMarks: 100, published: false, archived: false,
+    ...values,
+  }
+}
+
+function mark(values = {}) {
+  return {
+    _id: markId, examId, studentId: students[0]._id, marksObtained: 75, isAbsent: false,
+    enteredBy: teacherId, archived: false, ...values,
+  }
+}
+
 export const workflowFixtures = {
   classId, otherClassId, cedar, maple, birch, science, mathematics, history, students, sessionId, teacherId, otherTeacherId,
-  assignmentId, submissionId, assignment, submission,
+  assignmentId, submissionId, examId, markId, assignment, submission, exam, mark,
   allocations: [...assigned, allocation(13, birch, history)],
   classNames: [{ _id: classId, name: 'Example Grade A' }, { _id: otherClassId, name: 'Example Grade B' }],
   roster(sectionId) {

@@ -1,6 +1,6 @@
 import { expect, mockPassword, test as authTest } from '../../../../e2e/fixtures/mock-api.js'
 import { apiBase, dashboardHeading, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
-import { classesResponses, dashboardResponses } from './response-fixtures.js'
+import { classesResponses, dashboardResponses, workflowSuccess } from './response-fixtures.js'
 
 const headers = {
   'Access-Control-Allow-Origin': portalOrigin,
@@ -10,8 +10,9 @@ const headers = {
 
 const test = authTest.extend({
   teacher: async ({ page, mock }, use) => {
-    const replies = { dashboard: dashboardResponses.nonzero, classes: classesResponses.assigned }
-    const calls = { dashboard: 0, classes: 0 }
+    const replies = { dashboard: dashboardResponses.nonzero, classes: classesResponses.assigned,
+      exams: workflowSuccess([]), marks: workflowSuccess([]) }
+    const calls = { dashboard: 0, classes: 0, exams: 0, marks: 0 }
     const authResponses = [apiBase + '/auth/login', apiBase + '/auth/refresh']
 
     // Page routes handle these two reads. The existing context fixture owns auth and all other traffic.
@@ -157,7 +158,7 @@ test('shows permission denial and a neutral retryable message for a 404', async 
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('rowheader', { name: 'Section Maple' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Access denied', exact: true })).toBeVisible()
-  expect(teacher.calls).toEqual({ dashboard: 1, classes: 2 })
+  expect(teacher.calls).toEqual({ dashboard: 1, classes: 2, exams: 0, marks: 0 })
 })
 
 test('handles malformed responses as errors without rendering false empty data', async ({ page, teacher }) => {
@@ -176,7 +177,7 @@ test('protects teacher pages when signed out or signed in with the wrong role', 
   await page.goto('/teacher/dashboard')
   await expect(page).toHaveURL(/\/forbidden$/)
   await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
-  expect(teacher.calls).toEqual({ dashboard: 0, classes: 0 })
+  expect(teacher.calls).toEqual({ dashboard: 0, classes: 0, exams: 0, marks: 0 })
 })
 
 test('renders each guarded placeholder and preserves the unknown-route page', async ({ page, teacher }) => {
@@ -187,7 +188,7 @@ test('renders each guarded placeholder and preserves the unknown-route page', as
   await expect(page.getByRole('rowheader', { name: 'Section Cedar' })).toHaveCount(2)
   await expect(page.getByRole('rowheader', { name: 'Section Maple' })).toBeVisible()
   const pages = [
-    ['exams', 'Examinations and Marks'], ['leaves', 'Leave Requests'],
+    ['leaves', 'Leave Requests'],
     ['communication', 'Communication'], ['notifications', 'Notifications'],
   ]
   for (const [path, title] of pages) {
@@ -196,9 +197,12 @@ test('renders each guarded placeholder and preserves the unknown-route page', as
     await expect(page.locator('main')).toContainText('in a later release')
     await expect(page.locator('main form')).toHaveCount(0)
   }
+  await page.goto('/teacher/exams')
+  await expect(page.getByRole('heading', { name: 'Examinations and Marks', exact: true })).toBeVisible()
+  await expect(page.getByText('No authorized exams', { exact: true })).toBeVisible()
   await page.goto('/teacher/unknown')
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible()
-  expect(teacher.calls).toEqual({ dashboard: 1, classes: 1 })
+  expect(teacher.calls).toEqual({ dashboard: 1, classes: 2, exams: 1, marks: 1 })
 })
 
 test('leaves a delayed dashboard read behind when navigating to My Classes', async ({ page, teacher }) => {

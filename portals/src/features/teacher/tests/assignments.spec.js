@@ -1,6 +1,6 @@
 import { dashboardHeading, logIn } from '../../../../e2e/helpers/portal.js'
 import { mockPassword } from '../../../../e2e/fixtures/mock-api.js'
-import { workflowFailure, workflowFixtures as f } from './response-fixtures.js'
+import { workflowFailure, workflowFixtures as f, workflowSuccess } from './response-fixtures.js'
 import { test, expect } from './workflow-mock.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
@@ -263,4 +263,136 @@ test('after reload, a failed assignments reconciliation keeps creation blocked u
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('button', { name: 'Create draft', exact: true })).toBeEnabled()
   expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'POST')).toHaveLength(1)
+})
+
+test('grades a submission with zero marks and reconciles the saved result without replay', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await expect(page.getByRole('heading', { name: f.students[0].name, exact: true })).toBeVisible()
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('0')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Keep practising this topic.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByText('Marks: 0 / 100')).toBeVisible()
+  await expect(page.getByText('Feedback: Keep practising this topic.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save grade' })).toHaveCount(0)
+  const gradingCalls = workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')
+  expect(gradingCalls).toHaveLength(1)
+  expect(gradingCalls[0].body).toEqual({ marks: 0, feedback: 'Keep practising this topic.' })
+  expect(workflow.state.submissions[0]).toMatchObject({ marks: 0, feedback: 'Keep practising this topic.' })
+})
+
+test('validates grading fields and never offers grading for a saved zero mark', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('101')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Valid-looking feedback')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'within the assignment maximum' })).toBeVisible()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(0)
+
+  workflow.state.submissions[0].marks = 0
+  workflow.state.submissions[0].feedback = 'Saved zero.'
+  await page.reload()
+  await expect(page.getByText('Marks: 0 / 100')).toBeVisible()
+  await expect(page.getByText('Feedback: Saved zero.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save grade' })).toHaveCount(0)
+})
+
+test('requires marks before grading and does not convert an empty field to zero', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await expect(page.getByRole('heading', { name: f.students[0].name, exact: true })).toBeVisible()
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('A required grade.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'whole-number marks' })).toBeVisible()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(0)
+})
+
+test('reconciles an uncertain grade from a fresh submission read without automatic replay', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  workflow.state.failNextGradeAfterWrite = true
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('100')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Full marks.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByText('Marks: 100 / 100')).toBeVisible()
+  await expect(page.getByText('Feedback: Full marks.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save grade' })).toHaveCount(0)
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
+  expect(workflow.calls.filter(({ key, method }) => key === 'assignmentSubmissions' && method === 'GET').length).toBeGreaterThan(1)
+})
+
+test('requires explicit acknowledgement before retrying an inconclusive grade', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  workflow.replies.submission = () => 'network-failure'
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('60')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Review the explanation.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByText('The refreshed list does not show a grade, but the earlier write outcome remains inconclusive.')).toBeVisible()
+  const retry = page.getByRole('button', { name: 'Retry grading' })
+  await expect(retry).toBeDisabled()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
+  await page.getByRole('button', { name: 'Acknowledge grading retry risk' }).click()
+  await expect(retry).toBeEnabled()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
+})
+
+test('a grading 409 triggers a fresh submissions read and never automatically retries', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  workflow.replies.submission = () => workflowFailure(409, 'CONFLICT')
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('40')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Please review the method.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByText('The refreshed list does not show a grade, but the earlier write outcome remains inconclusive.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Acknowledge grading retry risk' })).toBeVisible()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
+  expect(workflow.calls.filter(({ key, method }) => key === 'assignmentSubmissions' && method === 'GET').length).toBeGreaterThan(1)
+})
+
+test('a rejected acknowledged grade retry preserves the original uncertainty and requires fresh acknowledgement', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  let attempt = 0
+  workflow.replies.submission = () => ++attempt === 1 ? 'network-failure' : workflowFailure(400, 'INVALID')
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('55')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Review the working.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await page.getByRole('button', { name: 'Acknowledge grading retry risk' }).click()
+  await page.getByRole('button', { name: 'Retry grading' }).click()
+  await expect(page.getByText(/The retry was rejected\. The earlier grading attempt remains unresolved/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Acknowledge grading retry risk' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry grading' })).toBeDisabled()
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(2)
+})
+
+test('keeps the unresolved warning when reconciliation removes the submission from the active list', async ({ page, workflow }) => {
+  workflow.state.assignments = [f.assignment({ status: 'published' })]
+  workflow.state.submissions = [f.submission()]
+  workflow.replies.submission = () => 'network-failure'
+  let reads = 0
+  workflow.replies.assignmentSubmissions = () => ++reads === 1 ? workflowSuccess([f.submission()]) : workflowSuccess([])
+  await openAssignments(page)
+  await page.goto(`/teacher/assignments/${f.assignmentId}`)
+  await page.getByLabel(`Marks for ${f.students[0].name}`).fill('45')
+  await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Needs another pass.')
+  await page.getByRole('button', { name: 'Save grade' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'is unresolved, but that submission is no longer' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry grading' })).toHaveCount(0)
+  expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
 })
