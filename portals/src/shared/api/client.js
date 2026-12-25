@@ -29,6 +29,7 @@ export function createTransport({ getBaseUrl, adapter }) {
     const url = new URL(base + path)
     if (!url.href.startsWith(base + '/')) throw new ApiError('UNSAFE_DESTINATION')
 
+    const multipart = typeof globalThis.FormData === 'function' && data instanceof globalThis.FormData
     try {
       const response = await transport.request({
         url: url.href,
@@ -39,7 +40,9 @@ export function createTransport({ getBaseUrl, adapter }) {
         headers: {
           Authorization: token ? `Bearer ${token}` : undefined,
           'X-Portal': portal ? '1' : undefined,
-          'Content-Type': data === undefined ? undefined : 'application/json',
+          // Axios treats false as an explicit opt-out from inherited/default
+          // headers. The browser generates the multipart boundary.
+          'Content-Type': multipart ? false : data === undefined ? undefined : 'application/json',
         },
         withXSRFToken: false,
         withCredentials: cookie ? 'include' : 'omit',

@@ -33,7 +33,7 @@ function rosterCancellation(page) {
 
 test('selects only authorized dependent options and uses exact roster query', async ({ page, workflow }) => {
   await openWorkflow(page, workflow, 'attendance')
-  await expect(page.getByText('Daily attendance is not currently available.', { exact: false })).toBeVisible()
+  await expect(label(page, 'Attendance mode').locator('option')).toHaveText(['Subject attendance', 'Daily attendance'])
   await expect(label(page, 'Section')).toBeDisabled()
   await expect(label(page, 'Subject')).toBeDisabled()
   await label(page, 'Class').selectOption(f.classId)
@@ -60,6 +60,179 @@ test('selects only authorized dependent options and uses exact roster query', as
   expect(workflow.count('attendance')).toBe(1)
   await expect(label(page, 'Period').locator('option[value="0"]')).toHaveCount(0)
 })
+
+const dailyScope = { ...fixtureScope, subjectId: undefined, period: 0 }
+
+async function selectDaily(page) {
+  await label(page, 'Attendance mode').selectOption('daily')
+  await label(page, 'Class').selectOption(dailyScope.classId)
+  await label(page, 'Section').selectOption(dailyScope.sectionId)
+  await label(page, 'Attendance date').fill(dailyScope.date)
+}
+
+test('a class-teacher-only user marks daily attendance without a subject or period selector', async ({ page, workflow }) => {
+  await openWorkflow(page, workflow, 'attendance', () => { workflow.state.allocations = [] })
+  await expect(page.getByRole('heading', { name: 'No authorized subject allocations' })).toBeVisible()
+  await selectDaily(page)
+  await expect(label(page, 'Subject')).toHaveCount(0)
+  await expect(label(page, 'Period')).toHaveCount(0)
+  await expect(student(page, 0)).toBeVisible()
+  expect(workflow.calls.find(({ key }) => key === 'classTeacherSections').path).toBe('/teacher/class-teacher-sections')
+  expect(workflow.calls.find(({ key }) => key === 'roster').query).toEqual({ sectionId: dailyScope.sectionId, mode: 'daily' })
+  await status(page, 0).selectOption('late')
+  await save(page).click()
+  await expect(student(page, 0)).toContainText('Late (recorded)')
+  expect(workflow.calls.find(({ key }) => key === 'bulk').body).toEqual({
+    sectionId: dailyScope.sectionId, date: dailyScope.date, period: 0,
+    entries: [{ studentId: f.students[0]._id, status: 'late' }],
+  })
+  expect(workflow.count('bulk')).toBe(1)
+})
+
+test('subject-only and empty authority collections stay distinct from service errors', async ({ page, workflow }) => {
+  await openWorkflow(page, workflow, 'attendance', () => { workflow.state.dailySections = [] })
+  await label(page, 'Attendance mode').selectOption('daily')
+  await expect(page.getByRole('heading', { name: 'No class-teacher sections' })).toBeVisible()
+  expect(workflow.count('roster')).toBe(0)
+  await label(page, 'Attendance mode').selectOption('subject')
+  await selectSlot(page)
+  await expect(student(page, 0)).toBeVisible()
+})
+
+test('a teacher with neither authority can switch between empty modes without a roster request', async ({ page, workflow }) => {
+  await openWorkflow(page, workflow, 'attendance', () => {
+    workflow.state.allocations = []
+    workflow.state.dailySections = []
+  })
+  await expect(page.getByRole('heading', { name: 'No authorized subject allocations' })).toBeVisible()
+  await label(page, 'Attendance mode').selectOption('daily')
+  await expect(page.getByRole('heading', { name: 'No class-teacher sections' })).toBeVisible()
+  expect(workflow.count('roster')).toBe(0)
+  expect(workflow.count('attendance')).toBe(0)
+  await expect(save(page)).toHaveCount(0)
+})
+
+test('mode changes discard a held daily roster and show only the current subject result', async ({ page, workflow }) => {
+  const original = workflow.replies.roster
+  const hold = workflow.hold(original)
+  workflow.replies.roster = (call) => call.query.mode === 'daily' ? hold.reply(call) : original(call)
+  try {
+    await openWorkflow(page, workflow, 'attendance')
+    await selectDaily(page)
+    const obsolete = await hold.started
+    await Promise.all([rosterCancellation(page), label(page, 'Attendance mode').selectOption('subject')])
+    await selectSlot(page, { ...fixtureScope, sectionId: f.maple._id })
+    await expect(student(page, 2)).toBeVisible()
+    hold.release()
+    await obsolete.settled
+    await expect(student(page, 0)).toHaveCount(0)
+    await expect(status(page, 2)).toHaveValue('')
+  } finally { hold.release() }
+})
+
+async function openCorrection(page, index = 0) {
+  await student(page, index).getByRole('button', { name: /Correct attendance for/ }).click()
+  return page.getByRole('dialog', { name: 'Correct attendance' })
+}
+
+async function correctionDraft(dialog, status, reason) {
+  await dialog.getByRole('combobox', { name: 'New attendance status' }).selectOption(status)
+  await dialog.getByLabel(/^Correction reason/).fill(reason)
+}
+
+test('submits one correction with an expected revision and refreshes the committed daily status', async ({ page, workflow }) => {
+  workflow.state.records = [f.attendance(dailyScope, f.students[0]._id, 'present')]
+  await openWorkflow(page, workflow, 'attendance')
+  await selectDaily(page)
+  const dialog = await openCorrection(page)
+  const reads = workflow.count('attendance')
+  await expect(dialog).toContainText(f.students[0].name)
+  await expect(dialog).toContainText(dailyScope.date)
+  await expect(dialog).toContainText('Current status Present · Revision 0')
+  const submit = dialog.getByRole('button', { name: 'Save correction' })
+  await submit.click()
+  await expect(dialog.getByText('Enter a correction reason of 1 to 180 characters.')).toBeVisible()
+  expect(workflow.count('correction')).toBe(0)
+  await correctionDraft(dialog, 'absent', '  Confirmed absence  ')
+  const hold = workflow.hold(workflow.replies.correction)
+  workflow.replies.correction = hold.reply
+  try {
+    await submit.click()
+    const pending = await hold.started
+    expect(pending.body).toEqual({ status: 'absent', reason: 'Confirmed absence', expectedRevision: 0 })
+    await expect(submit).toBeDisabled()
+    await dialog.locator('form').evaluate((form) => form.requestSubmit())
+    hold.release()
+    await expect(student(page, 0)).toContainText('Absent (recorded)')
+    await expect(page.getByText('Correction saved as absent · Revision 1')).toBeVisible()
+    await expect(label(page, 'Section')).toHaveValue(dailyScope.sectionId)
+    expect(workflow.count('correction')).toBe(1)
+    expect(workflow.count('attendance')).toBe(reads + 1)
+  } finally { hold.release() }
+})
+
+test('a stale correction refreshes the record and needs a deliberate fresh revision', async ({ page, workflow }) => {
+  workflow.state.records = [f.attendance(fixtureScope, f.students[0]._id, 'present')]
+  await openRoster(page, workflow)
+  const dialog = await openCorrection(page)
+  const submit = dialog.getByRole('button', { name: 'Save correction' })
+  await correctionDraft(dialog, 'absent', 'Review attendance')
+  const original = workflow.replies.correction
+  workflow.replies.correction = (call) => {
+    workflow.state.records[0] = { ...workflow.state.records[0], revision: 1, status: 'late' }
+    workflow.replies.correction = original
+    return original(call)
+  }
+  await submit.click()
+  await expect(student(page, 0)).toContainText('Late (recorded)')
+  await expect(page.getByText(/attendance record changed/)).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  expect(workflow.count('correction')).toBe(1)
+  await openCorrection(page)
+  await expect(dialog).toContainText('Current status Late · Revision 1')
+  await correctionDraft(dialog, 'leave', 'Reviewed new revision')
+  await submit.click()
+  await expect(student(page, 0)).toContainText('Leave (recorded)')
+  expect(workflow.calls.filter(({ key }) => key === 'correction').map(({ body }) => body.expectedRevision)).toEqual([0, 1])
+})
+
+test('loss of class-teacher authority refreshes discovery and removes correction access', async ({ page, workflow }) => {
+  workflow.state.records = [f.attendance(dailyScope, f.students[0]._id, 'present')]
+  await openWorkflow(page, workflow, 'attendance')
+  await selectDaily(page)
+  const dialog = await openCorrection(page)
+  await correctionDraft(dialog, 'absent', 'Review attendance')
+  workflow.state.dailySections = []
+  await dialog.getByRole('button', { name: 'Save correction' }).click()
+  await expect(page.getByText(/Correction access changed/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'No class-teacher sections' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Correct attendance for/ })).toHaveCount(0)
+  expect(workflow.count('correction')).toBe(1)
+})
+
+for (const committed of [true, false]) {
+  test(`an uncertain correction requires review when the read shows ${committed ? 'the requested state' : 'the previous state'}`, async ({ page, workflow }) => {
+    workflow.state.records = [f.attendance(fixtureScope, f.students[0]._id, 'present')]
+    await openRoster(page, workflow)
+    const dialog = await openCorrection(page)
+    await correctionDraft(dialog, 'late', 'Review attendance')
+    const original = workflow.replies.correction
+    workflow.replies.correction = (call) => {
+      if (committed) expect(original(call).status).toBe(200)
+      return 'network-failure'
+    }
+    await dialog.getByRole('button', { name: 'Save correction' }).click()
+    await expect(page.getByText(/correction outcome remains unconfirmed/)).toBeVisible()
+    await expect(page.getByText(committed ? 'Last observed status is late · Revision 1'
+      : 'Last observed status is present · Revision 0')).toBeVisible()
+    await expect(page.getByRole('button', { name: /Correct attendance for/ })).toHaveCount(0)
+    expect(workflow.count('correction')).toBe(1)
+    await page.getByRole('button', { name: 'Acknowledge unconfirmed correction' }).click()
+    await openCorrection(page)
+    await expect(dialog).toContainText(committed ? 'Current status Late · Revision 1' : 'Current status Present · Revision 0')
+    expect(workflow.count('correction')).toBe(1)
+  })
+}
 
 test('class label failure does not block authorized roster access', async ({ page, workflow }) => {
   workflow.replies.classNames = workflowFailure(500, 'INTERNAL')

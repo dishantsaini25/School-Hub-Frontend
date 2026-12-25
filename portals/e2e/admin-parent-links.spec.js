@@ -1,4 +1,4 @@
-import { expect, mockFailure, mockPassword, mockSuccess, test } from './fixtures/mock-api.js'
+import { expect, mockFailure, mockPassword, mockSuccess, test as base } from './fixtures/mock-api.js'
 import { apiBase, dashboardHeading, logIn, signInButton } from './helpers/portal.js'
 
 const path = '/admin/parent-links'
@@ -7,6 +7,48 @@ const dialog = (page) => page.getByRole('dialog')
 const relationship = (page, relation) => page.getByRole('row').filter({ has: page.getByRole('cell', { name: relation, exact: true }) })
 const count = (mock, method, endpoint = path) => mock.linkCalls.filter((call) =>
   call.method === method && call.path === endpoint).length
+
+const test = base.extend({
+  browseMock: [async ({ context, mock }, use) => {
+    const seen = new Map()
+    const calls = []
+    // Extend the existing synthetic relationship state without modifying the
+    // shared mock. Writes and injected failures still use its original routes.
+    await context.route(`${apiBase}${path}/browse**`, async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const query = Object.fromEntries(url.searchParams)
+      calls.push(query)
+      const authorization = request.headers().authorization
+      const result = await request.frame().page().evaluate(async ({ url, authorization }) => {
+        const reply = await globalThis.fetch(url, { headers: { Authorization: authorization } })
+        return { status: reply.status, body: await reply.json() }
+      }, { url: apiBase + path, authorization })
+      if (!Array.isArray(result.body.data)) {
+        await route.fulfill({ status: result.status, json: result.body })
+        return
+      }
+      const current = new Set(result.body.data.map(({ _id }) => _id))
+      for (const [id, old] of seen) {
+        if (!current.has(id)) seen.set(id, { ...old, archived: true, archiveReason: 'Archived in fixture' })
+      }
+      for (const row of result.body.data) seen.set(row._id, row)
+      const visibility = query.status ?? 'active'
+      const rows = [...seen.values()].filter((row) =>
+        (visibility === 'all' || row.archived === (visibility === 'archived')) &&
+        ['_id', 'parentId', 'studentId'].every((field) => {
+          const filter = query[field === '_id' ? 'id' : field]
+          return !filter || row[field] === filter
+        }))
+      rows.sort((left, right) => (left._id.localeCompare(right._id)) * (query.sort === 'oldest' ? 1 : -1))
+      const page = Number(query.page ?? 1)
+      const limit = Number(query.limit ?? 25)
+      await route.fulfill({ json: { success: true, data: rows.slice((page - 1) * limit, page * limit),
+        pagination: { page, limit, total: rows.length, totalPages: Math.ceil(rows.length / limit) } } })
+    })
+    await use({ calls, mock })
+  }, { auto: true }],
+})
 
 async function signIn(page, role = 'admin') {
   await page.goto('/login')
@@ -101,7 +143,7 @@ test('keeps links visible during incomplete account loading and recovers on retr
   expect(count(mock, 'GET')).toBe(1)
 })
 
-test('retries malformed link data and shows an empty list without claiming pagination', async ({ page, mock }) => {
+test('retries malformed link data and shows a bounded empty page', async ({ page, mock }) => {
   mock.nextLink('GET', path, mockSuccess({ rows: [] }))
   mock.nextLink('GET', path, mockSuccess([]))
   await openLinks(page)
@@ -109,6 +151,7 @@ test('retries malformed link data and shows an empty list without claiming pagin
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('heading', { name: 'No active parent links' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add link' })).toBeEnabled()
+  await expect(page.getByRole('navigation', { name: 'Parent link pages' })).toContainText('0 items')
   expect(count(mock, 'GET')).toBe(2)
 })
 
@@ -189,7 +232,7 @@ test('reconciles an uncertain create and requires acknowledgement after reopenin
   expect(count(mock, 'POST')).toBe(2)
 })
 
-test('reconciles an uncertain archive by exact ID and rejects malformed creation success', async ({ page, mock }) => {
+test('reconciles an uncertain archive by exact ID and rejects malformed creation success', async ({ page, mock, browseMock }) => {
   await openLinks(page)
   const endpoint = path + '/' + id(1001)
   mock.nextLink('DELETE', endpoint, { commit: true, disconnect: true })
@@ -197,7 +240,8 @@ test('reconciles an uncertain archive by exact ID and rejects malformed creation
   let form = dialog(page)
   await form.getByLabel('Archive reason').fill('Ended')
   await form.getByRole('button', { name: 'Archive relationship' }).click()
-  await expect(form.getByText(/exact link ID is absent.*does not confirm/i)).toBeVisible()
+  await expect(form.getByText(/exact link ID is archived.*does not confirm/i)).toBeVisible()
+  expect(browseMock.calls).toContainEqual(expect.objectContaining({ id: id(1001), status: 'all' }))
   await form.getByRole('button', { name: 'Close and refresh links' }).click()
   await expect(relationship(page, 'Guardian')).toHaveCount(0)
   form = await createForm(page, id(2), id(1), 'New guardian')
@@ -205,7 +249,7 @@ test('reconciles an uncertain archive by exact ID and rejects malformed creation
   const submit = form.getByRole('button', { name: 'Create link' })
   await expect(submit).toBeDisabled()
   await form.getByRole('button', { name: 'Check previous outcome' }).click()
-  await expect(form.getByText(/exact link ID is absent.*does not confirm/i)).toBeVisible()
+  await expect(form.getByText(/exact link ID is archived.*does not confirm/i)).toBeVisible()
   expect(count(mock, 'DELETE', endpoint)).toBe(1)
   expect(count(mock, 'POST')).toBe(0)
   await form.getByRole('checkbox', { name: /I acknowledge/ }).check()
@@ -214,6 +258,61 @@ test('reconciles an uncertain archive by exact ID and rejects malformed creation
   await expect(form.getByRole('alert')).toContainText('Outcome unconfirmed')
   await expect(form.getByText(/pair was not found.*unconfirmed/i)).toBeVisible()
   expect(count(mock, 'POST')).toBe(1)
+})
+
+test('browses an archived pair by exact IDs and does not offer restore', async ({ page, browseMock }) => {
+  await openLinks(page)
+  await relationship(page, 'Guardian').getByRole('button', { name: /Archive link/ }).click()
+  await dialog(page).getByLabel('Archive reason').fill('Historical example')
+  await dialog(page).getByRole('button', { name: 'Archive relationship' }).click()
+  await expect(relationship(page, 'Guardian')).toHaveCount(0)
+  await page.getByLabel('Visibility').selectOption('archived')
+  await page.getByLabel('Filter by parent').selectOption(id(2))
+  await page.getByLabel('Filter by student').selectOption(id(1))
+  const row = relationship(page, 'Guardian')
+  await expect(row).toContainText('Archived')
+  await expect(row.getByRole('button')).toHaveCount(0)
+  expect(browseMock.calls).toContainEqual(expect.objectContaining({ status: 'archived', parentId: id(2), studentId: id(1) }))
+})
+
+test('exact record ID validates, resets pagination and preserves the visibility filter', async ({ page, browseMock }) => {
+  const calls = []
+  const recordId = id(1001)
+  await page.route(`${apiBase}${path}/browse**`, (route) => {
+    const query = Object.fromEntries(new URL(route.request().url()).searchParams)
+    calls.push(query)
+    const rows = Array.from({ length: 26 }, (_, index) => ({
+      _id: id(1001 + index), parentId: id(2), studentId: id(1), relation: 'Fixture ' + index,
+      archived: false, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    })).filter((row) => !query.id || row._id === query.id)
+    const limit = 25
+    const pageNumber = Number(query.page)
+    return route.fulfill({ json: { success: true, data: rows.slice((pageNumber - 1) * limit, pageNumber * limit),
+      pagination: { page: pageNumber, limit, total: rows.length, totalPages: Math.ceil(rows.length / limit) } } })
+  })
+  await openLinks(page)
+  expect(browseMock.calls).toHaveLength(0)
+  await page.getByLabel('Visibility').selectOption('all')
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByText('26 items · Page 2 of 2')).toBeVisible()
+  const input = page.getByLabel('Record ID')
+  const apply = page.getByRole('button', { name: 'Apply ID filter' })
+  const before = calls.length
+  await input.fill(recordId + '0')
+  await apply.click()
+  await expect(page.getByRole('alert')).toHaveText('Use a 24-character hexadecimal ID.')
+  await expect(page.getByText('26 items · Page 2 of 2')).toBeVisible()
+  expect(calls).toHaveLength(before)
+  await input.fill(' ' + recordId + ' ')
+  await apply.click()
+  await expect(page.getByText('1 item · Page 1 of 1')).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Fixture 0', exact: true })).toBeVisible()
+  expect(calls.at(-1)).toMatchObject({ page: '1', id: recordId, status: 'all' })
+  await input.clear()
+  await apply.click()
+  await expect(page.getByText('26 items · Page 1 of 2')).toBeVisible()
+  expect(calls.at(-1)).toMatchObject({ page: '1', status: 'all' })
+  expect(calls.at(-1)).not.toHaveProperty('id')
 })
 
 test('cancels a pending write on tab takeover without exposing its response', async ({ page, context, mock }) => {

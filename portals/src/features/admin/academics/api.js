@@ -21,7 +21,7 @@ function invalidResponse() {
 }
 
 export function parseMasterRecord(kind, row) {
-  if (!isRecord(row) || !isId(row._id) || !isText(row.name)) invalidResponse()
+  if (!isRecord(row) || !isId(row._id) || !isText(row.name) || typeof row.archived !== 'boolean') invalidResponse()
   if (kind === 'sessions' && (!isoDate(row.startDate) || !isoDate(row.endDate) ||
       row.endDate <= row.startDate || typeof row.isCurrent !== 'boolean')) invalidResponse()
   if (kind === 'classes' && !isText(row.name)) invalidResponse()
@@ -55,9 +55,9 @@ export function parseTeachers(response) {
   }
 }
 
-export async function listMasterRecords(kind, { page = 1, limit = 25, signal } = {}) {
+export async function listMasterRecords(kind, { page = 1, limit = 25, signal, ...filters } = {}) {
   if (!Object.hasOwn(paths, kind)) invalidResponse()
-  return parseMasterList(await apiClient.get(paths[kind], { params: { page, limit }, signal }), kind)
+  return parseMasterList(await apiClient.get(paths[kind], { params: { page, limit, ...filters }, signal }), kind)
 }
 
 export async function listAllMasterRecords(kind, signal) {
@@ -103,6 +103,16 @@ export async function archiveMasterRecord(kind, id, reason) {
   return validateMasterMutation(kind, response.data, { mode: 'archive', id, changes: { archiveReason: reason } })
 }
 
+export async function restoreMasterRecord(kind, id, body) {
+  if (!Object.hasOwn(paths, kind) || !isId(id)) invalidResponse()
+  const { data } = await apiClient.post(`${paths[kind]}/${id}/restore`, body)
+  const row = parseMasterRecord(kind, data)
+  if (row._id !== id || row.archived !== false ||
+      (kind === 'sessions' && row.isCurrent) ||
+      (body.confirmedClassTeacherId && row.classTeacherId !== body.confirmedClassTeacherId)) invalidResponse()
+  return row
+}
+
 function matchesChanges(row, changes) {
   return Object.entries(changes).every(([field, value]) => row[field] === value)
 }
@@ -129,6 +139,17 @@ export async function reconcileMaster(operation, signal) {
       : { confirmed: false, message: 'No matching active record was found. The creation remains unconfirmed.' }
   }
   if (!Object.hasOwn(paths, kind) || !isId(id)) invalidResponse()
+  if (mode === 'restore' || mode === 'archive') {
+    const { rows } = await listMasterRecords(kind, { id, status: 'all', limit: 2, signal })
+    if (rows.some((row) => row._id !== id)) invalidResponse()
+    const row = rows[0]
+    return {
+      confirmed: false,
+      message: row
+        ? `The exact record is currently ${row.archived === true ? 'archived' : 'active'}. The earlier request remains unconfirmed.`
+        : 'The exact record is unavailable. The earlier request remains unconfirmed.',
+    }
+  }
   let row
   try {
     const response = await apiClient.get(`${paths[kind]}/${id}`, { signal })
@@ -140,7 +161,47 @@ export async function reconcileMaster(operation, signal) {
   }
   if (mode === 'edit' && row && matchesChanges(row, changes))
     return { confirmed: true, message: 'The active record matches the submitted changes.' }
-  if (mode === 'archive' && !row)
-    return { confirmed: false, message: 'The record is unavailable in active details. The archive outcome remains unconfirmed.' }
   return { confirmed: false, message: 'The active record does not confirm the requested change.' }
+}
+
+export function parseManagementPage(response, parseRow) {
+  const metadata = response?.pagination
+  if (!Array.isArray(response?.data) || !metadata || ![metadata.page, metadata.limit, metadata.total, metadata.totalPages].every(Number.isSafeInteger) ||
+      metadata.page < 1 || metadata.limit < 1 || metadata.limit > 100 || metadata.total < 0 ||
+      metadata.totalPages !== Math.ceil(metadata.total / metadata.limit) || response.data.length > metadata.limit) invalidResponse()
+  const rows = response.data.map(parseRow)
+  if (new Set(rows.map(({ _id }) => _id)).size !== rows.length) invalidResponse()
+  return { rows, pagination: metadata }
+}
+
+export function managementRecord(row) {
+  if (!isRecord(row) || !isId(row._id)) invalidResponse()
+  return row
+}
+
+const operationKinds = ['enrollments', 'allocations', 'timetables', 'exams']
+
+function operationPath(kind, id) {
+  if (!operationKinds.includes(kind) || (id !== undefined && !isId(id))) invalidResponse()
+  return `/admin/${kind}${id ? '/' + id : ''}`
+}
+
+function operationRecord(row) {
+  managementRecord(row)
+  if (typeof row.archived !== 'boolean' || !isId(row.sectionId)) invalidResponse()
+  return row
+}
+
+export async function listAcademicOperations(kind, params, signal) {
+  return parseManagementPage(await apiClient.get(operationPath(kind), { params, signal }), operationRecord)
+}
+
+export async function writeAcademicOperation(kind, mode, record, body) {
+  const path = operationPath(kind, record?._id)
+  const response = mode === 'archive' ? await apiClient.delete(path, { data: body })
+    : mode === 'edit' ? await apiClient.patch(path, body) : await apiClient.post(path, body)
+  const row = operationRecord(response.data)
+  if ((record && row._id !== record._id) || row.archived !== (mode === 'archive') ||
+      !matchesChanges(row, mode === 'archive' ? { archiveReason: body.reason } : body)) invalidResponse()
+  return row
 }

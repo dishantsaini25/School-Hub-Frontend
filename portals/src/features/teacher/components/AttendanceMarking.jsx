@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, DataTable, Select } from '../../../shared/components/ui/index.js'
+import { Button, DataTable, Input, Modal, Select } from '../../../shared/components/ui/index.js'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { readRoster } from '../api.js'
-import { attendanceStatuses, buildAttendancePayload, occupiedAttendanceSlots, recordedStudents, sameAttendanceScope } from '../attendance-data.js'
-import { hasUnresolvedAttendance } from '../useAttendanceSubmission.js'
+import { attendanceStatuses, buildAttendancePayload, correctionPayload, isAttendanceRevision, occupiedAttendanceSlots, recordedStudents, sameAttendanceScope } from '../attendance-data.js'
+import { correctionBlocksWrites, hasUnresolvedAttendance } from '../useAttendanceSubmission.js'
 import { useTeacherRead } from '../useTeacherRead.js'
 import TeacherReadError from './TeacherReadError.jsx'
 
@@ -58,13 +58,49 @@ function BatchNotice({ batch, ready, readFailed, retryEligible, onRefresh, onAck
   )
 }
 
-export default function AttendanceMarking({ scope, submission }) {
-  const { classId, sectionId, subjectId } = scope
-  const rosterReader = useCallback((signal) => readRoster({ classId, sectionId, subjectId }, signal), [classId, sectionId, subjectId])
+function CorrectionDialog({ student, record, context, saving, onClose, onSubmit }) {
+  const [status, setStatus] = useState(record.status)
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState(false)
+  const firstField = useRef(null)
+  return (
+    <Modal open title="Correct attendance" initialFocusRef={firstField} onClose={() => { if (!saving) onClose() }}
+      dismissOnEscape={!saving} dismissOnBackdrop={!saving}>
+      <form className="space-y-4" noValidate onSubmit={(event) => {
+        event.preventDefault()
+        if (saving) return
+        let payload
+        try {
+          payload = correctionPayload(record, status, reason)
+        } catch {
+          setError(true)
+          return
+        }
+        void onSubmit(payload)
+      }}>
+        <p className="break-words font-medium">{student.name} · Roll {student.rollNo}</p>
+        <p>{context} · {record.date} · Current status {statusLabel(record.status)} · Revision {record.revision}</p>
+        <Select ref={firstField} label="New attendance status" options={statusOptions.slice(1)}
+          value={status} onChange={(event) => setStatus(event.target.value)} disabled={saving} required />
+        <Input label="Correction reason" value={reason} onChange={(event) => { setReason(event.target.value); setError(false) }}
+          error={error ? 'Enter a correction reason of 1 to 180 characters.' : undefined} disabled={saving} required />
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={saving}>Save correction</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+export default function AttendanceMarking({ scope, submission, onAuthorityLost, context }) {
+  const { classId, sectionId, subjectId, period } = scope
+  const rosterReader = useCallback((signal) => readRoster({ classId, sectionId, subjectId, period }, signal), [classId, sectionId, subjectId, period])
   const roster = useTeacherRead(rosterReader)
   const attendance = useTeacherRead(submission.readRecords)
   const [draft, setDraft] = useState({})
   const [outcome, setOutcome] = useState(null)
+  const [editing, setEditing] = useState(null)
   const lifetime = useRef(null)
 
   useEffect(() => {
@@ -74,10 +110,12 @@ export default function AttendanceMarking({ scope, submission }) {
   }, [])
 
   const ready = roster.status === 'ready' && attendance.status === 'ready'
-  const { batch } = submission
+  const { batch, correction } = submission
   const unresolved = hasUnresolvedAttendance(batch)
   const related = batch && sameAttendanceScope(batch.scope, scope)
   const saving = batch?.phase === 'saving'
+  const correcting = correction?.phase === 'saving'
+  const correctionBlocked = correctionBlocksWrites(correction)
   const recorded = ready ? recordedStudents(attendance.data, roster.data, scope) : new Map()
   const occupied = ready ? occupiedAttendanceSlots(attendance.data, roster.data, scope) : new Map()
   const retryEntries = related && batch.phase === 'reviewed' ? batch.assessment.retryEntries : []
@@ -87,7 +125,7 @@ export default function AttendanceMarking({ scope, submission }) {
   const entries = unresolved ? (saving && related ? batch.attemptEntries : retryEntries) : ready ? roster.data.flatMap(({ _id }) =>
     draft[_id] && !occupied.has(_id) ? [{ studentId: _id, status: draft[_id] }] : [],
   ) : []
-  const canSubmit = ready && !saving && entries.length >= 1 && entries.length <= 100 &&
+  const canSubmit = ready && !saving && !correctionBlocked && !editing && entries.length >= 1 && entries.length <= 100 &&
     (!unresolved || (related && retryEligible && batch.acknowledged))
   const retainedStatuses = unresolved && related ? new Map(batch.entries.map(({ studentId, status }) => [studentId, status])) : new Map()
 
@@ -108,6 +146,19 @@ export default function AttendanceMarking({ scope, submission }) {
     if (!result.tracked) setOutcome(result)
     if (result.refreshRoster) roster.retry()
     if (result.refresh) attendance.retry()
+  }
+
+  async function submitCorrection(payload) {
+    const signal = lifetime.current
+    if (!editing || !signal || signal.aborted) return
+    const phase = await submission.submitCorrection(scope, editing.record, payload)
+    if (!phase || signal.aborted) return
+    setEditing(null)
+    attendance.retry()
+    if (phase === 'authority-lost') {
+      roster.retry()
+      onAuthorityLost()
+    }
   }
 
   function notice() {
@@ -133,11 +184,19 @@ export default function AttendanceMarking({ scope, submission }) {
     { key: 'rollNo', header: 'Roll number' },
     { key: 'status', header: 'Attendance status', render: (row) => {
       const existing = recorded.get(row._id)
-      if (existing) return <span className="font-medium">{statusLabel(existing.status)} (recorded)</span>
+      if (existing) return (
+        <div className="space-y-1">
+          <p className="font-medium">{statusLabel(existing.status)} (recorded)</p>
+          {isAttendanceRevision(existing.revision) && !unresolved && !correctionBlocked && (
+            <Button variant="outline" size="sm" aria-label={`Correct attendance for ${row.name}, roll ${row.rollNo}`}
+              onClick={() => setEditing({ student: row, record: existing })}>Correct</Button>
+          )}
+        </div>
+      )
       if (occupied.has(row._id)) return <span className="font-medium">Already recorded for this period</span>
       return (
         <Select label={`Status for ${row.name}, roll ${row.rollNo}`} options={statusOptions} value={unresolved ? retainedStatuses.get(row._id) ?? '' : draft[row._id] ?? ''}
-          disabled={unresolved} onChange={(event) => {
+          disabled={unresolved || correctionBlocked} onChange={(event) => {
             const value = event.target.value
             setDraft((current) => ({ ...current, [row._id]: value }))
           }} />
@@ -152,6 +211,9 @@ export default function AttendanceMarking({ scope, submission }) {
       {related && <BatchNotice batch={batch} ready={ready} retryEligible={retryEligible}
         readFailed={roster.status === 'error' || attendance.status === 'error'}
         onRefresh={() => { roster.retry(); attendance.retry() }} onAcknowledge={() => submission.acknowledge(scope)} />}
+      {correction?.phase === 'uncertain' && ready && sameAttendanceScope(correction.scope, scope) && (
+        <Button variant="outline" onClick={attendance.retry}>Refresh correction evidence</Button>
+      )}
       {roster.status === 'error' && <TeacherReadError resource="eligible roster" error={roster.error} onRetry={roster.retry} retryLabel="Retry roster" />}
       {attendance.status === 'error' && <TeacherReadError resource="existing attendance" error={attendance.error} onRetry={attendance.retry} retryLabel="Retry attendance" />}
       {!ready && (roster.status === 'loading' || attendance.status === 'loading') && <LoadingState label="Loading roster and existing attendance…" />}
@@ -169,6 +231,8 @@ export default function AttendanceMarking({ scope, submission }) {
           </div>
         </form>
       ))}
+      {editing && <CorrectionDialog {...editing} context={context} saving={correcting}
+        onClose={() => setEditing(null)} onSubmit={submitCorrection} />}
     </section>
   )
 }

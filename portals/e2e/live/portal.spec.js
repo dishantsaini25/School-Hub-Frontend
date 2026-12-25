@@ -1,22 +1,33 @@
 import process from 'node:process'
-import { expect, test } from '@playwright/test'
-import { apiBase, dashboardHeading, logIn, portalOrigin, roles, signInButton } from '../helpers/portal.js'
+import { expect, test as base } from '@playwright/test'
+import { createLiveNetworkGuard, dashboardHeading, liveAddresses, liveChromiumArgs, logIn, roles, signInButton } from '../helpers/portal.js'
 
+const addresses = liveAddresses(process.env.SCHOOLHUB_LIVE_VERIFIED_API_BASE)
+const { apiBase } = addresses
 const api = new URL(apiBase)
-const app = new URL(portalOrigin)
 const specificResponse = (page, path, method) => page.waitForResponse((response) =>
   response.url() === apiBase + path && response.request().method() === method, { timeout: 8000 })
 
-test.beforeEach(async ({ context }) => {
-  if (process.env.SCHOOLHUB_PLAYWRIGHT_LIVE !== '1') throw new Error('Use npm run test:live with database confirmation.')
-  await context.route('**/*', (route) => {
-    const url = new URL(route.request().url())
-    if (url.origin === app.origin || (url.origin === api.origin && url.pathname.startsWith(api.pathname + '/'))) {
-      return route.continue()
+const test = base.extend({
+  networkGuard: async ({ context }, use) => {
+    if (process.env.SCHOOLHUB_PLAYWRIGHT_LIVE !== '1') throw new Error('Use npm run test:live with database confirmation.')
+    const guard = await createLiveNetworkGuard(context, addresses)
+    try {
+      await use(guard)
+    } finally {
+      await guard.close()
     }
-    return route.abort('blockedbyclient')
-  })
+  },
+  page: async ({ networkGuard }, use) => { await use(await networkGuard.newPage()) },
 })
+test.use({ launchOptions: { args: liveChromiumArgs } })
+
+async function refreshCookie(context) {
+  const cookie = (await context.cookies(apiBase + '/auth/refresh')).find(({ name }) => name === 'school')
+  expect(Boolean(cookie?.value) && cookie.domain === api.hostname && cookie.path === '/api/v1/auth' &&
+    cookie.httpOnly && cookie.sameSite === 'Strict' && !cookie.secure).toBe(true)
+  return cookie.value
+}
 
 async function signIn(page, role) {
   const password = process.env[`SCHOOLHUB_LIVE_${role.toUpperCase()}_PASSWORD`]
@@ -27,7 +38,7 @@ async function signIn(page, role) {
   const [login, identity] = await Promise.all([
     specificResponse(page, '/auth/login', 'POST'),
     specificResponse(page, '/auth/me', 'GET'),
-    logIn(page, `${role}@school.test`, password),
+    logIn(page, `${role}@school.test`, password).catch(() => { throw new Error('Could not submit synthetic sign-in.') }),
   ])
   expect(login.status()).toBe(200)
   expect(identity.status()).toBe(200)
@@ -64,10 +75,7 @@ for (const role of roles) {
     expect(flags.includes('max-age=604800')).toBe(true)
     expect(flags.includes('secure')).toBe(false)
     expect(flags.some((flag) => flag.startsWith('domain='))).toBe(false)
-    const cookies = await context.cookies(apiBase + '/auth/refresh')
-    expect(cookies.some(({ name, domain, httpOnly, sameSite, path, secure }) =>
-      name === 'school' && domain === 'localhost' && path === '/api/v1/auth' &&
-      httpOnly && sameSite === 'Strict' && !secure)).toBe(true)
+    const originalRefreshCookie = await refreshCookie(context)
 
     const leaked = await page.evaluate((secret) => {
       const knownKeys = ['schoolhub.portal.ownership', 'schoolhub.portal.sidebar-collapsed',
@@ -75,7 +83,7 @@ for (const role of roles) {
       return [...Object.entries(localStorage), ...Object.entries(sessionStorage)].some(([key, value]) =>
         !knownKeys.includes(key) || value.includes(secret) || /eyJ[\w-]+\.[\w-]+\.[\w-]+/.test(value)) ||
         document.cookie.split('; ').some((entry) => entry.startsWith('school='))
-    }, password)
+    }, password).catch(() => { throw new Error('Could not verify browser credential storage.') })
     expect(leaked).toBe(false)
 
     const [refresh, identity] = await Promise.all([
@@ -85,6 +93,7 @@ for (const role of roles) {
     ])
     expect(refresh.status()).toBe(200)
     expect(identity.status()).toBe(200)
+    expect((await refreshCookie(context)) !== originalRefreshCookie).toBe(true)
     await expect(dashboardHeading(page, role)).toBeVisible()
 
     const countRefresh = monitorRefresh(page)
@@ -122,9 +131,9 @@ test('admin navigates the original regression sequence', async ({ page }) => {
   await signOut(page)
 })
 
-test('same-context tabs transfer an actual backend session', async ({ context, page }) => {
+test('same-context tabs transfer an actual backend session', async ({ networkGuard, page }) => {
   await signIn(page, 'admin')
-  const second = await context.newPage()
+  const second = await networkGuard.newPage()
   const countRefresh = monitorRefresh(second)
   await second.goto('/login')
   await expect(second.getByRole('button', { name: 'Use this tab' })).toBeVisible()

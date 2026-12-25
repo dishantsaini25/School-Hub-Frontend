@@ -1,6 +1,31 @@
 import { ApiError } from '../../shared/api/errors.js'
 import { isId, isRecord } from './dashboard-data.js'
 
+export function parseClassTeacherSections(data) {
+  if (!Array.isArray(data)) throw new ApiError('INVALID_RESPONSE')
+  const seen = new Set()
+  return data.map((row) => {
+    if (!isRecord(row) || !isId(row._id) || !isId(row.sessionId) || !isRecord(row.classId) ||
+        !isId(row.classId._id) || typeof row.name !== 'string' || !row.name.trim() ||
+        typeof row.classId.name !== 'string' || !row.classId.name.trim() || seen.has(row._id)) {
+      throw new ApiError('INVALID_RESPONSE')
+    }
+    seen.add(row._id)
+    return { _id: row._id, name: row.name, sessionId: row.sessionId, classId: { _id: row.classId._id, name: row.classId.name } }
+  })
+}
+
+export function dailyOptions(rows, selection) {
+  const classes = new Map(rows.map(({ classId }) => [classId._id, classId.name]))
+  const sections = rows.filter(({ classId }) => classId._id === selection.classId)
+    .map(({ _id, name }) => ({ value: _id, label: name }))
+  return {
+    classes: Array.from(classes, ([value, label]) => ({ value, label })),
+    sections,
+    authorized: sections.some(({ value }) => value === selection.sectionId),
+  }
+}
+
 export function parsePublicClasses(data) {
   if (!Array.isArray(data)) throw new ApiError('INVALID_RESPONSE')
   const names = new Map()

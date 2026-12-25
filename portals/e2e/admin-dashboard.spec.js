@@ -130,12 +130,15 @@ test('discards the first tab pending read after session takeover', async ({ cont
 
 test('cancels a read on unmount and ignores it after returning', async ({ page, mock }) => {
   const obsolete = holdObsoleteDashboard(mock)
+  await page.route((url) => url.pathname === '/api/v1/admin/enrollments', (route) =>
+    route.fulfill({ json: { success: true, data: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 0 } } }))
   await signIn(page)
   await obsolete.started
   const cancelled = waitForCancellation(page)
   await page.getByRole('link', { name: 'Enrollments' }).click()
   await cancelled
-  await expect(page.getByText('Coming Soon')).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Enrollments' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Pagination' })).toContainText('0 items')
   await page.getByRole('link', { name: 'Dashboard', exact: true }).click()
   await expect(stat(page, 'Active students').getByText('12', { exact: true })).toBeVisible()
   obsolete.release()

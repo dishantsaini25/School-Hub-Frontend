@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { academicOptions, changeAcademicSelection, parsePublicClasses } from './academic-data.js'
-import { buildAttendancePayload, isCalendarDate, matchesAttendanceScope, occupiedAttendanceSlots, parseAttendance, parseRoster, reconcileAttendanceBatch, recordedStudents, sameAttendanceEntries, sameAttendanceScope, todayIST, validAttendanceScope, validateCreatedAttendance } from './attendance-data.js'
+import { academicOptions, changeAcademicSelection, dailyOptions, parseClassTeacherSections, parsePublicClasses } from './academic-data.js'
+import { buildAttendancePayload, correctionPayload, isCalendarDate, matchesAttendanceScope, occupiedAttendanceSlots, parseAttendance, parseRoster, reconcileAttendanceBatch, recordedStudents, sameAttendanceEntries, sameAttendanceScope, todayIST, validAttendanceScope, validateCorrectedAttendance, validateCreatedAttendance } from './attendance-data.js'
 import { parseAllocations } from './dashboard-data.js'
 import { workflowFixtures as f } from './tests/response-fixtures.js'
 
@@ -81,6 +81,37 @@ test('builds exact subject payload and rejects duplicates, recorded students and
     throws(() => buildAttendancePayload(selected, roster, recorded, entries, today), 'INVALID')
   }
   throws(() => buildAttendancePayload({ ...selected, period: 0 }, roster, recorded, [entry], today), 'INVALID')
+})
+
+test('daily discovery uses class-teacher sections and submits period zero without a subject', () => {
+  const section = { ...f.cedar, classId: f.classNames[0], sessionId: f.sessionId }
+  const sections = parseClassTeacherSections([section])
+  const scope = { ...selected, subjectId: undefined, period: 0 }
+  assert.ok(dailyOptions(sections, scope).authorized)
+  assert.equal(dailyOptions(sections, { ...scope, classId: f.otherClassId }).authorized, false)
+  assert.deepEqual(parseClassTeacherSections([]), [])
+  throws(() => parseClassTeacherSections([section, section]))
+  throws(() => parseClassTeacherSections([{ ...section, classId: f.classId }]))
+  assert.deepEqual(buildAttendancePayload(scope, roster, new Map(), [entry], today), {
+    sectionId: scope.sectionId, date: scope.date, period: 0, entries: [entry],
+  })
+})
+
+test('correction requires a valid revision and verifies identity, status and advancement', () => {
+  const previous = { ...record, revision: 0 }
+  const payload = correctionPayload(previous, 'late', ' Arrived later ')
+  assert.deepEqual(payload, { expectedRevision: 0, status: 'late', reason: 'Arrived later' })
+  throws(() => correctionPayload(record, 'late', 'Review'), 'INVALID')
+  throws(() => correctionPayload(previous, 'late', ' '), 'INVALID')
+  throws(() => correctionPayload(previous, 'late', 'x'.repeat(181)), 'INVALID')
+  throws(() => parseAttendance([{ ...record, revision: -1 }]))
+  const updated = { ...previous, revision: 1, status: 'late' }
+  assert.equal(validateCorrectedAttendance(updated, previous, payload).revision, 1)
+  for (const invalid of [
+    { ...updated, revision: 0 }, { ...updated, revision: 2 }, { ...updated, status: 'absent' },
+    { ...updated, markedBy: f.otherTeacherId }, { ...updated, studentId: entry.studentId },
+    { ...updated, date: today }, { ...updated, _id: f.sessionId },
+  ]) throws(() => validateCorrectedAttendance(invalid, previous, payload))
 })
 
 test('enforces the batch limit independently of duplicate students', () => {

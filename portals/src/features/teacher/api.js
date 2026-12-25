@@ -1,7 +1,7 @@
 import { apiClient } from '../../app/store.js'
 import { parseAllocations, parseDashboardCounts } from './dashboard-data.js'
-import { parsePublicClasses } from './academic-data.js'
-import { parseAttendance, parseRoster, validateCreatedAttendance } from './attendance-data.js'
+import { parseClassTeacherSections, parsePublicClasses } from './academic-data.js'
+import { parseAttendance, parseRoster, validateCorrectedAttendance, validateCreatedAttendance } from './attendance-data.js'
 import { parseTimetable } from './timetable-data.js'
 
 export async function readDashboard(signal) {
@@ -19,9 +19,14 @@ export async function readClassNames(signal) {
   return parsePublicClasses(data)
 }
 
-export async function readRoster({ classId, sectionId, subjectId }, signal) {
+export async function readClassTeacherSections(signal) {
+  const { data } = await apiClient.get('/teacher/class-teacher-sections', { signal })
+  return parseClassTeacherSections(data)
+}
+
+export async function readRoster({ classId, sectionId, subjectId, period }, signal) {
   const { data } = await apiClient.get(`/teacher/classes/${classId}/students`, {
-    params: { sectionId, subjectId }, signal,
+    params: period === 0 ? { sectionId, mode: 'daily' } : { sectionId, subjectId }, signal,
   })
   return parseRoster(data, sectionId)
 }
@@ -34,6 +39,11 @@ export async function readAttendance(signal) {
 export async function createAttendance(payload) {
   const { data } = await apiClient.post('/teacher/attendance/bulk', payload)
   return validateCreatedAttendance(data, payload)
+}
+
+export async function correctAttendance(record, payload) {
+  const { data } = await apiClient.patch(`/teacher/attendance/${record._id}`, payload)
+  return validateCorrectedAttendance(data, record, payload)
 }
 
 export async function readTimetable(signal) {

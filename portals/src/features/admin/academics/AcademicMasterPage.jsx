@@ -6,9 +6,10 @@ import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
 import { Input } from '../../../shared/components/ui/Input.jsx'
 import { Modal } from '../../../shared/components/ui/Modal.jsx'
 import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
+import { isManagementId } from '../cms/api.js'
 import { Select } from '../../../shared/components/ui/Select.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
-import { listAllMasterRecords, listAllTeachers, listMasterRecords, saveMasterRecord, archiveMasterRecord, masterMutationContext, reconcileMaster } from './api.js'
+import { listAllMasterRecords, listAllTeachers, listMasterRecords, saveMasterRecord, archiveMasterRecord, restoreMasterRecord, masterMutationContext, reconcileMaster } from './api.js'
 import { beginMasterMutation, finishMasterMutation, getMasterMutations, relatedMasterMutations, subscribeMasterMutations, updateMasterMutation } from './mutations.js'
 import { initialMasterValues, validateMasterForm } from './form.js'
 
@@ -34,10 +35,15 @@ function AcademicMasterContent({ kind, owner }) {
   const definition = definitions[kind]
   const [page, setPage] = useState(1)
   const [attempt, setAttempt] = useState(0)
+  const [search, setSearch] = useState('')
+  const [query, setQuery] = useState({})
+  const [recordId, setRecordId] = useState('')
+  const [idError, setIdError] = useState('')
   const [result, setResult] = useState({ status: 'loading', rows: [], pagination: null, references: {} })
   const [dialog, setDialog] = useState(null)
   const [values, setValues] = useState({})
   const [reason, setReason] = useState('')
+  const [confirmedTeacher, setConfirmedTeacher] = useState(false)
   const [fieldErrors, setFieldErrors] = useState({})
   const [formError, setFormError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -64,7 +70,7 @@ function AcademicMasterContent({ kind, owner }) {
       setResult({ status: 'loading', rows: [], pagination: null, references: {} })
       try {
         const [list, references] = await Promise.all([
-          listMasterRecords(kind, { page, limit, signal: controller.signal }),
+          listMasterRecords(kind, { page, limit, ...query, signal: controller.signal }),
           kind === 'sections'
             ? Promise.all([
               listAllMasterRecords('sessions', controller.signal),
@@ -84,7 +90,16 @@ function AcademicMasterContent({ kind, owner }) {
     }
     void load()
     return () => { current = false; controller.abort() }
-  }, [kind, page, attempt])
+  }, [kind, page, attempt, query])
+
+  useEffect(() => {
+    const timer = globalThis.setTimeout(() => {
+      const q = search.trim()
+      setQuery((current) => current.q === (q || undefined) ? current : { ...current, q: q || undefined })
+      setPage(1)
+    }, 250)
+    return () => globalThis.clearTimeout(timer)
+  }, [search])
 
   const references = result.references ?? {}
   const classOptions = useMemo(() => (references.classes ?? []).map((row) => ({ value: row._id, label: row.name })), [references.classes])
@@ -111,10 +126,16 @@ function AcademicMasterContent({ kind, owner }) {
   }
 
   function openArchive(record) {
-    setDialog({ mode: 'archive', record })
+    setDialog({ mode: record.archived === true ? 'restore' : 'archive', record })
+    setConfirmedTeacher(false)
     setReason('')
     setFormError('')
     setAcknowledged([])
+  }
+
+  function filter(field, value) {
+    setQuery((current) => ({ ...current, [field]: value || undefined }))
+    setPage(1)
   }
 
   function refreshAfterMutation(message) {
@@ -154,13 +175,15 @@ function AcademicMasterContent({ kind, owner }) {
     setFieldErrors({})
     setFormError('')
     let changes
-    if (dialog.mode === 'archive') {
+    if (dialog.mode === 'archive' || dialog.mode === 'restore') {
       const cleanReason = reason.trim()
       if (!cleanReason || cleanReason.length > 180) {
-        setFieldErrors({ reason: 'Enter an archive reason of 1 to 180 characters.' })
+        setFieldErrors({ reason: 'Enter a reason of 1 to 180 characters.' })
         return
       }
       changes = { reason: cleanReason }
+      if (dialog.mode === 'restore' && kind === 'sections' && confirmedTeacher)
+        changes.confirmedClassTeacherId = dialog.record.classTeacherId
     } else {
       const validation = validateMasterForm(kind, values)
       if (Object.keys(validation.errors).length) {
@@ -181,10 +204,11 @@ function AcademicMasterContent({ kind, owner }) {
     setSaving(true)
     setAcknowledged([])
     try {
-      if (dialog.mode === 'archive') await archiveMasterRecord(kind, dialog.record._id, changes.reason)
+      if (dialog.mode === 'restore') await restoreMasterRecord(kind, dialog.record._id, changes)
+      else if (dialog.mode === 'archive') await archiveMasterRecord(kind, dialog.record._id, changes.reason)
       else await saveMasterRecord(kind, changes, dialog.mode === 'edit' ? dialog.record._id : undefined)
       finishMasterMutation(owner, operation.operationId)
-      if (mounted.current) refreshAfterMutation(`${definition.singular} ${dialog.mode === 'archive' ? 'archived' : dialog.mode === 'edit' ? 'updated' : 'created'}.`)
+      if (mounted.current) refreshAfterMutation(`${definition.singular} ${{ archive: 'archived', restore: 'restored', edit: 'updated', create: 'created' }[dialog.mode]}.`)
     } catch (error) {
       if (error?.definitive) {
         finishMasterMutation(owner, operation.operationId)
@@ -235,6 +259,12 @@ function AcademicMasterContent({ kind, owner }) {
   if (result.status === 'error') return <ErrorState title={`Unable to load ${definition.title.toLowerCase()}`} message={result.error.message} onRetry={() => setAttempt((value) => value + 1)} />
 
   const editing = dialog?.mode === 'edit'
+  const restoring = dialog?.mode === 'restore'
+  const lifecycle = restoring || dialog?.mode === 'archive'
+  const needsTeacher = restoring && kind === 'sections' &&
+    references.sessions?.find((row) => row._id === dialog.record.sessionId)?.isCurrent !== false
+  const options = (items) => items.map(([value, label]) => ({ value, label }))
+  const any = { value: '', label: 'Any' }
   const formTitle = `${editing ? 'Edit' : 'Create'} ${definition.singular}`
   const dependentUnavailable = kind === 'sections' && (!sessionOptions.length || !classOptions.length || !teacherOptions.length) ||
     kind === 'subjects' && !classOptions.length
@@ -250,6 +280,39 @@ function AcademicMasterContent({ kind, owner }) {
           Add {definition.singular}
         </Button>
       </header>
+      <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+        event.preventDefault()
+        const id = recordId.trim()
+        if (id && !isManagementId(id)) {
+          setIdError('Use a 24-character hexadecimal ID.')
+          return
+        }
+        setIdError('')
+        filter('id', id)
+      }}>
+        <Input label="Record ID" value={recordId} onChange={(event) => setRecordId(event.target.value)} />
+        <Button type="submit" variant="outline">Apply ID filter</Button>
+      </form>
+      {idError && <p role="alert">{idError}</p>}
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Input label="Search" value={search} maxLength={180} onChange={(event) => setSearch(event.target.value)} />
+        <Select label="Visibility" value={query.status ?? 'active'} options={options([['active', 'Active'], ['archived', 'Archived'], ['all', 'All']])}
+          onChange={(event) => filter('status', event.target.value)} />
+        <Select label="Sort" value={query.sort ?? 'newest'} options={options([['newest', 'Newest'], ['oldest', 'Oldest'],
+          ['nameAsc', 'Name'], ...(kind === 'subjects' ? [['codeAsc', 'Code']] : [])])}
+          onChange={(event) => filter('sort', event.target.value)} />
+        {(kind === 'sections' || kind === 'subjects') && <Select label="Filter by class" value={query.classId ?? ''}
+          options={[any, ...classOptions]} onChange={(event) => filter('classId', event.target.value)} />}
+        {kind === 'sections' && <>
+          <Select label="Filter by session" value={query.sessionId ?? ''} options={[any, ...sessionOptions]}
+            onChange={(event) => filter('sessionId', event.target.value)} />
+          <Select label="Filter by teacher" value={query.classTeacherId ?? ''} options={[any, ...teacherOptions]}
+            onChange={(event) => filter('classTeacherId', event.target.value)} />
+        </>}
+        {kind === 'sessions' && <Select label="Current session" value={query.isCurrent ?? ''}
+          options={options([['', 'Any'], ['true', 'Current'], ['false', 'Not current']])}
+          onChange={(event) => filter('isCurrent', event.target.value)} />}
+      </div>
       {notice && <p role="status" className="rounded-control border border-success/30 bg-porcelain p-3 text-sm">{notice}</p>}
       {mutations.some((item) => item.kind === kind) && <p role="status" className="text-sm text-accessible-muted">
         An academic change is awaiting confirmation. Reopen the matching form to check its outcome.
@@ -260,12 +323,14 @@ function AcademicMasterContent({ kind, owner }) {
         <>
           <DataTable
             caption={`${definition.title} list`}
-            columns={columns}
+            columns={[...columns, { key: 'archived', header: 'Visibility', render: (row) => row.archived === true ? 'Archived' : 'Active' }]}
             rows={result.rows}
             getRowId={(row) => row._id}
             emptyTitle={`No ${definition.title.toLowerCase()} yet`}
             emptyDescription={`Add a ${definition.singular} to begin managing academic records.`}
-            renderActions={(row) => (
+            renderActions={(row) => row.archived === true ? (
+              <Button variant="outline" size="sm" onClick={() => openArchive(row)}>Restore</Button>
+            ) : (
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" onClick={() => openEditor(row)} leadingIcon={<Pencil className="size-4" />}>Edit</Button>
                 <Button variant="destructive" size="sm" disabled={kind === 'sessions' && row.isCurrent}
@@ -281,7 +346,7 @@ function AcademicMasterContent({ kind, owner }) {
       <Modal
         open={Boolean(dialog)}
         onClose={closeDialog}
-        title={dialog?.mode === 'archive' ? `Archive ${definition.singular}` : formTitle}
+        title={restoring ? `Restore ${definition.singular}` : dialog?.mode === 'archive' ? `Archive ${definition.singular}` : formTitle}
         description={dialog?.mode === 'archive'
           ? 'Archiving is blocked while active academic records depend on this item. Enter a reason to continue.'
           : `Use the supported fields for this ${definition.singular}.`}
@@ -289,8 +354,9 @@ function AcademicMasterContent({ kind, owner }) {
         dismissOnBackdrop={!saving && !checking}
         footer={dialog && <>
           <Button variant="outline" onClick={closeDialog} disabled={saving || checking}>Cancel</Button>
-          <Button type="submit" form="academic-master-form" variant={dialog.mode === 'archive' ? 'destructive' : 'primary'} loading={saving} disabled={blocked || checking}>
-            {dialog.mode === 'archive' ? 'Archive' : editing ? 'Save changes' : 'Create'}
+          <Button type="submit" form="academic-master-form" variant={dialog.mode === 'archive' ? 'destructive' : 'primary'} loading={saving}
+            disabled={blocked || checking || (needsTeacher && !confirmedTeacher)}>
+            {restoring ? 'Restore' : dialog.mode === 'archive' ? 'Archive' : editing ? 'Save changes' : 'Create'}
           </Button>
         </>}
       >
@@ -310,9 +376,15 @@ function AcademicMasterContent({ kind, owner }) {
                 <span>I acknowledge the unconfirmed outcome and want to submit a new attempt.</span>
               </label>}
             </div>}
-            {dialog.mode === 'archive' ? (
-              <Input label="Archive reason" required maxLength={180} value={reason} error={fieldErrors.reason}
+            {lifecycle ? (
+              <>
+              <Input label={restoring ? 'Restore reason' : 'Archive reason'} required maxLength={180} value={reason} error={fieldErrors.reason}
                 onChange={(event) => { setReason(event.target.value); setAcknowledged([]) }} autoComplete="off" />
+              {needsTeacher && <label className="flex items-start gap-2">
+                <input type="checkbox" checked={confirmedTeacher} onChange={(event) => setConfirmedTeacher(event.target.checked)} />
+                Confirm class teacher {displayReference(references.teachers ?? [], dialog.record.classTeacherId)} ({dialog.record.classTeacherId})
+              </label>}
+              </>
             ) : (
               <>
                 {kind === 'sessions' && <>

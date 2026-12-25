@@ -60,16 +60,16 @@ const accountRoles = { students: 'student', teachers: 'teacher', parents: 'paren
 const accountTime = '2026-12-15T10:00:00.000Z'
 const accountId = (index) => String(index).padStart(24, '0')
 
-const academicSession = { _id: accountId(201), name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: true }
-const academicClass = { _id: accountId(202), name: 'Grade 7' }
+const academicSession = { _id: accountId(201), name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: true, archived: false }
+const academicClass = { _id: accountId(202), name: 'Grade 7', archived: false }
 const academicRows = new Map([
   ['/admin/sessions', [academicSession]],
   ['/admin/classes', [academicClass]],
   ['/admin/sections', [{
     _id: accountId(203), name: 'Section A', sessionId: academicSession._id,
-    classId: academicClass._id, classTeacherId: accountId(3), capacity: 30,
+    classId: academicClass._id, classTeacherId: accountId(3), capacity: 30, archived: false,
   }]],
-  ['/admin/subjects', [{ _id: accountId(204), name: 'Mathematics', code: 'MATH7', classId: academicClass._id }]],
+  ['/admin/subjects', [{ _id: accountId(204), name: 'Mathematics', code: 'MATH7', classId: academicClass._id, archived: false }]],
 ])
 
 function accountFixtures() {

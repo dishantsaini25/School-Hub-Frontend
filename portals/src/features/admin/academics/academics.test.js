@@ -6,12 +6,12 @@ import { initialMasterValues, validateMasterForm } from './form.js'
 
 const id = 'a'.repeat(24)
 const otherId = 'b'.repeat(24)
-const session = { _id: id, name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: true }
-const schoolClass = { _id: otherId, name: 'Grade 7' }
+const session = { _id: id, name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: true, archived: false }
+const schoolClass = { _id: otherId, name: 'Grade 7', archived: false }
 const section = {
-  _id: 'c'.repeat(24), sessionId: id, classId: otherId, name: 'A', capacity: 30, classTeacherId: 'd'.repeat(24),
+  _id: 'c'.repeat(24), sessionId: id, classId: otherId, name: 'A', capacity: 30, classTeacherId: 'd'.repeat(24), archived: false,
 }
-const subject = { _id: 'e'.repeat(24), classId: otherId, name: 'Mathematics', code: 'MAT' }
+const subject = { _id: 'e'.repeat(24), classId: otherId, name: 'Mathematics', code: 'MAT', archived: false }
 
 test('parses backend-paginated academic master lists', () => {
   const parsed = parseMasterList({
