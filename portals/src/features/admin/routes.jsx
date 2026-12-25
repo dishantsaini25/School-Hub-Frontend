@@ -8,10 +8,12 @@ import ParentLinksPage from './parent-links/ParentLinksPage.jsx'
 import CmsAdminPage from './cms/CmsAdminPage.jsx'
 import AuditLogPage from './cms/AuditLogPage.jsx'
 import OperationalRecordsPage from './workflows/OperationalRecordsPage.jsx'
+import EnquiriesPage from './enquiries/EnquiriesPage.jsx'
 
 function AdminDashboard() {
   return <>
     <nav aria-label="Administration tools" className="mb-4 flex flex-wrap gap-4">
+      <Link className="underline" to="/admin/enquiries">Enquiries</Link>
       <Link className="underline" to="/admin/cms/pages">Content management</Link>
       <Link className="underline" to="/admin/audit-logs">Audit logs</Link>
       <Link className="underline" to="/admin/workflows/fees">Fees and admissions</Link>
@@ -27,6 +29,7 @@ export default function AdminRoutes() {
         <Route path="dashboard" element={<AdminDashboard />} />
         <Route path="users" element={<AccountsPage />} />
         <Route path="parent-links" element={<ParentLinksPage />} />
+        <Route path="enquiries" element={<EnquiriesPage />} />
         <Route path="cms/:kind" element={<CmsAdminPage />} />
         <Route path="audit-logs" element={<AuditLogPage />} />
         <Route path="workflows/:kind" element={<OperationalRecordsPage />} />
