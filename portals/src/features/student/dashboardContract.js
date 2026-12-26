@@ -14,7 +14,7 @@ function invalidResponse() {
   throw new ApiError('INVALID_RESPONSE')
 }
 
-function validLatestResult(result) {
+export function validLatestResult(result) {
   if (!record(result)) return false
   const { name, subject, date, marksObtained, maxMarks, isAbsent, percentage, grade } = result
   if (!text(name) || (Object.hasOwn(result, 'subject') && !text(subject)) ||
