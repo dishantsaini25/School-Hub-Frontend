@@ -1,0 +1,66 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { attendanceSummary, parseAttendance, parseExams, parseResults, parseTimetable } from './academicContract.js'
+
+const id = (number) => number.toString(16).padStart(24, '0')
+const invalid = { code: 'INVALID_RESPONSE' }
+const attendance = (number, status, period = 0) => ({
+  _id: id(number), studentId: id(20), date: `2028-02-${10 + number}`, status, period,
+})
+const timetable = (number, day, period) => ({
+  _id: id(number), day, period, room: 'R1', subjectId: { _id: id(4), name: 'Science' }, teacherId: null,
+})
+const exam = { _id: id(5), name: 'Midterm', date: '2028-02-29', maxMarks: 20, subjectId: null, published: false }
+const zero = { name: 'Midterm', subject: 'Science', date: '2028-02-29',
+  maxMarks: 20, marksObtained: 0, percentage: 0, grade: 'F', isAbsent: false }
+
+test('attendance uses only daily records, counts late as attended and rounds like the API', () => {
+  const records = [attendance(1, 'present'), attendance(2, 'late'), attendance(3, 'leave'), attendance(4, 'absent', 1)]
+  const actual = parseAttendance({ days: 3, percentage: 66.67, records }, id(20))
+  assert.deepEqual(actual.summary, { days: 3, attended: 2, percentage: 66.67 })
+  assert.deepEqual(attendanceSummary(actual.records.slice(0, 1)), { days: 0, attended: 0, percentage: null })
+  assert.deepEqual(parseAttendance({ days: 0, percentage: null, records: [] }, id(20)).records, [])
+  assert.equal(attendanceSummary([attendance(1, 'absent')]).percentage, 0)
+})
+
+test('attendance rejects a different student, duplicate records and inconsistent totals', () => {
+  const row = attendance(1, 'present')
+  for (const response of [
+    { days: 1, percentage: 100, records: [{ ...row, studentId: id(21) }] },
+    { days: 2, percentage: 100, records: [row, row] },
+    { days: 1, percentage: 0, records: [row] },
+    { days: 1, percentage: 100, records: [{ ...row, date: '2027-02-29' }] },
+  ]) assert.throws(() => parseAttendance(response, id(20)), invalid)
+})
+
+test('timetable sorts day and period and handles empty and unresolved references', () => {
+  const rows = [timetable(1, 2, 1), timetable(2, 1, 5), timetable(3, 1, 2)]
+  const actual = parseTimetable(rows)
+  assert.deepEqual(actual.map(({ day, period }) => [day, period]), [[1, 2], [1, 5], [2, 1]])
+  assert.equal(actual[0].subject, 'Science')
+  assert.equal(actual[0].teacher, null)
+  assert.deepEqual(parseTimetable([]), [])
+  assert.throws(() => parseTimetable([timetable(1, 7, 1)]), invalid)
+})
+
+test('exam metadata preserves publication state and never projects marks or publication internals', () => {
+  const [draft, published] = parseExams([
+    { ...exam, marksObtained: 15, publishedBy: id(9) },
+    { ...exam, _id: id(6), published: true },
+  ])
+  assert.equal(draft.published, false)
+  assert.equal(published.published, true)
+  assert.equal(Object.hasOwn(draft, 'marksObtained'), false)
+  assert.equal(Object.hasOwn(draft, 'publishedBy'), false)
+  assert.throws(() => parseExams([{ ...exam, published: 'false' }]), invalid)
+})
+
+test('published results distinguish absent from earned zero and reject missing or unpublished data', () => {
+  const results = parseResults([zero, { ...zero, isAbsent: true }])
+  assert.equal(results[0].marksObtained, 0)
+  assert.equal(results[0].isAbsent, false)
+  assert.equal(results[1].isAbsent, true)
+  for (const change of [{ marksObtained: undefined }, { isAbsent: true, marksObtained: 1 },
+    { marksObtained: 21 }, { published: false }])
+    assert.throws(() => parseResults([{ ...zero, ...change }]), invalid)
+})

@@ -1,9 +1,18 @@
 import { publishedResult, studentDashboard } from './fixtures/dashboard-data.js'
 import { expect, mockFailure, mockPassword, mockSuccess, test } from './fixtures/mock-api.js'
-import { apiBase, dashboardHeading, logIn, signInButton } from './helpers/portal.js'
+import { apiBase, dashboardHeading, logIn, portalOrigin, signInButton } from './helpers/portal.js'
 
 const endpoint = '/student/dashboard'
 const mountResponse = { untilCleared: true }
+
+async function academicRead(page, path, reply) {
+  await page.route(apiBase + path, (route) => {
+    const headers = { 'Access-Control-Allow-Origin': portalOrigin, 'Access-Control-Allow-Headers': 'Authorization' }
+    return route.request().method() === 'OPTIONS'
+      ? route.fulfill({ status: 204, headers })
+      : route.fulfill({ status: reply.status, json: reply.body, headers })
+  })
+}
 
 function assertSingleMount(mock) {
   const reads = mock.count(endpoint)
@@ -92,6 +101,7 @@ test('rejects a malformed success and recovers on retry', async ({ page, mock })
 })
 
 test('cancels an obsolete dashboard read when navigating away and back', async ({ page, mock }) => {
+  await academicRead(page, '/student/attendance', mockFailure(404, 'NOT_FOUND'))
   const first = mock.nextRead(endpoint, mockSuccess({ ...studentDashboard, name: 'Obsolete student' }), { pause: true, ...mountResponse })
   await signIn(page)
   await first.started
@@ -107,7 +117,7 @@ test('cancels an obsolete dashboard read when navigating away and back', async (
   await cancelled
   await expect(page.getByRole('heading', { name: 'Attendance' })).toBeVisible()
   await expect(attendance).toHaveAttribute('aria-current', 'page')
-  await expect(page.getByText('Coming Soon')).toBeVisible()
+  await expect(page.getByText('Your current academic enrollment is unavailable.')).toBeVisible()
   expect(mock.count(endpoint)).toBe(reads)
   first.clear()
   await page.getByRole('link', { name: 'Dashboard' }).click()
@@ -144,6 +154,7 @@ test('clears a loaded student dashboard across sign-out and a new session', asyn
 
 for (const [width, columns] of [[375, 1], [820, 2], [1440, 4]]) {
   test('lays out the student dashboard at ' + width + 'px', async ({ page, mock }) => {
+    if (width === 375) await academicRead(page, '/student/exams', mockSuccess([]))
     await page.setViewportSize({ width, height: 900 })
     await signIn(page)
     await expect(card(page, 'Section')).toBeVisible()
@@ -157,7 +168,7 @@ for (const [width, columns] of [[375, 1], [820, 2], [1440, 4]]) {
       await expect(menu.getByRole('link')).toHaveCount(7)
       await menu.getByRole('link', { name: 'Examinations' }).click()
       await expect(menu).toBeHidden()
-      await expect(page.getByRole('heading', { name: 'Examinations' })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Examinations', exact: true })).toBeVisible()
       expect(mock.count(endpoint)).toBe(reads)
     }
   })

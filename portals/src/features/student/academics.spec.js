@@ -1,0 +1,155 @@
+import { expect, test } from '@playwright/test'
+import { apiBase, logIn, portalOrigin } from '../../../e2e/helpers/portal.js'
+
+const id = (number) => number.toString(16).padStart(24, '0')
+const student = { _id: id(1), role: 'student', name: 'Academic student' }
+const fail = (status, code) => ({ status, body: { success: false, code, message: 'Synthetic error' } })
+const ok = (data) => ({ status: 200, body: { success: true, data } })
+const record = (number, date, status, period = 0) => ({ _id: id(number), studentId: student._id, date, status, period })
+const attendance = { days: 2, percentage: 50, records: [
+  record(2, '2028-01-25', 'late'), record(3, '2028-02-01', 'absent'), record(4, '2028-03-01', 'present', 1),
+] }
+const subjectId = { _id: id(7), name: 'Science' }
+const exam = { _id: id(8), name: 'Midterm', date: '2028-02-29', maxMarks: 20, subjectId, published: true }
+const result = { name: 'Midterm', subject: 'Science', date: '2028-02-29',
+  marksObtained: 0, maxMarks: 20, percentage: 0, grade: 'F', isAbsent: false }
+
+async function mockApi(page, endpoints, user = student) {
+  const calls = []
+  let signedIn = false
+  await page.route(`${apiBase}/**`, async (route) => {
+    const request = route.request()
+    const path = request.url().slice(apiBase.length)
+    const headers = {
+      'Access-Control-Allow-Origin': portalOrigin,
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Headers': 'Authorization,Content-Type,X-Portal',
+      'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    }
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    calls.push(path)
+    if (path === '/auth/login') signedIn = true
+    const standard = {
+      '/auth/login': ok({ user, accessToken: 'synthetic-academic-session' }),
+      '/auth/me': ok(user),
+      '/auth/refresh': signedIn ? ok({ user, accessToken: 'synthetic-academic-session' }) : fail(401, 'UNAUTHORIZED'),
+      '/student/dashboard': ok({ name: student.name, section: 'A', rollNo: '01',
+        attendancePercent: 50, assignments: 0, latestResult: null }),
+      '/teacher/dashboard': ok({ allocations: 0, assignments: 0, pendingLeaves: 0 }),
+    }
+    const handler = endpoints[path]
+    const response = typeof handler === 'function' ? await handler() : handler ?? standard[path]
+    if (response) {
+      if (signedIn && (path === '/auth/login' || path === '/auth/refresh')) {
+        headers['Set-Cookie'] = 'school=synthetic-session; Path=/api/v1/auth; HttpOnly; SameSite=Strict'
+      }
+      return route.fulfill({ status: response.status, headers, json: response.body })
+    }
+    return route.abort()
+  })
+  return calls
+}
+
+async function signIn(page) {
+  await page.goto('/login')
+  await logIn(page, 'academic-test@school.test', 'synthetic-only-password')
+}
+
+test('attendance month changes update both records and daily summary without network requests', async ({ page }) => {
+  const calls = await mockApi(page, { '/student/attendance': ok(attendance) })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Attendance' }).click()
+  await expect(page.getByLabel('Month')).toBeVisible()
+  await expect(page.getByText('50%', { exact: true })).toBeVisible()
+  const reads = calls.filter((path) => path.startsWith('/student/attendance'))
+  expect(reads.length).toBeGreaterThan(0)
+  await page.getByLabel('Month').selectOption('2028-02')
+  await expect(page.getByText('0%', { exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Absent' })).toBeVisible()
+  await expect(page.getByText('2028-01-25')).toHaveCount(0)
+  await page.getByLabel('Month').selectOption('2028-03')
+  await expect(page.getByText('No daily records')).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Period 1' })).toBeVisible()
+  expect(reads.every((path) => path === '/student/attendance')).toBe(true)
+  expect(calls.filter((path) => path.startsWith('/student/attendance'))).toEqual(reads)
+})
+
+test('timetable orders periods at mobile width and handles empty schedules', async ({ page }) => {
+  const slot = (number, period) => ({ _id: id(number), day: 2, period, room: 'R1', subjectId,
+    teacherId: { _id: id(12), name: 'Science teacher' } })
+  let response = ok([slot(9, 6), slot(10, 1)])
+  await mockApi(page, { '/student/timetable': () => response })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Timetable' }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole('heading', { name: 'Period 1 · Science' })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: 'Science teacher' })).toHaveText([
+    /Period 1/, /Period 6/,
+  ])
+  expect(await page.locator('html').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(390)
+  response = ok([])
+  await page.setViewportSize({ width: 1200, height: 800 })
+  await page.getByRole('link', { name: 'Dashboard' }).click()
+  await page.getByRole('link', { name: 'Timetable' }).click()
+  await expect(page.getByRole('heading', { name: 'No timetable entries' })).toBeVisible()
+})
+
+test('exams display permitted metadata and results distinguish absent from earned zero', async ({ page }) => {
+  await mockApi(page, {
+    '/student/exams': ok([exam, { ...exam, _id: id(13), name: 'Final', published: false, marksObtained: 17 }]),
+    '/student/results': ok([result, { ...result, name: 'Quiz', isAbsent: true }]),
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Examinations' }).click()
+  await expect(page.getByText('Results pending')).toBeVisible()
+  await expect(page.getByText('Results published')).toBeVisible()
+  await expect(page.getByRole('article').filter({ hasText: 'Final' })).not.toContainText('17')
+  await page.getByRole('link', { name: 'Results' }).click()
+  await expect(page.getByText('Marks: 0/20', { exact: false })).toBeVisible()
+  await page.getByLabel('Examination', { exact: true }).selectOption('Quiz')
+  await expect(page.getByText('Absent · Maximum marks: 20')).toBeVisible()
+  await expect(page.getByText('Marks: 0/20', { exact: false })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Final' })).toHaveCount(0)
+})
+
+test('stale attendance cannot replace a newer screen and denied reads clear protected content', async ({ page }) => {
+  const old = Promise.withResolvers()
+  let response = old.promise
+  const calls = await mockApi(page, {
+    '/student/attendance': () => response,
+    '/student/results': ok([]),
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Attendance' }).click()
+  await expect(page.getByText('Loading attendance…')).toBeVisible()
+  await expect.poll(() => calls.includes('/student/attendance')).toBe(true)
+  await page.getByRole('link', { name: 'Results' }).click()
+  await expect(page.getByText('No published results')).toBeVisible()
+  response = fail(403, 'FORBIDDEN')
+  await page.getByRole('link', { name: 'Attendance' }).click()
+  await expect(page.getByRole('alert')).toContainText('This request was denied')
+  old.resolve(ok(attendance))
+  await expect(page.getByText('50%', { exact: true })).toHaveCount(0)
+  response = ok({ ...attendance, percentage: 100 })
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('alert')).toContainText('unexpected response')
+  await expect(page.getByRole('table')).toHaveCount(0)
+})
+
+test('non-student roles are denied before any student academic read', async ({ page }) => {
+  const calls = await mockApi(page, {}, { ...student, role: 'teacher' })
+  await signIn(page)
+  await expect(page).toHaveURL(/\/teacher\/dashboard/)
+  await page.goto('/student/results')
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  expect(calls.filter((path) => path.startsWith('/student/'))).toEqual([])
+})
+
+test('signed-out visitors are redirected before any student academic read', async ({ page }) => {
+  const calls = await mockApi(page, {})
+  for (const pageName of ['attendance', 'timetable', 'examinations', 'results']) {
+    await page.goto(`/student/${pageName}`)
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
+  }
+  expect(calls.filter((path) => path.startsWith('/student/'))).toEqual([])
+})
