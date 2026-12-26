@@ -1,4 +1,6 @@
 import { createServer } from 'node:http'
+import { EventEmitter } from 'node:events'
+import { setImmediate } from 'node:timers/promises'
 import { expect, test as base } from '@playwright/test'
 import { createLiveNetworkGuard, liveChromiumArgs } from './helpers/portal.js'
 
@@ -309,3 +311,254 @@ test('unexpected CDP detachment terminates the context with a sanitized guard fa
       await expect(guard.close()).rejects.toThrow(guardError)
     }
   })
+
+test('a correlated cancelled read retires an obsolete continuation and keeps the actual guard active',
+  async ({ browser, fixtures: { addresses, portal, backend, denied, seen } }) => {
+    const context = await browser.newContext({ serviceWorkers: 'block' })
+    const attach = context.newCDPSession.bind(context)
+    const url = backend + '/api/v1/held-read'
+    const held = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const command = Promise.withResolvers()
+    const terminals = new Map()
+    let pause
+    context.newCDPSession = async (page) => {
+      const session = await attach(page)
+      const send = session.send.bind(session)
+      session.on('Fetch.requestPaused', (event) => {
+        if (event.request.url === url && event.responseStatusCode === undefined && !event.responseErrorReason) pause = event
+      })
+      session.on('Network.loadingFailed', (event) => terminals.set(event.requestId, event))
+      // Observe on the guard's session even when testing the original implementation.
+      await send('Network.enable')
+      session.send = async (method, params) => {
+        if (method !== 'Fetch.continueRequest' || !pause || params.requestId !== pause.requestId) return send(method, params)
+        held.resolve()
+        await release.promise
+        try {
+          await send(method, params)
+          command.resolve('acknowledged')
+        } catch (error) {
+          command.resolve(/Invalid InterceptionId\.?$/.test(error.message) ? 'obsolete' : 'unexpected')
+          throw error
+        }
+      }
+      return session
+    }
+    const guard = await createLiveNetworkGuard(context, addresses)
+    try {
+      const page = await guard.newPage()
+      await page.goto(portal)
+      await page.evaluate((target) => {
+        const controller = new AbortController()
+        const outcome = globalThis.fetch(target, { signal: controller.signal }).then(() => 'loaded', (error) => error.name)
+        globalThis.cancelHeldRead = () => { controller.abort(); return outcome }
+      }, url)
+      await held.promise
+      expect(pause.networkId).toBeTruthy()
+      expect(await page.evaluate(() => globalThis.cancelHeldRead())).toBe('AbortError')
+      await expect.poll(() => terminals.get(pause.networkId)).toMatchObject({ canceled: true, errorText: 'net::ERR_ABORTED' })
+      release.resolve()
+      expect(await command.promise).toBe('obsolete')
+      expect(seen('backend', '/api/v1/held-read')).toHaveLength(0)
+      expect(await request(page, backend + '/api/v1/after-cancellation')).toEqual({ status: 200 })
+      expect(await request(page, backend + '/outside-api')).toEqual({ blocked: true })
+      expect(await request(page, denied + '/after-cancellation')).toEqual({ blocked: true })
+      expect(seen('backend', '/outside-api')).toHaveLength(0)
+      expect(seen('denied')).toHaveLength(0)
+    } finally {
+      release.resolve()
+      // Preserve the assertion that exposes the original failure during teardown.
+      await guard.close().catch(() => {})
+    }
+  })
+
+const simulatedPortal = 'http://127.0.0.1:5173'
+const apiRead = 'http://127.0.0.1:5000/api/v1/read'
+const obsolete = new Error('Protocol error (Fetch.continueRequest): Invalid InterceptionId.')
+
+async function simulatedGuard({ rejectArming, rejectClose } = {}) {
+  const session = new EventEmitter()
+  const context = new EventEmitter()
+  const commands = []
+  let closed = 0
+  let browserClosed = 0
+  session.send = (method, args) => {
+    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
+    if (method === rejectArming) throw new Error('Synthetic arming error')
+    if (!method.startsWith('Fetch.') || method === 'Fetch.enable') return undefined
+    const outcome = Promise.withResolvers()
+    commands.push({ method, args, ...outcome })
+    return outcome.promise
+  }
+  context.pages = () => []
+  context.serviceWorkers = () => []
+  context.browser = () => ({
+    close: async () => { browserClosed += 1 },
+    newBrowserCDPSession: async () => ({ send: async () => ({ arguments: liveChromiumArgs }), detach: async () => {} }),
+  })
+  context.newPage = async () => {
+    context.emit('page')
+    return { url: () => 'about:blank', evaluate: async () => false }
+  }
+  context.newCDPSession = async () => session
+  context.close = async () => {
+    closed += 1
+    if (rejectClose) throw new Error('Synthetic context closure error')
+    context.emit('close')
+  }
+  const guard = await createLiveNetworkGuard(context, { portalOrigin: simulatedPortal, apiBase: 'http://127.0.0.1:5000/api/v1' })
+  return { guard, session, context, commands, closed: () => closed, browserClosed: () => browserClosed }
+}
+
+function syntheticRead(session, { method = 'GET', url = apiRead, networkId = 'n1', requestId = 'f1', frameId = 'main' } = {}) {
+  const request = { url, method }
+  const event = { requestId, networkId, frameId, request }
+  return {
+    start(fields = {}) { session.emit('Network.requestWillBeSent', { requestId: networkId, frameId, request, ...fields }) },
+    abort(id = networkId, fields = {}) {
+      session.emit('Network.loadingFailed', { requestId: id, canceled: true, errorText: 'net::ERR_ABORTED', ...fields })
+    },
+    finish() { session.emit('Network.loadingFinished', { requestId: networkId }) },
+    receive() { session.emit('Network.responseReceived', { requestId: networkId }) },
+    pause(fields = {}) { session.emit('Fetch.requestPaused', { ...event, ...fields }) },
+    response(fields = {}) { session.emit('Fetch.requestPaused', { ...event, responseStatusCode: 200, ...fields }) },
+  }
+}
+
+for (const order of ['Network before Fetch', 'Fetch before Network', 'terminal before Fetch']) {
+  test(`simulated cancellation correlation with ${order} and a pending command`, async () => {
+    const { guard, session, commands, closed } = await simulatedGuard()
+    try {
+      await guard.newPage()
+      const read = syntheticRead(session)
+      const other = syntheticRead(session, { networkId: 'n2', requestId: 'f2' })
+      if (order === 'Fetch before Network') read.pause()
+      read.start()
+      if (order === 'terminal before Fetch') read.abort()
+      if (order !== 'Fetch before Network') read.pause()
+      other.start()
+      other.pause()
+      expect(commands.map(({ method }) => method)).toEqual(['Fetch.continueRequest', 'Fetch.continueRequest'])
+      if (order !== 'terminal before Fetch') read.abort()
+      commands[0].reject(obsolete)
+      await setImmediate()
+      expect(closed()).toBe(0)
+      // The second response pause may arrive before its request acknowledgment.
+      other.response()
+      expect(commands[2].method).toBe('Fetch.continueResponse')
+      commands[2].resolve()
+      commands[1].resolve()
+      other.finish()
+      await setImmediate()
+      expect(closed()).toBe(0)
+      expect(commands).toHaveLength(3)
+    } finally {
+      await guard.close()
+    }
+  })
+}
+
+const rejectionCases = [
+  { name: 'missing cancellation' },
+  { name: 'late cancellation', late: true },
+  { name: 'cancellation for a different request', evidence: (read) => read.abort('n2') },
+  { name: 'reused Network ID', evidence: (read) => { read.start(); read.abort() } },
+  { name: 'redirected Network start', start: { redirectResponse: {} }, evidence: (read) => read.abort() },
+  { name: 'mismatched frame', start: { frameId: 'other' }, evidence: (read) => read.abort() },
+  { name: 'mismatched URL', start: { request: { url: simulatedPortal, method: 'GET' } }, evidence: (read) => read.abort() },
+  { name: 'missing Network ID', pause: { networkId: undefined }, evidence: (read) => read.abort() },
+  { name: 'contradictory terminals', evidence: (read) => { read.abort(); read.finish() } },
+  { name: 'successful completion', evidence: (read) => read.finish() },
+  { name: 'Network response received', evidence: (read) => { read.receive(); read.abort() } },
+  { name: 'Fetch response paused', evidence: (read) => { read.response(); read.abort() } },
+  { name: 'blocked cancellation', evidence: (read) => read.abort('n1', { blockedReason: 'inspector' }) },
+  { name: 'CORS failure', evidence: (read) => read.abort('n1', { corsErrorStatus: {} }) },
+  { name: 'write request', request: { method: 'POST' }, evidence: (read) => read.abort() },
+  { name: 'response command', response: true, evidence: (read) => read.abort(), command: 'Fetch.continueResponse' },
+  { name: 'denial command', request: { url: 'http://127.0.0.1:5174/' }, evidence: (read) => read.abort(), command: 'Fetch.failRequest' },
+  { name: 'unexpected rejection', evidence: (read) => read.abort(), error: new Error('Unexpected CDP rejection') },
+]
+
+for (const scenario of rejectionCases) {
+  test(`simulated rejection fails closed with ${scenario.name}`, async () => {
+    const { guard, session, context, commands, closed } = await simulatedGuard()
+    await guard.newPage()
+    const read = syntheticRead(session, scenario.request)
+    const stalePause = session.listeners('Fetch.requestPaused')[0]
+    const staleFailure = session.listeners('Network.loadingFailed')[0]
+    read.start(scenario.start)
+    read.pause(scenario.pause)
+    if (scenario.response) {
+      commands[0].resolve()
+      read.response()
+    }
+    const rejected = commands.at(-1)
+    expect(rejected.method).toBe(scenario.command ?? 'Fetch.continueRequest')
+    scenario.evidence?.(read)
+    rejected.reject(scenario.error ?? obsolete)
+    await setImmediate()
+    expect(closed()).toBe(1)
+    expect(session.eventNames()).toEqual([])
+    expect(context.eventNames()).toEqual([])
+    await expect(guard.newPage()).rejects.toThrow(guardError)
+    if (scenario.late) staleFailure({ requestId: 'n1', canceled: true, errorText: 'net::ERR_ABORTED' })
+    const count = commands.length
+    await stalePause({ requestId: 'stale', networkId: 'stale', frameId: 'main', request: { url: apiRead, method: 'GET' } })
+    expect(commands).toHaveLength(count)
+    for (const command of commands) command.resolve()
+    await expect(guard.close()).rejects.toThrow(guardError)
+  })
+}
+
+for (const name of ['duplicate request', 'response without request', 'conflicting Network association', 'second owner for Network ID', 'response after retirement']) {
+  test(`simulated ${name} fails closed without another continuation`, async () => {
+    const { guard, session, commands, closed } = await simulatedGuard()
+    await guard.newPage()
+    const read = syntheticRead(session)
+    if (name !== 'response without request') {
+      read.start()
+      read.pause()
+    }
+    if (name === 'response after retirement') {
+      read.abort()
+      commands[0].reject(obsolete)
+      await setImmediate()
+      expect(closed()).toBe(0)
+    }
+    const count = commands.length
+    if (name === 'duplicate request') read.pause()
+    if (name === 'response without request' || name === 'response after retirement') read.response()
+    if (name === 'conflicting Network association') read.response({ networkId: 'n2' })
+    if (name === 'second owner for Network ID') read.pause({ requestId: 'f2' })
+    expect(closed()).toBe(1)
+    expect(commands).toHaveLength(count)
+    for (const command of commands) command.resolve()
+    await expect(guard.close()).rejects.toThrow(guardError)
+  })
+}
+
+for (const kind of ['Network', 'Fetch']) {
+  test(`simulated ${kind} lifecycle record overflow closes the context`, async () => {
+    const { guard, session, commands, closed } = await simulatedGuard()
+    await guard.newPage()
+    for (let index = 0; index <= 16_384; index += 1) {
+      if (kind === 'Network') syntheticRead(session, { networkId: `n${index}` }).start()
+      else syntheticRead(session, { requestId: `f${index}` }).pause({ networkId: undefined })
+    }
+    expect(closed()).toBe(1)
+    expect(commands).toHaveLength(kind === 'Fetch' ? 16_384 : 0)
+    expect(session.eventNames()).toEqual([])
+    for (const command of commands) command.resolve()
+    await expect(guard.close()).rejects.toThrow(guardError)
+  })
+}
+
+test('simulated Network arming and context-close failures stop before the page is usable', async () => {
+  const { guard, session, closed, browserClosed } = await simulatedGuard({ rejectArming: 'Network.enable', rejectClose: true })
+  await expect(guard.newPage()).rejects.toThrow(guardError)
+  expect(closed()).toBe(1)
+  expect(browserClosed()).toBe(1)
+  expect(session.eventNames()).toEqual([])
+  await expect(guard.close()).rejects.toThrow(guardError)
+})
