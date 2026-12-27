@@ -312,7 +312,8 @@ test('unexpected CDP detachment terminates the context with a sanitized guard fa
     }
   })
 
-test('a correlated cancelled read retires an obsolete continuation and keeps the actual guard active',
+for (const method of ['GET', 'HEAD']) {
+  test('a correlated cancelled ' + method + ' read retires an obsolete continuation and keeps the actual guard active',
   async ({ browser, fixtures: { addresses, portal, backend, denied, seen } }) => {
     const context = await browser.newContext({ serviceWorkers: 'block' })
     const attach = context.newCDPSession.bind(context)
@@ -349,11 +350,11 @@ test('a correlated cancelled read retires an obsolete continuation and keeps the
     try {
       const page = await guard.newPage()
       await page.goto(portal)
-      await page.evaluate((target) => {
+      await page.evaluate(({ target, method }) => {
         const controller = new AbortController()
-        const outcome = globalThis.fetch(target, { signal: controller.signal }).then(() => 'loaded', (error) => error.name)
+        const outcome = globalThis.fetch(target, { method, signal: controller.signal }).then(() => 'loaded', (error) => error.name)
         globalThis.cancelHeldRead = () => { controller.abort(); return outcome }
-      }, url)
+      }, { target: url, method })
       await held.promise
       expect(pause.networkId).toBeTruthy()
       expect(await page.evaluate(() => globalThis.cancelHeldRead())).toBe('AbortError')
@@ -372,10 +373,92 @@ test('a correlated cancelled read retires an obsolete continuation and keeps the
       await guard.close().catch(() => {})
     }
   })
+}
+
+for (const stage of ['request', 'response']) {
+  test('a cancelled CORS read retires its obsolete ' + stage + '-stage preflight and keeps the actual guard active',
+    async ({ browser, fixtures }) => verifyCancelledPreflight(browser, fixtures, stage))
+}
+
+async function verifyCancelledPreflight(browser, { addresses, portal, backend, denied, seen }, stage) {
+  const context = await browser.newContext({ serviceWorkers: 'block' })
+  const attach = context.newCDPSession.bind(context)
+  const path = '/api/v1/held-preflight'
+  const url = backend + path
+  const held = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const continuation = Promise.withResolvers()
+  const starts = new Map()
+  const failures = new Map()
+  let pause
+  let continuations = 0
+  const command = stage === 'request' ? 'Fetch.continueRequest' : 'Fetch.continueResponse'
+  context.newCDPSession = async (page) => {
+    const session = await attach(page)
+    const send = session.send.bind(session)
+    session.on('Network.requestWillBeSent', (event) => starts.set(event.requestId, event))
+    session.on('Network.loadingFailed', (event) => failures.set(event.requestId, event))
+    session.on('Fetch.requestPaused', (event) => {
+      const matchesStage = stage === 'request' ? event.responseStatusCode === undefined && !event.responseErrorReason
+        : event.responseStatusCode === 204
+      if (event.request.url === url && event.request.method === 'OPTIONS' && matchesStage) {
+        pause = event
+      }
+    })
+    session.send = async (method, params) => {
+      if (method !== command || !pause || params.requestId !== pause.requestId) {
+        return send(method, params)
+      }
+      continuations += 1
+      held.resolve()
+      await release.promise
+      try {
+        await send(method, params)
+        continuation.resolve('acknowledged')
+      } catch (error) {
+        continuation.resolve(/Invalid InterceptionId\.?$/.test(error.message) ? 'obsolete' : 'unexpected')
+        throw error
+      }
+    }
+    return session
+  }
+  const guard = await createLiveNetworkGuard(context, addresses)
+  try {
+    const page = await guard.newPage()
+    await page.goto(portal)
+    await page.evaluate((target) => {
+      const controller = new AbortController()
+      const outcome = globalThis.fetch(target, { headers: { 'x-probe': '1' }, signal: controller.signal })
+        .then(() => 'loaded', (error) => error.name)
+      globalThis.cancelHeldRead = () => { controller.abort(); return outcome }
+    }, url)
+    await held.promise
+    // Fetch can pause before Network publishes the corresponding start.
+    await expect.poll(() => starts.get(pause.networkId)?.initiator).toMatchObject({ type: 'preflight', requestId: expect.any(String) })
+    const ownerId = starts.get(pause.networkId).initiator.requestId
+    expect(ownerId).not.toBe(pause.networkId)
+    await expect.poll(() => starts.get(ownerId)).toMatchObject({ request: { url, method: 'GET' }, frameId: pause.frameId })
+    expect(await page.evaluate(() => globalThis.cancelHeldRead())).toBe('AbortError')
+    for (const id of [pause.networkId, ownerId]) {
+      await expect.poll(() => failures.get(id)).toMatchObject({ canceled: true, errorText: 'net::ERR_ABORTED' })
+    }
+    release.resolve()
+    expect(await continuation.promise).toBe('obsolete')
+    expect(await request(page, backend + '/api/v1/after-preflight-cancellation')).toEqual({ status: 200 })
+    expect(await request(page, denied + '/after-preflight-cancellation')).toEqual({ blocked: true })
+    expect(seen('denied')).toHaveLength(0)
+    expect(continuations).toBe(1)
+    expect(seen('backend', path).map((entry) => entry.method)).toEqual(stage === 'request' ? [] : ['OPTIONS'])
+  } finally {
+    release.resolve()
+    await guard.close()
+  }
+}
 
 const simulatedPortal = 'http://127.0.0.1:5173'
 const apiRead = 'http://127.0.0.1:5000/api/v1/read'
 const obsolete = new Error('Protocol error (Fetch.continueRequest): Invalid InterceptionId.')
+const obsoleteResponse = new Error('Protocol error (Fetch.continueResponse): Invalid InterceptionId.')
 
 async function simulatedGuard({ rejectArming, rejectClose } = {}) {
   const session = new EventEmitter()
@@ -535,6 +618,123 @@ for (const name of ['duplicate request', 'response without request', 'conflictin
     expect(commands).toHaveLength(count)
     for (const command of commands) command.resolve()
     await expect(guard.close()).rejects.toThrow(guardError)
+  })
+}
+
+const preflightRejections = [
+  { name: 'missing initiator', initiator: undefined },
+  { name: 'non-preflight initiator', initiator: { type: 'script', requestId: 'read' } },
+  { name: 'wrong linked Network ID', initiator: { type: 'preflight', requestId: 'unrelated' } },
+  { name: 'duplicate preflight', duplicate: true },
+  { name: 'write owner', read: { method: 'POST' } },
+  { name: 'redirected owner', readStart: { redirectResponse: {} } },
+  { name: 'redirected preflight', response: { responseStatusCode: 302 }, command: 'Fetch.failRequest' },
+  { name: 'denied origin', preflight: { url: 'http://127.0.0.1:5174/' }, command: 'Fetch.failRequest' },
+  { name: 'denied API path', preflight: { url: 'http://127.0.0.1:5000/outside-api' }, command: 'Fetch.failRequest' },
+  { name: 'denied request phase followed by an allowed response URL', deniedStart: true },
+  { name: 'wrong owner frame', read: { frameId: 'other' } },
+  { name: 'wrong preflight frame', response: { frameId: 'other' }, command: 'Fetch.failRequest' },
+  { name: 'different owner URL', read: { url: simulatedPortal + '/other' } },
+  { name: 'missing owner cancellation', omitOwnerCancellation: true },
+  { name: 'missing preflight cancellation', omitPreflightCancellation: true },
+  { name: 'contradictory owner completion', finishOwner: true },
+  { name: 'preflight response already received', preflightReceived: true },
+  { name: 'unexpected continuation error', error: new Error('Unexpected CDP rejection') },
+]
+
+for (const scenario of preflightRejections) {
+  test('an obsolete preflight response fails closed with ' + scenario.name, async () => {
+    const { guard, session, commands, closed } = await simulatedGuard()
+    await guard.newPage()
+    const read = syntheticRead(session, { networkId: 'read', requestId: 'read-fetch', ...scenario.read })
+    const preflight = syntheticRead(session, { method: 'OPTIONS', ...scenario.preflight })
+    const initiator = { type: 'preflight', requestId: 'read' }
+    read.start(scenario.readStart)
+    preflight.start({ frameId: undefined, initiator: Object.hasOwn(scenario, 'initiator') ? scenario.initiator : initiator })
+    if (scenario.duplicate) {
+      syntheticRead(session, { method: 'OPTIONS', networkId: 'other', requestId: 'other-fetch' }).start({ initiator })
+    }
+    preflight.pause(scenario.deniedStart ? { request: { method: 'OPTIONS', url: simulatedPortal + '0/' } } : {})
+    commands[0].resolve()
+    preflight.response({ responseStatusCode: 204, ...scenario.response })
+    const rejected = commands.at(-1)
+    expect(rejected.method).toBe(scenario.command ?? 'Fetch.continueResponse')
+    if (!scenario.omitOwnerCancellation) read.abort()
+    if (!scenario.omitPreflightCancellation) preflight.abort()
+    if (scenario.finishOwner) read.finish()
+    if (scenario.preflightReceived) preflight.receive()
+    const commandCount = commands.length
+    rejected.reject(scenario.error ?? obsoleteResponse)
+    await setImmediate()
+    expect(closed()).toBe(1)
+    expect(commands).toHaveLength(commandCount)
+    await expect(guard.close()).rejects.toThrow(guardError)
+  })
+}
+
+const requestPreflightRejections = [
+  ...preflightRejections.filter((scenario) => !scenario.response && !scenario.deniedStart),
+  { name: 'redirected preflight pause', pause: { redirectedRequestId: 'prior-fetch' } },
+  { name: 'wrong preflight frame', preflight: { frameId: 'other' }, command: 'Fetch.failRequest' },
+  { name: 'late owner cancellation', omitOwnerCancellation: true, lateOwner: true },
+  { name: 'response pause while continuation is pending', responseArrived: true },
+  { name: 'explicit CORS failure on the owner', ownerFailure: { corsErrorStatus: {} } },
+]
+
+for (const scenario of requestPreflightRejections) {
+  test('an obsolete preflight request fails closed with ' + scenario.name, async () => {
+    const { guard, session, commands, closed } = await simulatedGuard()
+    await guard.newPage()
+    const read = syntheticRead(session, { networkId: 'read', requestId: 'read-fetch', ...scenario.read })
+    const preflight = syntheticRead(session, { method: 'OPTIONS', ...scenario.preflight })
+    const initiator = { type: 'preflight', requestId: 'read' }
+    read.start(scenario.readStart)
+    preflight.start({ frameId: undefined, initiator: Object.hasOwn(scenario, 'initiator') ? scenario.initiator : initiator })
+    if (scenario.duplicate) {
+      syntheticRead(session, { method: 'OPTIONS', networkId: 'other', requestId: 'other-fetch' }).start({ initiator })
+    }
+    preflight.pause(scenario.pause)
+    const rejected = commands[0]
+    expect(rejected.method).toBe(scenario.command ?? 'Fetch.continueRequest')
+    if (scenario.responseArrived) preflight.response({ responseStatusCode: 204 })
+    if (!scenario.omitOwnerCancellation) read.abort('read', scenario.ownerFailure)
+    if (!scenario.omitPreflightCancellation) preflight.abort()
+    if (scenario.finishOwner) read.finish()
+    if (scenario.preflightReceived) preflight.receive()
+    const commandCount = commands.length
+    rejected.reject(scenario.error ?? obsolete)
+    await setImmediate()
+    expect(closed()).toBe(1)
+    if (scenario.lateOwner) read.abort()
+    expect(commands).toHaveLength(commandCount)
+    for (const command of commands) command.resolve()
+    await expect(guard.close()).rejects.toThrow(guardError)
+  })
+}
+
+for (const stage of ['request', 'response']) {
+  test('preflight ' + stage + ' retirement accepts CDP starts and cancellations in supported order', async () => {
+    const { guard, session, commands, closed } = await simulatedGuard()
+    await guard.newPage()
+    const read = syntheticRead(session, { method: 'HEAD', networkId: 'read', requestId: 'read-fetch' })
+    const preflight = syntheticRead(session, { method: 'OPTIONS' })
+    try {
+      preflight.pause()
+      preflight.start({ frameId: undefined, initiator: { type: 'preflight', requestId: 'read' } })
+      read.start()
+      if (stage === 'response') preflight.response({ responseStatusCode: 204 })
+      preflight.abort()
+      read.abort()
+      const rejected = commands.at(-1)
+      expect(rejected.method).toBe(stage === 'request' ? 'Fetch.continueRequest' : 'Fetch.continueResponse')
+      rejected.reject(stage === 'request' ? obsolete : obsoleteResponse)
+      await setImmediate()
+      expect(closed()).toBe(0)
+      expect(commands).toHaveLength(stage === 'request' ? 1 : 2)
+      for (const command of commands) command.resolve()
+    } finally {
+      await guard.close()
+    }
   })
 }
 

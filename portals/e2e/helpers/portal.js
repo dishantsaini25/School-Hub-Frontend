@@ -30,6 +30,7 @@ export const liveChromiumArgs = [
 ]
 const guardError = 'Native verification network guard failed.'
 const lifecycleBudget = 16_384
+const isRead = (method) => method === 'GET' || method === 'HEAD'
 
 export async function createLiveNetworkGuard(context, addresses) {
   const portal = new URL(addresses.portalOrigin)
@@ -135,12 +136,15 @@ export async function createLiveNetworkGuard(context, addresses) {
     function compact(entry) {
       // A terminal event can arrive before its first Fetch pause. Keep the
       // start available until that pause is claimed and its command settles.
-      if (entry?.terminal && entry.owner?.request && !entry.owner.pending) delete entry.start
+      if (entry?.terminal && entry.owner?.request && !entry.owner.pending && !entry.preflightFor && !entry.preflight) {
+        delete entry.start
+      }
     }
 
     function markTerminal(event, terminal) {
       const entry = record(network, event.requestId)
       if (!entry) return
+      if (entry.retiredPreflight) return fail()
       if (entry.terminal || !entry.started) entry.ambiguous = true
       entry.terminal = terminal
       compact(entry)
@@ -149,15 +153,28 @@ export async function createLiveNetworkGuard(context, addresses) {
     const { frameTree } = await session.send('Page.getFrameTree')
     if (!isActive()) throw new Error(guardError)
     const mainFrameId = frameTree.frame.id
-    listen('Network.requestWillBeSent', ({ requestId, frameId, request, redirectResponse }) => {
+    listen('Network.requestWillBeSent', ({ requestId, frameId, request, redirectResponse, initiator }) => {
       const entry = record(network, requestId)
       if (!entry) return
+      if (entry.retiredPreflight) return fail()
       if (entry.started || entry.terminal || redirectResponse) entry.ambiguous = true
       entry.started = true
       if (!entry.ambiguous) entry.start = { frameId, url: request.url, method: request.method }
+      // Chrome supplies the original Network request ID on a CORS preflight.
+      // A same-URL request alone cannot establish this relationship.
+      if (request.method === 'OPTIONS' && initiator?.type === 'preflight' &&
+          typeof initiator.requestId === 'string' && initiator.requestId && initiator.requestId !== requestId) {
+        const read = record(network, initiator.requestId)
+        if (!read) return
+        if (read.retiredPreflight) return fail()
+        if (entry.preflightFor || read.preflight) read.ambiguous = true
+        entry.preflightFor = read
+        read.preflight = entry
+      }
     })
     listen('Network.responseReceived', ({ requestId }) => {
       const entry = record(network, requestId)
+      if (entry?.retiredPreflight) return fail()
       if (entry) entry.response = true
     })
     listen('Network.loadingFinished', (event) => markTerminal(event, 'completed'))
@@ -177,7 +194,7 @@ export async function createLiveNetworkGuard(context, addresses) {
       }
       const entry = networkId ? record(network, networkId) : undefined
       if (!isActive()) return
-      if (entry?.owner && entry.owner !== interception) {
+      if (entry?.retiredPreflight || (entry?.owner && entry.owner !== interception)) {
         fail()
         return
       }
@@ -192,18 +209,39 @@ export async function createLiveNetworkGuard(context, addresses) {
       const command = !permit ? 'Fetch.failRequest' : stage === 'request' ? 'Fetch.continueRequest' : 'Fetch.continueResponse'
       const method = request.method
       const url = request.url
+      if (command === 'Fetch.continueRequest' && !redirectedRequestId && networkId && (isRead(method) || method === 'OPTIONS')) {
+        interception.allowedStart = { method, url }
+      }
       try {
         await session.send(command, permit ? { requestId } : { requestId, errorReason: 'BlockedByClient' })
       } catch (error) {
         const start = entry?.start
-        const cancelled = isActive() && command === 'Fetch.continueRequest' &&
-          (method === 'GET' || method === 'HEAD') && !redirectedRequestId &&
+        const obsolete = isActive() && !redirectedRequestId &&
           /(?:^|: )Invalid InterceptionId\.?$/.test(error?.message ?? '') &&
           entry?.owner === interception && entry.terminal === 'cancelled' && !entry.ambiguous &&
-          !entry.response && !interception.response && start?.frameId === frameId &&
+          !entry.response
+        const cancelledRead = obsolete && command === 'Fetch.continueRequest' && isRead(method) &&
+          !interception.response && start?.frameId === frameId &&
           start.url === url && start.method === method
-        if (cancelled) interception.cancelled = true
+        const read = entry?.preflightFor
+        const readStart = read?.start
+        const continuedPreflight = (command === 'Fetch.continueRequest' && !interception.response) ||
+          (command === 'Fetch.continueResponse' && responseStatusCode >= 200 && responseStatusCode < 300)
+        // The Network preflight can omit frameId. Each Fetch pause must pass
+        // the existing frame check, and the linked read must be main-frame.
+        const cancelledPreflight = obsolete && continuedPreflight && method === 'OPTIONS' &&
+          interception.allowedStart?.method === 'OPTIONS' &&
+          interception.allowedStart.url === url && start?.method === 'OPTIONS' && start.url === url &&
+          (!start.frameId || start.frameId === mainFrameId) && read?.preflight === entry && read.terminal === 'cancelled' &&
+          !read.ambiguous && !read.response && readStart?.frameId === mainFrameId && readStart.url === url &&
+          isRead(readStart.method) && (!read.owner || (!read.owner.response &&
+            read.owner.allowedStart?.method === readStart.method && read.owner.allowedStart.url === url))
+        if (cancelledRead || cancelledPreflight) interception.cancelled = true
         else fail()
+        if (cancelledPreflight) {
+          entry.retiredPreflight = true
+          read.retiredPreflight = true
+        }
       } finally {
         interception.pending -= 1
         compact(entry ?? network.get(interception.networkId))
