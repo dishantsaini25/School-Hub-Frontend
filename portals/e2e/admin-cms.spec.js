@@ -13,6 +13,10 @@ const settingsPath = '/admin/cms/settings'
 const setting = { _id: recordId, title: 'Settings fixture', body: 'Fresh body', status: 'draft', archived: false }
 const settingDetails = (row) => apiBase + settingsPath + '/' + row._id
 
+test.beforeEach(async ({ page }) => {
+  await page.route('https://fixture.invalid/**', (route) => route.abort('blockedbyclient'))
+})
+
 async function mockSettingsList(page, list, exact = () => []) {
   await page.route(`${apiBase}${settingsPath}?*`, async (route) => {
     const request = route.request()
@@ -634,7 +638,7 @@ test('archived editorial content restores to a draft and audit remains read-only
     return route.fulfill({ json: success(status === 'all' || (status === 'archived') === row.archived ? [row] : [], true) })
   })
   await page.route(`${apiBase}/admin/audit-logs**`, (route) => route.fulfill({
-    json: success([{ _id: recordId, actorLabel: 'Synthetic administrator', action: 'POST /admin/cms/pages/:id/restore',
+    json: success([{ _id: recordId, actorId: mediaId, actorLabel: 'Synthetic administrator', action: 'POST /admin/cms/pages/:id/restore',
       target: recordId, createdAt: '2026-12-24T08:00:00.000Z' }], true),
   }))
   await page.goto('/admin/cms/pages')
@@ -663,8 +667,375 @@ test('CMS and audit routes deny a student before management requests', async ({ 
   expect(calls).toBe(0)
 })
 
+test('signed-out visits do not read audit logs or CMS detail', async ({ page, mock }) => {
+  const reads = []
+  await page.route(`${apiBase}/admin/**`, (route) => {
+    reads.push(route.request().url())
+    return route.abort()
+  })
+  for (const path of ['/admin/audit-logs', '/admin/cms/pages']) {
+    await page.goto(path)
+    await expect(signInButton(page)).toBeVisible()
+  }
+  expect(reads).toEqual([])
+  expect(mock.calls.every((path) => !path.startsWith('/admin/'))).toBe(true)
+})
+
+test('audit details use the selected validated row and respect list authorization', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const target = '<img src=x onerror=alert(1)>'
+  const rows = [
+    { _id: recordId, actorId: mediaId, actorLabel: 'Unknown actor', action: 'First action', target,
+      createdAt: '2026-12-24T08:00:00.000Z', before: 'Private snapshot' },
+    { _id: 'c'.repeat(24), actorId: null, actorLabel: 'Anonymous / System', action: 'Second action', target: null,
+      createdAt: '2026-12-25T00:00:00.000Z' },
+  ]
+  const queries = []
+  let denied = false
+  await page.route(`${apiBase}/admin/audit-logs**`, (route) => {
+    expect(route.request().method()).toBe('GET')
+    const url = new URL(route.request().url())
+    expect(url.pathname).toBe('/api/v1/admin/audit-logs')
+    const query = Object.fromEntries(url.searchParams)
+    queries.push(query)
+    if (denied) return route.fulfill({ status: 403, json: mockFailure(403, 'FORBIDDEN').body })
+    const current = Number(query.page)
+    return route.fulfill({ json: { ...success(current === 1 ? rows : [rows[1]]),
+      pagination: { page: current, limit: 25, total: 26, totalPages: 2 } } })
+  })
+  await page.goto('/admin/audit-logs')
+  await expect(page.getByRole('row', { name: /First action/ })).toBeVisible()
+  const listQueries = queries.slice()
+  const firstView = page.getByRole('row', { name: /First action/ }).getByRole('button', { name: 'View details' })
+  await firstView.click()
+  const detail = page.getByRole('dialog', { name: 'Audit record details' })
+  for (const value of [recordId, mediaId, 'Unknown actor', 'First action', target, rows[0].createdAt]) {
+    await expect(detail.getByText(value, { exact: true })).toBeVisible()
+  }
+  await expect(detail.locator('time')).toHaveAttribute('datetime', rows[0].createdAt)
+  const readableTime = await page.evaluate((value) => new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium', timeStyle: 'long', timeZone: 'UTC',
+  }).format(new Date(value)), rows[0].createdAt)
+  await expect(detail.locator('time')).toHaveText(readableTime)
+  await expect(detail.getByText('Time (UTC)', { exact: true })).toBeVisible()
+  await expect(detail.locator('img')).toHaveCount(0)
+  await expect(detail.getByText('Private snapshot')).toHaveCount(0)
+  await expect(detail.getByRole('link')).toHaveCount(0)
+  await expect(detail.getByRole('button')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(firstView).toBeFocused()
+  await page.getByRole('row', { name: /Second action/ }).getByRole('button', { name: 'View details' }).click()
+  await expect(detail.getByText('Anonymous / System', { exact: true })).toBeVisible()
+  await expect(detail.getByText('Actor ID', { exact: true })).toHaveCount(0)
+  await expect(detail.getByText('Target', { exact: true })).toHaveCount(0)
+  expect(queries).toEqual(listQueries)
+  await detail.getByRole('button', { name: 'Close dialog' }).click()
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByRole('navigation', { name: 'Pagination' })).toContainText('Page 2 of 2')
+  denied = true
+  await page.getByLabel('Sort').selectOption('oldest')
+  await expect(page.getByRole('alert')).toContainText('Audit logs unavailable')
+  await expect(detail).toHaveCount(0)
+  await expect(page.getByText('Second action')).toHaveCount(0)
+  expect(queries.at(-1)).toEqual({ page: '1', sort: 'oldest' })
+  denied = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('row', { name: /First action/ })).toBeVisible()
+  await page.getByLabel('Actor ID', { exact: true }).fill(mediaId)
+  await page.getByLabel('Exact action').fill('First action')
+  await page.getByLabel('From UTC date').fill('2026-12-24')
+  await page.getByLabel('To UTC date').fill('2026-12-25')
+  await expect.poll(() => queries.at(-1)).toEqual({
+    page: '1', sort: 'oldest', actorId: mediaId, action: 'First action', dateFrom: '2026-12-24', dateTo: '2026-12-25',
+  })
+})
+
 const editorial = { _id: recordId, title: 'Fixture page', body: 'Page body', slug: 'fixture', status: 'draft', archived: false }
 const imageRow = { _id: mediaId, url: 'https://fixture.invalid/image.png', archived: false }
+const previewImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6MsAAAAASUVORK5CYII=', 'base64')
+
+test('media catalog shows validated previews, IDs and projected metadata', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const timestamp = '2026-12-24T08:00:00.000Z'
+  const archived = {
+    _id: recordId, url: 'https://fixture.invalid/broken.png', archived: true, archiveReason: 'Duplicate asset',
+    createdAt: timestamp, updatedAt: '2026-12-25T08:00:00.000Z',
+  }
+  let invalid = false
+  const imageRequests = []
+  await page.route('https://fixture.invalid/**', (route) => {
+    const url = route.request().url()
+    imageRequests.push(url)
+    return url === imageRow.url ? route.fulfill({ contentType: 'image/png', body: previewImage })
+      : route.fulfill({ status: 404 })
+  })
+  await page.route(`${apiBase}/admin/media/catalog?*`, (route) => {
+    const { searchParams } = new URL(route.request().url())
+    const row = invalid ? { ...imageRow, url: 'http://fixture.invalid/unsupported.png' } : {
+      ...imageRow, createdAt: timestamp, providerIdentity: { assetId: 'internal-only' },
+    }
+    const rows = searchParams.get('status') === 'all' ? [row, archived] : [row]
+    return route.fulfill({ json: success(rows, true) })
+  })
+  await page.goto('/admin/cms/media')
+  const activeRow = page.getByRole('row', { name: new RegExp(mediaId) })
+  const preview = activeRow.getByRole('img')
+  await expect(preview).toBeVisible()
+  await expect.poll(() => preview.evaluate((img) => img.naturalWidth)).toBe(1)
+  await expect(preview).toHaveAttribute('referrerpolicy', 'no-referrer')
+  await expect(activeRow.getByText('Active', { exact: true })).toBeVisible()
+  await expect(activeRow.getByText(timestamp, { exact: true })).toBeVisible()
+  await expect(page.getByText('internal-only')).toHaveCount(0)
+  await page.getByLabel('Visibility').selectOption('all')
+  const archivedRow = page.getByRole('row', { name: new RegExp(recordId) })
+  await expect(archivedRow.getByText('Preview unavailable')).toBeVisible()
+  for (const value of ['Archived', archived.archiveReason, archived.createdAt, archived.updatedAt]) {
+    await expect(archivedRow.getByText(value, { exact: true })).toBeVisible()
+  }
+  await expect(archivedRow.getByRole('button')).toHaveCount(0)
+  invalid = true
+  await page.getByLabel('Sort').selectOption('oldest')
+  await expect(page.getByRole('alert')).toContainText('unexpected response')
+  await expect(page.getByRole('img', { name: /Preview of image/ })).toHaveCount(0)
+  expect(new Set(imageRequests)).toEqual(new Set([imageRow.url, archived.url]))
+})
+
+test('media upload rejects unsupported files and archive preserves a reference conflict', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const writes = []
+  await page.route(`${apiBase}/admin/media/catalog?*`, (route) => route.fulfill({ json: success([imageRow], true) }))
+  await page.route(`${apiBase}/admin/media`, (route) => {
+    writes.push(route.request().method())
+    return route.abort()
+  })
+  await page.route(`${apiBase}/admin/media/${mediaId}`, (route) => {
+    writes.push(route.request().method())
+    expect(route.request().postDataJSON()).toEqual({ reason: 'Replace image' })
+    return route.fulfill({ status: 409, json: mockFailure(409, 'CONFLICT').body })
+  })
+  await page.goto('/admin/cms/media')
+  const dialog = page.getByRole('dialog')
+  await page.getByRole('button', { name: 'Upload image' }).click()
+  const fileInput = dialog.getByLabel('Image file')
+  const upload = dialog.getByRole('button', { name: 'Upload', exact: true })
+  for (const file of [
+    { name: 'bad.gif', mimeType: 'image/gif', buffer: image },
+    { name: 'large.png', mimeType: 'image/png', buffer: Buffer.alloc(5_000_001) },
+  ]) {
+    await fileInput.setInputFiles(file)
+    await upload.click()
+    await expect(dialog.getByRole('alert')).toContainText('Choose a PNG or JPEG image no larger than 5 MB.')
+  }
+  expect(writes).toEqual([])
+  await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  await page.getByRole('button', { name: 'Archive', exact: true }).click()
+  await dialog.getByLabel('Archive reason').fill('Replace image')
+  await dialog.getByRole('button', { name: 'Archive', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('This request conflicts with the current state.')
+  await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(page.getByRole('cell', { name: 'Active', exact: true })).toBeVisible()
+  expect(writes).toEqual(['DELETE'])
+})
+
+for (const [kind, fields] of [
+  ['pages', { slug: 'fixture' }], ['heroes', { imageId: mediaId }], ['gallery', { imageId: mediaId }],
+  ['notices', {}], ['events', { date: '2026-12-30' }], ['faqs', {}], ['settings', {}],
+]) {
+  test(`CMS details read active ${kind} without offering a write`, async ({ page, mock }) => {
+    await signIn(page, mock)
+    const path = `${apiBase}/admin/cms/${kind}`
+    const listRow = { _id: recordId, title: editorial.title, body: editorial.body, status: 'draft', archived: false, ...fields }
+    const body = '<strong>Fresh content</strong>\nSecond line'
+    const timestamp = '2026-12-24T08:00:00.000Z'
+    const detailRow = { ...listRow, body, createdAt: timestamp, updatedAt: timestamp }
+    const methods = []
+    await page.route(`${path}?*`, (route) => route.fulfill({ json: success([listRow], true) }))
+    await page.route(path + '/' + recordId, (route) => {
+      methods.push(route.request().method())
+      return route.fulfill({ json: success(detailRow) })
+    })
+    if (fields.imageId) await page.route(`${apiBase}/admin/media`, (route) => route.fulfill({ json: success([]) }))
+    await page.goto('/admin/cms/' + kind)
+    await page.getByRole('button', { name: 'View details' }).click()
+    const detail = page.getByRole('dialog', { name: 'Content details' })
+    await expect(detail.getByText(body, { exact: true })).toBeVisible()
+    await expect(detail.locator('strong')).toHaveCount(0)
+    await expect(detail.getByText(timestamp, { exact: true })).toHaveCount(2)
+    await expect(detail.getByText('Draft', { exact: true })).toBeVisible()
+    await expect(detail.getByText('Active', { exact: true })).toBeVisible()
+    for (const value of Object.values(fields)) await expect(detail.getByText(value, { exact: true })).toBeVisible()
+    await expect(detail.getByRole('button')).toHaveCount(1)
+    expect(methods.length).toBeGreaterThan(0)
+    expect(methods.every((method) => method === 'GET')).toBe(true)
+  })
+}
+
+test('CMS archived details use one exact page and handle stale or invalid records', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const archived = { ...setting, archived: true, archiveReason: 'Scheduled retirement' }
+  let rows = [archived]
+  const requests = []
+  await page.route(`${apiBase}${settingsPath}**`, (route) => {
+    const url = new URL(route.request().url())
+    expect(route.request().method()).toBe('GET')
+    expect(url.pathname).toBe('/api/v1' + settingsPath)
+    const params = Object.fromEntries(url.searchParams)
+    if (!params.id) return route.fulfill({ json: success(params.status === 'archived' ? [archived] : [], true) })
+    requests.push(params)
+    expect(params).toEqual({ id: recordId, status: 'all', page: '1', limit: '1' })
+    return route.fulfill({ json: { ...success(rows), pagination: {
+      page: 1, limit: 1, total: rows.length, totalPages: rows.length,
+    } } })
+  })
+  await page.goto('/admin/cms/settings')
+  await page.getByLabel('Visibility').selectOption('archived')
+  await expect(page.getByRole('button', { name: 'Restore', exact: true })).toHaveCount(0)
+  const view = page.getByRole('button', { name: 'View details' })
+  const detail = page.getByRole('dialog', { name: 'Content details' })
+  await view.click()
+  await expect(detail.getByText(archived.archiveReason)).toBeVisible()
+  await detail.getByRole('button', { name: 'Close dialog' }).click()
+  for (const response of [[], [setting]]) {
+    rows = response
+    await view.click()
+    await expect(detail.getByRole('heading', { name: 'Record unavailable' })).toBeVisible()
+    await expect(detail.getByText(archived.archiveReason)).toHaveCount(0)
+    await detail.getByRole('button', { name: 'Close dialog' }).click()
+  }
+  rows = [{ ...archived, _id: mediaId }]
+  await view.click()
+  await expect(detail.getByRole('alert')).toContainText('unexpected response')
+  rows = [{ ...archived, updatedAt: 'invalid' }]
+  await detail.getByRole('button', { name: 'Try again' }).click()
+  await expect(detail.getByRole('alert')).toContainText('unexpected response')
+  rows = [archived]
+  await detail.getByRole('button', { name: 'Try again' }).click()
+  await expect(detail.getByText(archived.archiveReason)).toBeVisible()
+  expect(requests.length).toBeGreaterThanOrEqual(6)
+})
+
+test('CMS details discard an obsolete read and recover from a denied detail request', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const path = `${apiBase}/admin/cms/pages`
+  const second = { ...editorial, _id: mediaId, title: 'Second page', slug: 'second', body: 'Second page detail' }
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let status = 403
+  let returned = { ...second, _id: recordId }
+  await page.route(`${path}?*`, (route) => route.fulfill({ json: success([editorial, second], true) }))
+  await page.route(path + '/' + recordId, async (route) => {
+    started.resolve()
+    await release.promise
+    await route.fulfill({ json: success({ ...editorial, body: 'Obsolete detail' }) }).catch(() => {})
+  })
+  await page.route(path + '/' + mediaId, (route) => route.fulfill({
+    status, json: status === 200 ? success(returned) : mockFailure(status, 'FORBIDDEN').body,
+  }))
+  const detail = page.getByRole('dialog', { name: 'Content details' })
+  try {
+    await page.goto('/admin/cms/pages')
+    const firstView = page.getByRole('row', { name: /Fixture page/ }).getByRole('button', { name: 'View details' })
+    await firstView.click()
+    await started.promise
+    await expect(detail.getByText('Loading content details…')).toBeVisible()
+    await detail.getByRole('button', { name: 'Close dialog' }).click()
+    await expect(firstView).toBeFocused()
+    await page.getByRole('row', { name: /Second page/ }).getByRole('button', { name: 'View details' }).click()
+    await expect(detail.getByRole('alert')).toContainText('This request was denied.')
+    await expect(detail.getByText(second.body)).toHaveCount(0)
+    release.resolve()
+    status = 200
+    await detail.getByRole('button', { name: 'Try again' }).click()
+    await expect(detail.getByRole('alert')).toContainText('unexpected response')
+    returned = second
+    await detail.getByRole('button', { name: 'Try again' }).click()
+    await expect(detail.getByText(second.body)).toBeVisible()
+    await expect(detail.getByText('Obsolete detail')).toHaveCount(0)
+  } finally {
+    release.resolve()
+  }
+})
+
+for (const path of ['/admin/audit-logs', '/admin/cms/pages']) {
+  test(`session takeover clears the open detail on ${path}`, async ({ page, context, mock }) => {
+    await signIn(page, mock)
+    const protectedText = 'Protected detail text'
+    if (path.endsWith('audit-logs')) {
+      await page.route(`${apiBase}${path}?*`, (route) => route.fulfill({ json: success([{
+        _id: recordId, actorId: null, actorLabel: 'Anonymous / System', action: 'Test action',
+        target: protectedText, createdAt: '2026-12-24T08:00:00.000Z',
+      }], true) }))
+    } else {
+      await page.route(`${apiBase}${path}?*`, (route) => route.fulfill({ json: success([editorial], true) }))
+      await page.route(`${apiBase}${path}/${recordId}`, (route) => route.fulfill({
+        json: success({ ...editorial, body: protectedText }),
+      }))
+    }
+    await page.goto(path)
+    await page.getByRole('button', { name: 'View details' }).click()
+    await expect(page.getByRole('dialog').getByText(protectedText, { exact: true })).toBeVisible()
+    const second = await context.newPage()
+    await second.goto('/login')
+    await second.getByRole('button', { name: 'Use this tab' }).click()
+    await expect(page.getByRole('button', { name: 'Use this tab' })).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(protectedText, { exact: true })).toHaveCount(0)
+  })
+}
+
+test('CMS pages still create drafts, publish edits, archive and restore', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const path = `${apiBase}/admin/cms/pages`
+  let row = null
+  const writes = []
+  await page.route(`${path}**`, (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET') {
+      const archived = url.searchParams.get('status') === 'archived'
+      return route.fulfill({ json: success(row && row.archived === archived ? [row] : [], true) })
+    }
+    const body = request.postDataJSON()
+    writes.push({ method: request.method(), path: url.pathname, body })
+    if (request.method() === 'DELETE') row = { ...row, archived: true, archiveReason: body.reason }
+    else if (url.pathname.endsWith('/restore')) {
+      row = { ...row, status: 'draft', archived: false, archiveReason: undefined }
+    } else row = { _id: recordId, ...body, archived: false }
+    return route.fulfill({ json: success(row) })
+  })
+  await page.goto('/admin/cms/pages')
+  const dialog = page.getByRole('dialog')
+  await page.getByRole('button', { name: 'Add content' }).click()
+  await dialog.getByRole('textbox', { name: 'Title', exact: true }).fill('New page')
+  await dialog.getByLabel('Body', { exact: true }).fill('New content')
+  await dialog.getByLabel('Slug').fill('new-page')
+  await expect(dialog.getByLabel('Publication')).toHaveValue('draft')
+  await dialog.getByRole('button', { name: 'Save content' }).click()
+  await expect(page.getByRole('cell', { name: 'Draft', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await dialog.getByLabel('Publication').selectOption('published')
+  await dialog.getByRole('button', { name: 'Save content' }).click()
+  await expect(page.getByRole('cell', { name: 'Published', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Archive', exact: true }).click()
+  await dialog.getByLabel('Archive reason').fill('Scheduled retirement')
+  await dialog.getByRole('button', { name: 'Archive', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.getByLabel('Visibility').selectOption('archived')
+  await page.getByRole('button', { name: 'Restore', exact: true }).click()
+  await dialog.getByLabel('Restore reason').fill('Available again')
+  await dialog.getByRole('button', { name: 'Restore', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await page.getByLabel('Visibility').selectOption('active')
+  await expect(page.getByRole('cell', { name: 'Draft', exact: true })).toBeVisible()
+  const body = { title: 'New page', body: 'New content', slug: 'new-page' }
+  const endpoint = '/api/v1/admin/cms/pages'
+  expect(writes).toEqual([
+    { method: 'POST', path: endpoint, body: { ...body, status: 'draft' } },
+    { method: 'PATCH', path: endpoint + '/' + recordId, body: { ...body, status: 'published' } },
+    { method: 'DELETE', path: endpoint + '/' + recordId, body: { reason: 'Scheduled retirement' } },
+    { method: 'POST', path: endpoint + '/' + recordId + '/restore', body: { reason: 'Available again' } },
+  ])
+})
 
 test('editorial image selection is invalidated during reload and uses fresh options after retry', async ({ page, mock }) => {
   await signIn(page, mock)
@@ -698,6 +1069,8 @@ test('editorial image selection is invalidated during reload and uses fresh opti
     const image = dialog.getByRole('combobox', { name: 'Image', exact: true })
     const save = dialog.getByRole('button', { name: 'Save content' })
     await expect(image).toHaveValue(mediaId)
+    await expect(image.locator('option', { hasText: mediaId })).toHaveCount(1)
+    await expect(dialog.getByText('Preview unavailable')).toBeVisible()
     failReload = true
     await save.click()
     await started.promise
@@ -715,8 +1088,13 @@ test('editorial image selection is invalidated during reload and uses fresh opti
     await dialog.getByRole('button', { name: 'Retry active media' }).click()
     await expect(dialog.getByText('Select an available active image.')).toBeVisible()
     await expect(image).toHaveValue('')
+    await expect(dialog.getByText('Preview unavailable')).toHaveCount(0)
     await expect(save).toBeDisabled()
-    await image.selectOption(replacement._id)
+    await page.route(replacement.url, (route) => route.fulfill({ contentType: 'image/png', body: previewImage }))
+    await image.focus()
+    await image.press('End')
+    await expect(image).toHaveValue(replacement._id)
+    await expect(dialog.getByRole('img', { name: `Preview of image ${replacement._id}` })).toBeVisible()
     await save.click()
     await expect(page.getByText('Change saved.')).toBeVisible()
     expect(writes.map(({ imageId }) => imageId)).toEqual([mediaId, replacement._id])

@@ -38,6 +38,8 @@ export const navigation = {
     { path: 'users', label: 'Accounts', icon: Users },
     { path: 'parent-links', label: 'Parent links', icon: Users },
     { path: 'enquiries', label: 'Enquiries', icon: MessageSquare },
+    { path: 'cms/pages', label: 'Content management', icon: FileText },
+    { path: 'audit-logs', label: 'Audit logs', icon: ClipboardList },
     ...academics.map((entry) => ({ ...entry, path: `academics/${entry.path}` })),
   ]),
   student: section('student', 'Student', [
