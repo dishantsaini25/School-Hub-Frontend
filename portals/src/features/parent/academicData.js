@@ -9,9 +9,15 @@ export const isPercentage = (value) => Number.isFinite(value) && value >= 0 && v
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isId = (value) => typeof value === 'string' && studentIdPattern.test(value)
 const inRange = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
-const grades = ['A+', 'A', 'B', 'C', 'F']
+function gradeForPercentage(percentage) {
+  if (percentage >= 90) return 'A+'
+  if (percentage >= 80) return 'A'
+  if (percentage >= 60) return 'B'
+  if (percentage >= 40) return 'C'
+  return 'F'
+}
 
-function isCalendarDate(value) {
+export function isCalendarDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const date = new Date(value)
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
@@ -27,7 +33,6 @@ export function parseResult(result) {
     maxMarks: (value) => inRange(value, 1, 100_000_000),
     isAbsent: (value) => typeof value === 'boolean',
     percentage: isPercentage,
-    grade: (value) => grades.includes(value),
   }
 
   const verified = {}
@@ -35,6 +40,13 @@ export function parseResult(result) {
     if (!validate(result[field])) throw new ApiError('INVALID_RESPONSE')
     verified[field] = result[field]
   }
+  const { marksObtained, maxMarks, isAbsent, percentage } = verified
+  const expectedPercentage = isAbsent ? 0 : Math.round((marksObtained / maxMarks) * 10000) / 100
+  if (marksObtained > maxMarks || (isAbsent && marksObtained !== 0) ||
+    percentage !== expectedPercentage || result.grade !== gradeForPercentage(expectedPercentage)) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
+  verified.grade = result.grade
   if (result.subject !== undefined) {
     if (!isText(result.subject)) throw new ApiError('INVALID_RESPONSE')
     verified.subject = result.subject
