@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { attendanceSummary, parseAttendance, parseExams, parseResults, parseTimetable } from './academicContract.js'
+import { validateStudentDashboard } from './dashboardContract.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
 const invalid = { code: 'INVALID_RESPONSE' }
@@ -13,6 +14,9 @@ const timetable = (number, day, period) => ({
 const exam = { _id: id(5), name: 'Midterm', date: '2028-02-29', maxMarks: 20, subjectId: null, published: false }
 const zero = { name: 'Midterm', subject: 'Science', date: '2028-02-29',
   maxMarks: 20, marksObtained: 0, percentage: 0, grade: 'F', isAbsent: false }
+const dashboard = (latestResult) => ({
+  name: 'Student', section: 'A', rollNo: '01', attendancePercent: null, assignments: 0, latestResult,
+})
 
 test('attendance uses only daily records, counts late as attended and rounds like the API', () => {
   const records = [attendance(1, 'present'), attendance(2, 'late'), attendance(3, 'leave'), attendance(4, 'absent', 1)]
@@ -60,7 +64,37 @@ test('published results distinguish absent from earned zero and reject missing o
   assert.equal(results[0].marksObtained, 0)
   assert.equal(results[0].isAbsent, false)
   assert.equal(results[1].isAbsent, true)
+  assert.equal(validateStudentDashboard(dashboard(zero)).latestResult.isAbsent, false)
+  assert.equal(validateStudentDashboard(dashboard({ ...zero, isAbsent: true })).latestResult.isAbsent, true)
   for (const change of [{ marksObtained: undefined }, { isAbsent: true, marksObtained: 1 },
     { marksObtained: 21 }, { published: false }])
     assert.throws(() => parseResults([{ ...zero, ...change }]), invalid)
+})
+
+test('Results and Dashboard reject marks, percentages and grades that disagree', () => {
+  for (const latestResult of [
+    { ...zero, marksObtained: 10, percentage: 100, grade: 'A+' },
+    { ...zero, marksObtained: 10, percentage: 50, grade: 'A+' },
+    { ...zero, isAbsent: true, percentage: 1 },
+    { ...zero, isAbsent: true, grade: 'C' },
+    { ...zero, grade: 'C' },
+  ]) {
+    assert.throws(() => parseResults([latestResult]), invalid)
+    assert.throws(() => validateStudentDashboard(dashboard(latestResult)), invalid)
+  }
+})
+
+test('both views validate grades on either side of every rounded grade cutoff', () => {
+  for (const [cutoff, lowerGrade, upperGrade] of [[40, 'F', 'C'], [60, 'C', 'B'], [80, 'B', 'A'], [90, 'A', 'A+']]) {
+    const below = { ...zero, maxMarks: 100_000, marksObtained: cutoff * 1000 - 6,
+      percentage: cutoff - 0.01, grade: lowerGrade }
+    const roundedUp = { ...below, marksObtained: cutoff * 1000 - 4, percentage: cutoff, grade: upperGrade }
+    for (const latestResult of [below, roundedUp]) {
+      assert.deepEqual(parseResults([latestResult]), [latestResult])
+      assert.equal(validateStudentDashboard(dashboard(latestResult)).latestResult, latestResult)
+    }
+    const unroundedGrade = { ...roundedUp, grade: lowerGrade }
+    assert.throws(() => parseResults([unroundedGrade]), invalid)
+    assert.throws(() => validateStudentDashboard(dashboard(unroundedGrade)), invalid)
+  }
 })

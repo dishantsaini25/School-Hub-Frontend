@@ -100,6 +100,23 @@ test('rejects a malformed success and recovers on retry', async ({ page, mock })
   expect(mock.count(endpoint)).toBe(reads + 1)
 })
 
+test('rejects inconsistent published marks and renders the corrected dashboard result on retry', async ({ page, mock }) => {
+  const latestResult = { ...publishedResult, marksObtained: 10, maxMarks: 20 }
+  const malformed = mock.nextRead(endpoint, mockSuccess({
+    ...studentDashboard, latestResult: { ...latestResult, percentage: 100, grade: 'A+' },
+  }), mountResponse)
+  await signIn(page)
+  await expect(page.getByRole('alert')).toContainText('unexpected response')
+  await expect(page.getByText(latestResult.name)).toHaveCount(0)
+
+  malformed.clear()
+  mock.nextRead(endpoint, mockSuccess({
+    ...studentDashboard, latestResult: { ...latestResult, percentage: 50, grade: 'C' },
+  }))
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByText('Science · 10/20 · 50% · Grade C')).toBeVisible()
+})
+
 test('cancels an obsolete dashboard read when navigating away and back', async ({ page, mock }) => {
   await academicRead(page, '/student/attendance', mockFailure(404, 'NOT_FOUND'))
   const first = mock.nextRead(endpoint, mockSuccess({ ...studentDashboard, name: 'Obsolete student' }), { pause: true, ...mountResponse })

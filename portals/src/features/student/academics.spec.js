@@ -112,6 +112,20 @@ test('exams display permitted metadata and results distinguish absent from earne
   await expect(page.getByRole('heading', { name: 'Final' })).toHaveCount(0)
 })
 
+test('rejects a grade based on the unrounded score and renders the corrected result on retry', async ({ page }) => {
+  const rounded = { ...result, marksObtained: 89_996, maxMarks: 100_000, percentage: 90, grade: 'A+' }
+  let response = ok([{ ...rounded, grade: 'A' }])
+  await mockApi(page, { '/student/results': () => response })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Results' }).click()
+  await expect(page.getByRole('alert')).toContainText('unexpected response')
+  await expect(page.getByRole('heading', { name: result.name })).toHaveCount(0)
+
+  response = ok([rounded])
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByText('Marks: 89996/100000 · 90% · Grade A+')).toBeVisible()
+})
+
 test('stale attendance cannot replace a newer screen and denied reads clear protected content', async ({ page }) => {
   const old = Promise.withResolvers()
   let response = old.promise
