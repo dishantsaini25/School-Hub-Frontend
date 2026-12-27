@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { parseResults } from '../academicData.js'
 import { getChildAssignments, getChildLeaves, getChildProgress, submitChildLeave } from '../api.js'
-import { parseChildAssignments, parseLeaveHistory, parseProgress, validateLeaveFields } from '../childLearningData.js'
+import { findRecordedLeave, parseChildAssignments, parseLeaveHistory, parseProgress, validateLeaveFields } from '../childLearningData.js'
 
 const child = '200000000000000000000001'
 const parent = '100000000000000000000001'
@@ -58,4 +59,62 @@ test('invalid child IDs and leave input are rejected before network dispatch', a
     await assert.rejects(load('bad'), { code: 'INVALID' })
   }
   await assert.rejects(submitChildLeave(child, parent, { ...leave, reason: '' }), { code: 'INVALID' })
+})
+
+const examRow = {
+  name: 'Midterm', date: '2028-02-29', marksObtained: 9, maxMarks: 10,
+  isAbsent: false, percentage: 90, grade: 'A+',
+}
+
+function assertAcceptedResult(row) {
+  assert.deepEqual(parseResults([row]), [row])
+  assert.deepEqual(parseProgress({ results: [row], monthly: [] }), { results: [row], monthly: [] })
+}
+
+function assertRejectedResult(row) {
+  assert.throws(() => parseResults([row]), invalid)
+  assert.throws(() => parseProgress({ results: [row], monthly: [] }), invalid)
+}
+
+test('Results and Progress grade the backend-rounded percentage across each cutoff', () => {
+  assertAcceptedResult(examRow)
+  for (const [marksObtained, percentage, grade] of [
+    [89995, 90, 'A+'], [89994, 89.99, 'A'],
+    [79995, 80, 'A'], [79994, 79.99, 'B'],
+    [59995, 60, 'B'], [59994, 59.99, 'C'],
+    [39995, 40, 'C'], [39994, 39.99, 'F'],
+  ]) assertAcceptedResult({ ...examRow, maxMarks: 100_000, marksObtained, percentage, grade })
+  assertAcceptedResult({ ...examRow, marksObtained: 1, maxMarks: 3, percentage: 33.33, grade: 'F' })
+})
+
+test('Results and Progress distinguish valid absence and earned zero and reject inconsistent scores', () => {
+  const zero = { ...examRow, marksObtained: 0, percentage: 0, grade: 'F' }
+  assertAcceptedResult(zero)
+  assertAcceptedResult({ ...zero, isAbsent: true })
+  for (const inconsistent of [
+    { ...examRow, marksObtained: 11, percentage: 100 },
+    { ...examRow, percentage: 89.99 },
+    { ...examRow, grade: 'A' },
+    { ...zero, isAbsent: true, marksObtained: 1 },
+    { ...zero, isAbsent: true, percentage: 1 },
+    { ...zero, isAbsent: true, grade: 'C' },
+    { ...examRow, marksObtained: 89995, maxMarks: 100_000, grade: 'A' },
+  ]) assertRejectedResult(inconsistent)
+})
+
+test('leave reconciliation requires a new, timed, same-owner record and an unambiguous exact match', () => {
+  const startedAt = Date.parse('2028-02-01T00:00:00.000Z')
+  const attempt = {
+    studentId: child, parentId: parent, body: validateLeaveFields(leave).body,
+    knownIds: new Set([leave._id]), startedAt,
+  }
+  const old = { ...leave, id: leave._id, createdAt: startedAt + 1 }
+  const fresh = { ...old, id: '300000000000000000000002' }
+  assert.equal(findRecordedLeave([old, fresh], attempt), fresh)
+  for (const row of [old, { ...fresh, createdAt: startedAt - 1 }, { ...fresh, createdAt: null },
+    { ...fresh, reason: 'Different reason' }, { ...fresh, parentId: child }, { ...fresh, studentId: parent }]) {
+    assert.equal(findRecordedLeave([row], attempt), null)
+  }
+  assert.equal(findRecordedLeave([], attempt), null)
+  assert.equal(findRecordedLeave([fresh, { ...fresh, id: '300000000000000000000003' }], attempt), null)
 })

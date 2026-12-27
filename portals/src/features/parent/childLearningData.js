@@ -22,14 +22,26 @@ export function parseLeave(row, childId, parentId) {
     !statuses.includes(row.status) || (row.note != null && typeof row.note !== 'string')) {
     throw new ApiError('INVALID_RESPONSE')
   }
-  const { _id, fromDate, toDate, reason, status, note } = row
-  return { id: _id, fromDate, toDate, reason, status, note: note ?? null }
+  const { _id, fromDate, toDate, reason, status, note, createdAt } = row
+  const timestamp = typeof createdAt === 'string' ? Date.parse(createdAt) : NaN
+  return {
+    id: _id, studentId: childId, parentId, fromDate, toDate, reason, status, note: note ?? null,
+    createdAt: Number.isFinite(timestamp) && new Date(timestamp).toISOString() === createdAt ? timestamp : null,
+  }
 }
 
 export function parseLeaveHistory(data, childId, parentId) {
   if (!Array.isArray(data)) throw new ApiError('INVALID_RESPONSE')
   return data.map((row) => parseLeave(row, childId, parentId))
     .sort((a, b) => b.fromDate.localeCompare(a.fromDate) || b.id.localeCompare(a.id))
+}
+
+export function findRecordedLeave(history, attempt) {
+  const { studentId, parentId, body, knownIds, startedAt } = attempt
+  const matches = history.filter((row) => row.studentId === studentId && row.parentId === parentId &&
+    !knownIds.has(row.id) && row.fromDate === body.fromDate && row.toDate === body.toDate && row.reason === body.reason)
+  // An older row or a row without a server creation timestamp cannot confirm a new request.
+  return matches.length === 1 && matches[0].createdAt > startedAt ? matches[0] : null
 }
 
 export function parseProgress(data) {

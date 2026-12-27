@@ -1,4 +1,7 @@
+import { useState } from 'react'
+import { useSelector } from 'react-redux'
 import { Route, Routes } from 'react-router-dom'
+import { selectParentSession } from './childSlice.js'
 import ParentLayout from '../../layouts/ParentLayout.jsx'
 import NotFoundPage from '../../shared/components/common/NotFoundPage.jsx'
 import WorkflowPlaceholder from '../../shared/components/common/WorkflowPlaceholder.jsx'
@@ -24,16 +27,26 @@ const parentPages = {
   receipts: <ReceiptsPage />,
   progress: <ProgressPage />,
   assignments: <AssignmentsPage />,
-  leaves: <LeaveRequestsPage />,
 }
 
 export default function ParentRoutes() {
+  const session = useSelector(selectParentSession)
+  const [scope, setScope] = useState(() => ({ session, attempts: {} }))
+  if (scope.session !== session) setScope({ session, attempts: {} })
+
+  function saveAttempt(studentId, attempt) {
+    setScope((previous) => previous.session === session
+      ? { ...previous, attempts: { ...previous.attempts, [studentId]: attempt } }
+      : previous)
+  }
+
+  const pages = { ...parentPages, leaves: <LeaveRequestsPage attempts={scope.attempts} saveAttempt={saveAttempt} /> }
   return (
     <Routes>
       <Route element={<RoleRoute role="parent"><ParentLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
         {navigation.parent.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
-          <Route key={path} path={path} element={parentPages[path] ?? <WorkflowPlaceholder title={label} />} />
+          <Route key={path} path={path} element={pages[path] ?? <WorkflowPlaceholder title={label} />} />
         ))}
       </Route>
       <Route path="*" element={<NotFoundPage />} />

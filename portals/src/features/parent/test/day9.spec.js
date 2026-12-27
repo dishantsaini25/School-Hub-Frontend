@@ -21,9 +21,10 @@ async function intercept(page, handler) {
     const url = new URL(request.url())
     expect(url.search).toBe('')
     const [, id, operation] = childPath.exec(url.pathname.slice('/api/v1'.length))
-    const { status = 200, data, code, fieldErrors = {}, onComplete } = await handler(id, operation, request)
+    const { status = 200, data, code, fieldErrors = {}, onComplete, disconnect } = await handler(id, operation, request)
     try {
       if (request.failure()) return
+      if (disconnect) return await route.abort('failed')
       await route.fulfill({ status, headers, json: status < 300 ? { success: true, message: 'OK', data } :
         { success: false, message: code, code, fieldErrors } })
     } finally { onComplete?.() }
@@ -163,34 +164,122 @@ test('progress and assignments display real zero values and selected-child feedb
   await expect(page.getByRole('heading', { name: 'No published results' })).toBeVisible()
 })
 
-test('an uncertain leave submission reconciles through history without replaying the POST', async ({ page, mock }) => {
+for (const status of ['pending', 'approved', 'rejected']) {
+  test('uncertain leave reconciles a new ' + status + ' record without replaying the POST', async ({ page, mock }) => {
+    const parentId = mock.parent.users[parentEmails.primary]._id
+    let posts = 0
+    let rows = []
+    await intercept(page, (id, operation, request) => {
+      expect(id).toBe(child.a)
+      expect(operation).toBe('leaves')
+      if (request.method() === 'GET') return { data: rows }
+      expect(request.postDataJSON()).toEqual(payload)
+      posts += 1
+      rows = [{ _id: firstId, studentId: id, parentId, ...payload, status, createdAt: new Date().toISOString() }]
+      return { disconnect: true }
+    })
+
+    await open(page, 'Leave Requests')
+    await expect(page.getByRole('heading', { name: 'No leave requests' })).toBeVisible()
+    await fillLeave(page)
+    const submit = page.getByRole('button', { name: 'Submit leave request' })
+    await submit.click()
+    await expect(page.getByRole('alert')).toContainText('The submission could not be confirmed')
+    await expect(page.getByLabel('Reason')).toHaveValue(payload.reason)
+    await page.getByRole('button', { name: 'Check leave history' }).click()
+    await expect(page.getByText(/A matching new leave request is recorded/)).toContainText(new RegExp(status, 'i'))
+    await expect(submit).toBeDisabled()
+    await page.locator('form').evaluate((form) => form.requestSubmit())
+    await page.getByRole('button', { name: 'Start a new request' }).click()
+    await expect(page.getByLabel('Reason')).toHaveValue('')
+    expect(posts).toBe(1)
+  })
+}
+
+test('an older identical leave, a failed refresh, and ambiguous matches all keep the POST blocked', async ({ page, mock }) => {
   const parentId = mock.parent.users[parentEmails.primary]._id
+  const old = { _id: firstId, studentId: child.a, parentId, ...payload, status: 'approved',
+    createdAt: '2020-01-01T00:00:00.000Z' }
+  let reply = { data: [old] }
   let posts = 0
-  let rows = []
   await intercept(page, (id, operation, request) => {
     expect(id).toBe(child.a)
     expect(operation).toBe('leaves')
-    if (request.method() === 'GET') return { data: rows }
-    expect(request.method()).toBe('POST')
-    expect(request.postDataJSON()).toEqual(payload)
+    if (request.method() === 'GET') return reply
     posts += 1
-    rows = [{ _id: firstId, studentId: id, parentId, ...payload, status: 'pending' }]
     return { status: 500, code: 'INTERNAL' }
   })
 
   await open(page, 'Leave Requests')
-  await expect(page.getByRole('heading', { name: 'No leave requests' })).toBeVisible()
+  const oldRow = page.getByRole('row', { name: /Appointment.*Approved/ })
+  await expect(oldRow).toBeVisible()
   await fillLeave(page)
   const submit = page.getByRole('button', { name: 'Submit leave request' })
   await submit.click()
-  await expect(page.getByRole('alert')).toContainText('The submission could not be confirmed')
+  const recheck = page.getByRole('button', { name: 'Check leave history' })
+  await expect(recheck).toBeVisible()
+  await recheck.click()
+  await expect(oldRow).toBeVisible()
   await expect(submit).toBeDisabled()
+  reply = { status: 500, code: 'INTERNAL' }
+  await recheck.click()
+  await expect(page.getByRole('heading', { name: 'Unable to load leave history' })).toBeVisible()
+  await expect(submit).toBeDisabled()
+  reply = { data: [old, ...[2, 3].map((number) => ({
+    ...old, _id: '30000000000000000000000' + number, createdAt: new Date().toISOString(),
+  }))] }
+  await recheck.click()
+  await expect(page.getByRole('row', { name: /Appointment.*Approved/ })).toHaveCount(3)
+  await expect(page.getByText(/A matching new leave request is recorded/)).toHaveCount(0)
   await expect(page.getByLabel('Reason')).toHaveValue(payload.reason)
-  await expect(page.getByText('Leave request submitted.')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Check leave history' }).click()
-  await expect(page.getByRole('row', { name: /Appointment.*Pending/ })).toBeVisible()
-  await expect(submit).toBeEnabled()
+  await expect(submit).toBeDisabled()
   expect(posts).toBe(1)
+})
+
+test('switching children cancels a recheck and preserves the uncertain request for the original child', async ({ page, mock }) => {
+  const parentId = mock.parent.users[parentEmails.primary]._id
+  const gate = pause()
+  let holdCheck = false
+  let posts = 0
+  await intercept(page, async (id, operation, request) => {
+    expect(operation).toBe('leaves')
+    if (request.method() === 'POST') {
+      posts += 1
+      return { status: 500, code: 'INTERNAL' }
+    }
+    if (!holdCheck || id !== child.a) return { data: [] }
+    gate.started.resolve()
+    await gate.wait
+    return { data: [{ _id: firstId, studentId: id, parentId, ...payload, status: 'pending', createdAt: new Date().toISOString() }],
+      onComplete: gate.settled.resolve }
+  })
+  try {
+    await open(page, 'Leave Requests')
+    await expect(page.getByRole('heading', { name: 'No leave requests' })).toBeVisible()
+    await fillLeave(page)
+    await page.getByRole('button', { name: 'Submit leave request' }).click()
+    const recheck = page.getByRole('button', { name: 'Check leave history' })
+    await expect(recheck).toBeVisible()
+    holdCheck = true
+    await recheck.click()
+    await gate.started.promise
+    const aborted = page.waitForEvent('requestfailed', {
+      predicate: (request) => request.method() === 'GET' && request.url().endsWith('/' + child.a + '/leaves'),
+    })
+    await selector(page).selectOption(child.b)
+    expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
+    await expect(page.getByRole('heading', { name: childNames[child.b] })).toBeVisible()
+    gate.release()
+    await gate.settled.promise
+    await expect(recheck).toHaveCount(0)
+    await expect(page.getByText(/A matching new leave request is recorded/)).toHaveCount(0)
+    holdCheck = false
+    await selector(page).selectOption(child.a)
+    await expect(recheck).toBeEnabled()
+    await expect(page.getByLabel('Reason')).toHaveValue(payload.reason)
+    await expect(page.getByRole('button', { name: 'Submit leave request' })).toBeDisabled()
+    expect(posts).toBe(1)
+  } finally { gate.release() }
 })
 
 test('a revoked link hides leave history and removes access to the form', async ({ page, mock }) => {
@@ -258,5 +347,48 @@ test('signing out aborts leave submission and the next parent sees only their ow
     await expect(page.getByRole('row', { name: /Appointment/ })).toHaveCount(0)
     await expect(page.getByText('Leave request submitted.')).toHaveCount(0)
     await expect(page.getByLabel('Reason')).toHaveValue('')
+  } finally { gate.release() }
+})
+
+test('sign-out cancels an uncertain history recheck and clears it for the next parent', async ({ page, mock }) => {
+  const parentId = mock.parent.users[parentEmails.primary]._id
+  const gate = pause()
+  let holdCheck = false
+  let posts = 0
+  await intercept(page, async (id, operation, request) => {
+    expect(operation).toBe('leaves')
+    if (request.method() === 'POST') {
+      posts += 1
+      return { status: 500, code: 'INTERNAL' }
+    }
+    if (!holdCheck || id !== child.a) return { data: [] }
+    gate.started.resolve()
+    await gate.wait
+    return { data: [{ _id: firstId, studentId: id, parentId, ...payload, status: 'approved', createdAt: new Date().toISOString() }],
+      onComplete: gate.settled.resolve }
+  })
+  try {
+    await open(page, 'Leave Requests')
+    await expect(page.getByRole('heading', { name: 'No leave requests' })).toBeVisible()
+    await fillLeave(page)
+    await page.getByRole('button', { name: 'Submit leave request' }).click()
+    const recheck = page.getByRole('button', { name: 'Check leave history' })
+    await expect(recheck).toBeVisible()
+    holdCheck = true
+    await recheck.click()
+    await gate.started.promise
+    const aborted = page.waitForEvent('requestfailed', {
+      predicate: (request) => request.method() === 'GET' && request.url().endsWith('/' + child.a + '/leaves'),
+    })
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
+    gate.release()
+    await gate.settled.promise
+    await open(page, 'Leave Requests', parentEmails.other, child.unrelated)
+    await expect(page.getByRole('heading', { name: 'No leave requests' })).toBeVisible()
+    await expect(recheck).toHaveCount(0)
+    await expect(page.getByLabel('Reason')).toHaveValue('')
+    await expect(page.getByRole('button', { name: 'Submit leave request' })).toBeEnabled()
+    expect(posts).toBe(1)
   } finally { gate.release() }
 })
