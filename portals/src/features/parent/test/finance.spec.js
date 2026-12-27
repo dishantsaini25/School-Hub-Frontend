@@ -1,5 +1,5 @@
 import { child, childNames, parentEmails } from '../../../../e2e/fixtures/dashboard-data.js'
-import { expect, mockPassword, test } from '../../../../e2e/fixtures/mock-api.js'
+import { expect, mockPassword, mockSuccess, test } from '../../../../e2e/fixtures/mock-api.js'
 import { apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
 
 const id = (number) => String(number).padStart(24, '0')
@@ -266,4 +266,44 @@ test('switching children changes invoices without reloading or changing payer hi
   await expect(page.getByRole('button', { name: 'View invoice for Tuition' })).toHaveCount(0)
   await expect(history.getByRole('row', { name: new RegExp(payment._id) })).toContainText('Paid')
   expect(historyReads).toBe(loadedHistory)
+})
+
+test('dashboard unpaid invoice total includes archives while active outstanding excludes them', async ({ page, mock }) => {
+  const activeInvoice = { ...invoice, head: 'Active tuition fee', amountPaise: 350_000 }
+  const archivedInvoice = {
+    ...invoice, _id: id(32), head: 'Archived tuition fee', amountPaise: 50_000, archived: true,
+  }
+  mock.nextRead('/parent/children/' + child.a + '/dashboard', mockSuccess({
+    ...mock.parent.dashboard(child.a), duePaise: 400_000,
+  }), { untilCleared: true })
+  await interceptFinance(page, (endpoint) => endpoint === '/parent/payments' ? ok([])
+    : endpoint === invoicePath(child.a) ? ok([activeInvoice, archivedInvoice]) : error(403, 'FORBIDDEN'))
+
+  await page.setViewportSize({ width: 375, height: 850 })
+  await signIn(page)
+  await expect(selector(page)).toHaveValue(child.a)
+  const card = page.getByRole('article').filter({
+    has: page.getByRole('heading', { name: 'Unpaid invoice total', exact: true }),
+  })
+  const description = card.getByText('Includes archived unpaid invoices. See Fees and Payments for active outstanding dues.', { exact: true })
+  for (const width of [375, 820, 1440]) {
+    await test.step('Dashboard card at ' + width + 'px', async () => {
+      await page.setViewportSize({ width, height: 850 })
+      await expect(card.getByText('₹4,000.00', { exact: true })).toBeVisible()
+      await description.scrollIntoViewIfNeeded()
+      await expect(description).toBeInViewport()
+      expect(await description.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+      expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+    })
+  }
+
+  await page.getByRole('link', { name: 'Fees and Payments' }).click()
+  const outstanding = page.getByRole('article').filter({
+    has: page.getByRole('heading', { name: 'Active outstanding', exact: true }),
+  })
+  await expect(outstanding.getByText('₹3,500.00', { exact: true })).toBeVisible()
+  await expect(page.getByRole('row', { name: /Active tuition fee/ })).toContainText('₹3,500.00')
+  const archived = page.getByRole('row', { name: /Archived tuition fee/ })
+  await expect(archived).toContainText('₹500.00')
+  await expect(archived.getByRole('cell', { name: 'Archived', exact: true })).toBeVisible()
 })
