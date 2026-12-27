@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useSelector } from 'react-redux'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
@@ -15,7 +16,7 @@ function Detail({ label, value }) {
   )
 }
 
-export default function ProfilePage() {
+function StudentProfile({ studentId }) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState({ status: 'loading', profile: null, error: null })
 
@@ -25,7 +26,7 @@ export default function ProfilePage() {
     async function load() {
       setResult({ status: 'loading', profile: null, error: null })
       try {
-        const profile = await getStudentProfile({ signal: controller.signal })
+        const profile = await getStudentProfile(studentId, { signal: controller.signal })
         if (current && !controller.signal.aborted) setResult({ status: 'success', profile, error: null })
       } catch (error) {
         if (current && !controller.signal.aborted && !ignored(error))
@@ -34,7 +35,7 @@ export default function ProfilePage() {
     }
     void load()
     return () => { current = false; controller.abort() }
-  }, [attempt])
+  }, [attempt, studentId])
 
   if (result.status === 'loading') return <LoadingState page label="Loading your profile…" />
   if (result.status === 'error') {
@@ -71,4 +72,9 @@ export default function ProfilePage() {
       </section>
     </section>
   )
+}
+
+export default function ProfilePage() {
+  const studentId = useSelector((state) => state.auth.user.id)
+  return <StudentProfile key={studentId} studentId={studentId} />
 }
