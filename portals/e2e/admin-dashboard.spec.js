@@ -160,7 +160,9 @@ test('fits long audit text and the existing navigation on a phone', async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   await page.getByRole('button', { name: 'Open navigation' }).click()
   const drawer = page.getByRole('dialog')
-  await expect(drawer.getByRole('link')).toHaveCount(12)
+  await expect(drawer.getByRole('link')).toHaveCount(14)
+  await expect(drawer.getByRole('link', { name: 'Content management', exact: true })).toHaveAttribute('href', '/admin/cms/pages')
+  await expect(drawer.getByRole('link', { name: 'Audit logs', exact: true })).toHaveAttribute('href', '/admin/audit-logs')
   await expect(drawer.getByRole('link', { name: 'Enquiries', exact: true })).toHaveAttribute('href', '/admin/enquiries')
   await expect(drawer.getByRole('link', { name: 'Accounts', exact: true })).toHaveAttribute('href', '/admin/users')
   await expect(drawer.getByRole('link', { name: 'Parent links', exact: true })).toHaveAttribute('href', '/admin/parent-links')
@@ -194,6 +196,18 @@ test('Admin tools and sidebar link to Enquiries and preserve access to existing 
   await expect(page).toHaveURL(/\/admin\/enquiries$/)
   await expect(enquiryLink).toHaveAttribute('aria-current', 'page')
   await page.goBack()
+
+  for (const [label, heading, href] of [
+    ['Audit logs', 'Audit logs', '/admin/audit-logs'], ['Content management', 'Pages', '/admin/cms/pages'],
+  ]) {
+    const link = sidebar.getByRole('link', { name: label, exact: true })
+    await expect(link).toHaveAttribute('href', href)
+    await link.click()
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+    await expect(link).toHaveAttribute('aria-current', 'page')
+    await page.goBack()
+    await expect(link).not.toHaveAttribute('aria-current', 'page')
+  }
 
   for (const [label, heading] of [
     ['Audit logs', 'Audit logs'], ['Fees and admissions', 'Fee structures'], ['Content management', 'Pages'],

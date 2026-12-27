@@ -13,6 +13,8 @@ import {
   settingChanges, settingFields, useAdminList, useAdminQuery, writeCms,
 } from './api.js'
 import { clearSettingsMarker, readSettingsMarker, startSettingsMarker } from './settingsRecovery.js'
+import CmsDetail from './CmsDetail.jsx'
+import MediaPreview from './MediaPreview.jsx'
 
 const labels = { pages: 'Pages', heroes: 'Heroes', gallery: 'Gallery', notices: 'Notices', events: 'Events',
   faqs: 'FAQs', settings: 'Settings', media: 'Media' }
@@ -67,6 +69,7 @@ function Collection({ owner, kind }) {
   const [idError, setIdError] = useState('')
   const [version, setVersion] = useState(0)
   const [dialog, setDialog] = useState(null)
+  const [selection, setSelection] = useState(null)
   const [values, setValues] = useState({})
   const [file, setFile] = useState(null)
   const [mediaResult, setMediaResult] = useState(null)
@@ -84,6 +87,8 @@ function Collection({ owner, kind }) {
     ? storagePending : uploads.get(operationKey))
   const storageUnavailable = previous === storageBlocked || previous === storagePending
   const result = useAdminList(listCms, kind, query, version)
+  const detail = selection?.query === query && selection.version === version
+    ? result.rows.find((row) => row._id === selection.id) : null
   const isMedia = kind === 'media'
   const currentMedia = mediaResult?.version === version ? mediaResult : null
   const media = currentMedia?.rows
@@ -306,7 +311,7 @@ function Collection({ owner, kind }) {
   const unchanged = settingsEdit && settingFields.every((key) => values[key]?.trim() === dialog.record[key])
   const lifecycle = mode === 'archive' || mode === 'restore'
   const needsMedia = imageKind(kind) && dialog && !lifecycle
-  const selectedImage = media?.some(({ _id }) => _id === values.imageId)
+  const selectedImage = media?.find(({ _id }) => _id === values.imageId)
   const mediaFeedback = imageKind(kind) && (currentMedia?.failed
     ? <ErrorState title="Active media options unavailable" message="Retry to load the images available for selection."
       onRetry={reload} retryLabel="Retry active media" />
@@ -314,12 +319,21 @@ function Collection({ owner, kind }) {
   const field = (key, label, props = {}) => <Input label={label} value={values[key] ?? ''}
     onChange={(event) => setValues((value) => ({ ...value, [key]: event.target.value }))} required {...props} />
   const columns = [
+    ...(isMedia ? [
+      { key: 'preview', header: 'Preview', render: (row) => <MediaPreview key={row.url} media={row} lazy /> },
+      { key: '_id', header: 'Record ID' },
+    ] : []),
     { key: isMedia ? 'url' : 'title', header: isMedia ? 'Image URL' : 'Title',
       render: (row) => <span className="break-all">{row[isMedia ? 'url' : 'title']}</span> },
     { key: 'archived', header: 'Visibility', render: (row) => row.archived ? 'Archived' : 'Active' },
     ...(!isMedia ? [{ key: 'status', header: 'Publication', render: (row) => row.status === 'published' ? 'Published' : 'Draft' }] : []),
     ...(kind === 'pages' ? [{ key: 'slug', header: 'Slug' }] : []),
     ...(kind === 'events' ? [{ key: 'date', header: 'Date' }] : []),
+    ...(isMedia ? [
+      { key: 'archiveReason', header: 'Archive reason', render: (row) => <span className="wrap-anywhere">{row.archiveReason}</span> },
+      { key: 'createdAt', header: 'Created (UTC)', render: (row) => row.createdAt && <time dateTime={row.createdAt}>{row.createdAt}</time> },
+      { key: 'updatedAt', header: 'Updated (UTC)', render: (row) => row.updatedAt && <time dateTime={row.updatedAt}>{row.updatedAt}</time> },
+    ] : []),
   ]
   return <section className="min-w-0 space-y-4">
     <nav aria-label="CMS collections" className="flex flex-wrap gap-3">
@@ -395,16 +409,23 @@ function Collection({ owner, kind }) {
     </div>
     {result.status === 'error' ? <ErrorState title="Collection unavailable" message={result.error.message} onRetry={reload} /> : <>
       <DataTable caption={labels[kind]} rows={result.rows} columns={columns} getRowId={(row) => row._id}
-        loading={result.status === 'loading'} renderActions={(row) => row.archived
-          ? (isMedia || kind === 'settings' ? null : <Button onClick={() => open('restore', row)} disabled={busy}>Restore</Button>)
-          : <div className="flex gap-2">
-            {!isMedia && <Button variant="outline"
-              onClick={() => kind === 'settings' ? void editSetting(row._id) : open('edit', row)}
-              disabled={mutationsBlocked || detailId === row._id || (imageKind(kind) && !media)}>Edit</Button>}
-            <Button variant="destructive" onClick={() => open('archive', row)} disabled={mutationsBlocked}>Archive</Button>
-          </div>} />
+        loading={result.status === 'loading'} renderActions={(row) => <div className="flex flex-wrap gap-2">
+          {!isMedia && <Button variant="outline"
+            onClick={() => setSelection({ id: row._id, query, version })}>View details</Button>}
+          {row.archived
+            ? (!isMedia && !isSettings && <Button onClick={() => open('restore', row)} disabled={busy}>Restore</Button>)
+            : <>
+              {!isMedia && <Button variant="outline"
+                onClick={() => isSettings ? void editSetting(row._id) : open('edit', row)}
+                disabled={mutationsBlocked || detailId === row._id || (imageKind(kind) && !media)}>Edit</Button>}
+              <Button variant="destructive" onClick={() => open('archive', row)} disabled={mutationsBlocked}>Archive</Button>
+            </>}
+        </div>} />
       {result.pagination && <Pagination pagination={result.pagination} onPageChange={goToPage} />}
     </>}
+    <Modal open={Boolean(detail)} title="Content details" onClose={() => setSelection(null)}>
+      {detail && <CmsDetail key={detail._id} kind={kind} id={detail._id} archived={detail.archived} />}
+    </Modal>
     <Modal open={Boolean(dialog)} title={mode === 'restore' ? 'Restore draft' : mode === 'archive' ? 'Archive record' :
       isMedia ? 'Upload image' : mode === 'edit' ? 'Edit content' : 'Add content'}
       onClose={() => { if (!busy) setDialog(null) }} dismissOnBackdrop={!busy} dismissOnEscape={!busy}>
@@ -440,10 +461,15 @@ function Collection({ owner, kind }) {
           {kind === 'pages' && field('slug', 'Slug', { maxLength: 60, pattern: '[a-z0-9-]+' })}
           {kind === 'events' && field('date', 'Event date', { type: 'date' })}
           {needsMedia && mediaFeedback}
-          {needsMedia && <Select label="Image" required disabled={!media} value={selectedImage ? values.imageId : ''}
-            error={media && values.imageId && !selectedImage ? 'Select an available active image.' : undefined}
-            options={[{ value: '', label: 'Select an active image' }, ...(media ?? []).map(({ _id, url }) => ({ value: _id, label: url }))]}
-            onChange={(event) => setValues((value) => ({ ...value, imageId: event.target.value }))} />}
+          {needsMedia && <>
+            <Select label="Image" required disabled={!media} value={selectedImage?._id ?? ''}
+              error={media && values.imageId && !selectedImage ? 'Select an available active image.' : undefined}
+              options={[{ value: '', label: 'Select an active image' }, ...(media ?? []).map(({ _id, url }) => ({
+                value: _id, label: `${_id} — ${url}`,
+              }))]}
+              onChange={(event) => setValues((value) => ({ ...value, imageId: event.target.value }))} />
+            {selectedImage && <MediaPreview key={selectedImage.url} media={selectedImage} />}
+          </>}
         </>}
         <Button type="submit" loading={busy} disabled={checking || unchanged || (needsMedia && !selectedImage) || (Boolean(previous) && !acknowledged)}>
           {mode === 'restore' ? 'Restore' : mode === 'archive' ? 'Archive' : isMedia ? 'Upload' : 'Save content'}

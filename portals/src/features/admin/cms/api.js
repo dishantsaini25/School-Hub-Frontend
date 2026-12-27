@@ -7,6 +7,12 @@ export const editorialKinds = ['pages', 'heroes', 'gallery', 'notices', 'events'
 export const isManagementId = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value)
 const hasText = (value) => typeof value === 'string' && Boolean(value.trim())
 
+function isTimestamp(value) {
+  if (typeof value !== 'string') return false
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) && date.toISOString() === value
+}
+
 function isMediaUrl(value) {
   if (!hasText(value)) return false
   try {
@@ -29,8 +35,10 @@ function cmsRecord(kind, row, { status = 'active', publication, id, fullMedia = 
       (id !== undefined && row._id !== id) ||
       (row.archiveReason !== undefined && !hasText(row.archiveReason))) throw new ApiError('INVALID_RESPONSE')
   if (kind === 'media') {
-    if (!isMediaUrl(row.url) || ((fullMedia || row.publicId !== undefined) && !hasText(row.publicId)))
+    if (!isMediaUrl(row.url) || ((fullMedia || row.publicId !== undefined) && !hasText(row.publicId)) ||
+        [row.createdAt, row.updatedAt].some((value) => value !== undefined && !isTimestamp(value))) {
       throw new ApiError('INVALID_RESPONSE')
+    }
   } else if (!['draft', 'published'].includes(row.status) || (publication && row.status !== publication) ||
       !hasText(row.title) || !hasText(row.body) ||
       (kind === 'pages' && (typeof row.slug !== 'string' || !/^[a-z0-9-]{1,60}$/.test(row.slug))) ||
@@ -49,6 +57,38 @@ export async function listCms(kind, query, signal) {
   const path = kind === 'media' ? '/admin/media/catalog' : collection(kind)
   const response = await apiClient.get(path, { params: query, signal })
   return parseManagementPage(response, (row) => cmsRecord(kind, row, query))
+}
+
+export async function readCmsDetail(kind, id, archived, signal) {
+  if (!editorialKinds.includes(kind) || !isManagementId(id)) throw new ApiError('INVALID_RESPONSE')
+  const validate = (row) => {
+    const options = { id, status: archived ? 'all' : 'active' }
+    if (kind === 'settings') settingRecord(row, options)
+    else cmsRecord(kind, row, options)
+    const { _id, title, body, status, archived: isArchived, archiveReason, createdAt, updatedAt } = row
+    if ([createdAt, updatedAt].some((value) => value !== undefined && !isTimestamp(value))) {
+      throw new ApiError('INVALID_RESPONSE')
+    }
+    return {
+      _id, title, body, status, archived: isArchived, archiveReason, createdAt, updatedAt,
+      ...(kind === 'pages' && { slug: row.slug }),
+      ...(kind === 'events' && { date: row.date }),
+      ...(['heroes', 'gallery'].includes(kind) && { imageId: row.imageId }),
+    }
+  }
+  const path = collection(kind)
+  if (!archived) {
+    const { data } = await apiClient.get(path + '/' + id, { signal })
+    return validate(data)
+  }
+  const params = { id, status: 'all', page: 1, limit: 1 }
+  const response = await apiClient.get(path, { params, signal })
+  const { rows, pagination } = parseManagementPage(response, validate)
+  if (pagination.page !== 1 || pagination.limit !== 1 || pagination.total !== rows.length) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
+  // A record restored since listing no longer belongs to the archived selection.
+  return rows[0]?.archived ? rows[0] : null
 }
 
 export const settingFields = ['title', 'body', 'status']
@@ -95,6 +135,18 @@ export async function reconcileSetting(id, changes, signal) {
 
 export async function listAdminPage(path, params, signal) {
   return parseManagementPage(await apiClient.get(path, { params, signal }), managementRecord)
+}
+
+export async function listAuditLogs(path, params, signal) {
+  return parseManagementPage(await apiClient.get(path, { params, signal }), (row) => {
+    managementRecord(row)
+    const { _id, actorId, actorLabel, action, target, createdAt } = row
+    if ((actorId !== null && !isManagementId(actorId)) || !hasText(actorLabel) || !hasText(action) ||
+        (target !== null && typeof target !== 'string') || !isTimestamp(createdAt)) {
+      throw new ApiError('INVALID_RESPONSE')
+    }
+    return { _id, actorId, actorLabel, action, target, createdAt }
+  })
 }
 
 export async function loadActiveMedia(signal) {
