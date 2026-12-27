@@ -205,9 +205,18 @@ test('closing a pending receipt aborts it and switching accounts clears payer hi
     pending.release()
     await pending.settled
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    const [logout] = await Promise.all([
+      page.waitForResponse((response) => response.url() === apiBase + '/auth/logout' &&
+        response.request().method() === 'POST'),
+      page.getByRole('button', { name: 'Sign out' }).click(),
+    ])
+    expect(logout.status()).toBe(200)
+    expect(await logout.json()).toMatchObject({ success: true, data: null })
+    await expect(page).toHaveURL(/\/login$/)
+    await expect.poll(() => page.evaluate(() => globalThis.localStorage.getItem('schoolhub.portal.unresolved'))).toBeNull()
     payerId = other
-    await signIn(page, parentEmails.other)
+    await logIn(page, parentEmails.other, mockPassword)
+    await expect(page.getByRole('heading', { name: 'Parent dashboard' })).toBeVisible()
     await page.getByRole('link', { name: 'Receipts', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'No receipt candidates' })).toBeVisible()
     await expect(page.getByText(payment._id, { exact: true })).toHaveCount(0)
