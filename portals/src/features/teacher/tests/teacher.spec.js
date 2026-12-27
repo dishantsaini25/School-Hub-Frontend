@@ -180,7 +180,7 @@ test('protects teacher pages when signed out or signed in with the wrong role', 
   expect(teacher.calls).toEqual({ dashboard: 0, classes: 0, exams: 0, marks: 0 })
 })
 
-test('renders each guarded placeholder and preserves the unknown-route page', async ({ page, teacher }) => {
+test('renders each guarded communication page and preserves the unknown-route page', async ({ page, teacher }) => {
   await signIn(page)
   await expect(card(page, 'Subject allocations').getByText('3', { exact: true })).toBeVisible()
   await expect(card(page, 'Pending leave requests').getByText('2', { exact: true })).toBeVisible()
@@ -188,13 +188,21 @@ test('renders each guarded placeholder and preserves the unknown-route page', as
   await expect(page.getByRole('rowheader', { name: 'Section Cedar' })).toHaveCount(2)
   await expect(page.getByRole('rowheader', { name: 'Section Maple' })).toBeVisible()
   const pages = [
-    ['leaves', 'Leave Requests'],
-    ['communication', 'Communication'], ['notifications', 'Notifications'],
+    ['leaves', 'Leave Requests', 'No pending leave requests'],
+    ['communication', 'Communication', 'No conversations'],
+    ['notifications', 'Notifications', 'No notifications on this page'],
   ]
-  for (const [path, title] of pages) {
+  await page.route((url) => [
+    apiBase + '/teacher/leaves', apiBase + '/chat/conversations', apiBase + '/notifications',
+  ].some((endpoint) => url.origin + url.pathname === endpoint), async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    await route.fulfill({ status: 200, headers, json: { ...workflowSuccess([]).body,
+      pagination: { page: 1, limit: 25, total: 0, totalPages: 0 } } })
+  })
+  for (const [path, title, emptyTitle] of pages) {
     await page.goto('/teacher/' + path)
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
-    await expect(page.locator('main')).toContainText('in a later release')
+    await expect(page.getByRole('heading', { name: emptyTitle, exact: true })).toBeVisible()
     await expect(page.locator('main form')).toHaveCount(0)
   }
   await page.goto('/teacher/exams')

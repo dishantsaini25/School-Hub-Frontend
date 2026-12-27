@@ -14,7 +14,12 @@ const paths = new Map([
   ['/teacher/class-teacher-sections', 'classTeacherSections'],
   ['/teacher/assignments', 'assignments'],
   ['/teacher/exams', 'exams'], ['/teacher/marks', 'marks'], ['/teacher/marks/bulk', 'marksBulk'],
+  ['/teacher/leaves', 'leaves'], ['/notifications', 'notifications'], ['/chat/conversations', 'conversations'],
 ])
+const leavePath = /^\/teacher\/leaves\/[a-f0-9]{24}$/
+const notificationPath = /^\/notifications\/[a-f0-9]{24}\/read$/
+const messagePath = /^\/chat\/conversations\/[a-f0-9]{24}\/messages$/
+const readConversationPath = /^\/chat\/conversations\/[a-f0-9]{24}\/read$/
 const rosterPath = /^\/teacher\/classes\/([a-f0-9]{24})\/students$/
 const correctionPath = /^\/teacher\/attendance\/([a-f0-9]{24})$/
 const assignmentPath = /^\/teacher\/assignments\/([a-f0-9]{24})$/
@@ -32,7 +37,9 @@ function match(url) {
   const path = url.pathname.slice(base.pathname.length)
   return paths.get(path) ?? (rosterPath.test(path) ? 'roster' : correctionPath.test(path) ? 'correction'
     : assignmentSubmissionsPath.test(path) ? 'assignmentSubmissions' : submissionPath.test(path) ? 'submission' :
-      markPath.test(path) ? 'mark' : assignmentPath.test(path) ? 'assignment' : null)
+      markPath.test(path) ? 'mark' : assignmentPath.test(path) ? 'assignment' : leavePath.test(path) ? 'leave' :
+        notificationPath.test(path) ? 'notification' : messagePath.test(path) ? 'messages' :
+          readConversationPath.test(path) ? 'conversationRead' : null)
 }
 
 export const test = authTest.extend({
@@ -68,6 +75,9 @@ export const test = authTest.extend({
     const eligible = (sectionId, studentId) => rosterFor(sectionId).some((row) => row.studentId._id === studentId)
     const validDate = (date) => isCalendarDate(date) && date <= todayIST() && date >= todayIST(Date.now() - 30 * 86400000)
     const replies = {
+      leaves: workflowSuccess([]), notifications: workflowSuccess([]), conversations: workflowSuccess([]),
+      leave: workflowFailure(404, 'NOT_FOUND'), notification: workflowFailure(404, 'NOT_FOUND'),
+      messages: workflowFailure(404, 'NOT_FOUND'), conversationRead: workflowFailure(404, 'NOT_FOUND'),
       classes: ({ actorId }) => workflowSuccess(allocationsFor(actorId)),
       classTeacherSections: ({ actorId }) => workflowSuccess(dailySections(actorId)),
       classNames: () => workflowSuccess(f.classNames),
@@ -242,7 +252,8 @@ export const test = authTest.extend({
       if (method === 'OPTIONS') return route.fulfill({ status: 204, headers })
       const methods = { bulk: ['POST'], correction: ['PATCH'], assignments: ['GET', 'POST'],
         assignment: ['GET', 'PATCH', 'DELETE'], assignmentSubmissions: ['GET'], submission: ['PATCH'],
-        exams: ['GET'], marks: ['GET'], marksBulk: ['POST'], mark: ['PATCH'] }
+        exams: ['GET'], marks: ['GET'], marksBulk: ['POST'], mark: ['PATCH'],
+        leave: ['PATCH'], notification: ['PATCH'], messages: ['GET', 'POST'], conversationRead: ['PATCH'] }
       expect(methods[key] ?? ['GET']).toContain(method)
       const session = await issuedSession
       expect(Boolean(session?.accessToken) && await request.headerValue('authorization') === `Bearer ${session.accessToken}`).toBe(true)
@@ -250,7 +261,7 @@ export const test = authTest.extend({
       const query = Object.fromEntries(url.searchParams)
       expect([...url.searchParams.keys()].sort()).toEqual(key === 'roster'
         ? query.mode === 'daily' ? ['mode', 'sectionId'] : ['sectionId', 'subjectId']
-        : key === 'assignments' && method === 'GET' ? ['limit', 'page'] : [])
+        : ['assignments', 'notifications', 'messages'].includes(key) && method === 'GET' ? ['limit', 'page'] : [])
       const done = Promise.withResolvers()
       active.add(done.promise)
       const call = { key, method, actorId: session.user._id, path: url.pathname.slice(base.pathname.length), query, body: method !== 'GET' ? request.postDataJSON() : undefined, settled: done.promise }
