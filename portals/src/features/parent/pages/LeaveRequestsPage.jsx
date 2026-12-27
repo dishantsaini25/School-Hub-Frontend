@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useStore } from 'react-redux'
+import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
+import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
+import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
+import { Button } from '../../../shared/components/ui/Button.jsx'
+import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
+import { Field } from '../../../shared/components/ui/Field.jsx'
+import { Input } from '../../../shared/components/ui/Input.jsx'
+import { useField } from '../../../shared/hooks/useField.js'
+import { getChildLeaves, submitChildLeave } from '../api.js'
+import { selectParentSession } from '../childSlice.js'
+import { validateLeaveFields } from '../childLearningData.js'
+import LinkedChildren from '../components/LinkedChildren.jsx'
+import { useLinkedChildRead } from '../hooks/useLinkedChildRead.js'
+
+const emptyForm = { fromDate: '', toDate: '', reason: '' }
+const statusLabels = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' }
+const columns = [
+  { key: 'fromDate', header: 'Start date', rowHeader: true },
+  { key: 'toDate', header: 'End date' },
+  { key: 'reason', header: 'Reason', render: ({ reason }) => <span className="break-words">{reason}</span> },
+  { key: 'status', header: 'Status', render: ({ status }) => statusLabels[status] },
+  { key: 'note', header: 'Teacher remarks', render: ({ note }) => note || '—' },
+]
+
+function LeaveHistory({ read }) {
+  if (read.status === 'idle' || read.status === 'loading') return <LoadingState label="Loading leave history…" />
+  if (read.status === 'error') {
+    return <ErrorState title="Unable to load leave history" message={read.error.message} onRetry={read.retry} />
+  }
+  if (!read.data.length) {
+    return <EmptyState title="No leave requests" description="Requests you submit for this child will appear here." />
+  }
+  return <DataTable caption="Leave history" columns={columns} rows={read.data} />
+}
+
+function LeaveForm({ read, linked }) {
+  const [values, setValues] = useState(emptyForm)
+  const [fieldErrors, setFieldErrors] = useState({})
+  const [outcome, setOutcome] = useState(null)
+  const request = useRef(null)
+  const store = useStore()
+  const reasonField = useField(undefined, undefined, fieldErrors.reason)
+  const studentId = read.child.id
+
+  useEffect(() => () => {
+    request.current?.abort()
+    request.current = null
+  }, [])
+
+  function change(name, value) {
+    setValues((previous) => ({ ...previous, [name]: value }))
+    setFieldErrors((previous) => ({ ...previous, [name]: undefined }))
+    if (outcome?.kind === 'success') setOutcome(null)
+  }
+
+  async function submit(event) {
+    event.preventDefault()
+    if (request.current || read.status !== 'success' || outcome?.kind === 'uncertain') return
+    const verified = () => {
+      const state = store.getState()
+      return selectParentSession(state) === linked.session && state.child.selectedId === studentId &&
+        state.child.selectionRevision === read.selectionRevision
+    }
+    if (!verified()) return
+
+    const { body, fieldErrors: errors } = validateLeaveFields(values)
+    setFieldErrors(errors)
+    if (Object.keys(errors).length) return
+
+    const controller = new AbortController()
+    request.current = controller
+    setOutcome({ kind: 'submitting' })
+    const isCurrent = () => !controller.signal.aborted && request.current === controller && verified()
+
+    try {
+      await submitChildLeave(studentId, linked.session.userId, body, controller.signal)
+      if (!isCurrent()) return
+      setValues(emptyForm)
+      setOutcome({ kind: 'success', message: 'Leave request submitted.' })
+      read.retry()
+    } catch (error) {
+      if (!isCurrent()) return
+      if (error.status === 403 && error.definitive) {
+        setOutcome({ kind: 'denied' })
+        return
+      }
+      if (!error.definitive) {
+        setOutcome({ kind: 'uncertain', message: 'The submission could not be confirmed. Check leave history before sending it again.' })
+        return
+      }
+      if (error.status === 400) {
+        const { fromDate, toDate, reason } = error.fieldErrors
+        setFieldErrors({ fromDate, toDate, reason })
+      }
+      const messages = {
+        400: 'Check the leave dates and reason.',
+        401: 'Sign in again before submitting a leave request.',
+        404: 'Current academic enrollment is unavailable for this child.',
+        409: 'This date range overlaps an existing pending request for this child.',
+      }
+      setOutcome({ kind: 'error', message: messages[error.status] ?? error.message })
+    } finally {
+      if (request.current === controller) request.current = null
+    }
+  }
+
+  if (outcome?.kind === 'denied') return (
+    <ErrorState title="Child access denied" message="Refresh linked children to check your current access."
+      onRetry={linked.retry} retryLabel="Refresh linked children" />
+  )
+  const submitting = outcome?.kind === 'submitting'
+
+  return (
+    <div className="min-w-0 space-y-5">
+      <form className="space-y-4 rounded-card border border-silver-linen bg-porcelain p-4" noValidate onSubmit={submit}>
+        <h3 className="text-lg font-semibold">Apply for leave</h3>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input type="date" label="Start date" required value={values.fromDate} error={fieldErrors.fromDate}
+            disabled={submitting} onChange={(event) => change('fromDate', event.target.value)} />
+          <Input type="date" label="End date" required value={values.toDate} error={fieldErrors.toDate}
+            disabled={submitting} onChange={(event) => change('toDate', event.target.value)} />
+        </div>
+        <Field field={reasonField} label="Reason" required error={fieldErrors.reason}>
+          <textarea id={reasonField.controlId} className="portal-field w-full" rows={3} required maxLength={180}
+            aria-describedby={reasonField.description} aria-invalid={Boolean(fieldErrors.reason)}
+            value={values.reason} disabled={submitting} onChange={(event) => change('reason', event.target.value)} />
+        </Field>
+        {outcome?.kind === 'success' && <p role="status">{outcome.message}</p>}
+        {(outcome?.kind === 'error' || outcome?.kind === 'uncertain') && <p role="alert">{outcome.message}</p>}
+        {outcome?.kind === 'uncertain' && (
+          <Button variant="outline" onClick={() => { read.retry(); setOutcome(null) }}>Check leave history</Button>
+        )}
+        <Button type="submit" loading={submitting} disabled={read.status !== 'success' || outcome?.kind === 'uncertain'}>
+          {submitting ? 'Submitting…' : 'Submit leave request'}
+        </Button>
+      </form>
+      <section className="space-y-3">
+        <h3 className="text-lg font-semibold">Leave history</h3>
+        <LeaveHistory read={read} />
+      </section>
+    </div>
+  )
+}
+
+function ChildLeaveRequests({ linked }) {
+  const parentId = linked.session.userId
+  const load = useCallback((id, signal) => getChildLeaves(id, parentId, signal), [parentId])
+  const read = useLinkedChildRead(linked, load)
+  if (!read.child) return <LoadingState label="Loading leave history…" />
+  if (read.status === 'error' && read.error.status === 403) return (
+    <ErrorState title="Child access denied" message="Your access to this child may have changed."
+      onRetry={linked.retry} retryLabel="Refresh linked children" />
+  )
+  return (
+    <div className="min-w-0 space-y-4">
+      <h2 className="break-words text-xl font-semibold">{read.child.name}</h2>
+      <LeaveForm key={read.selectionRevision} read={read} linked={linked} />
+    </div>
+  )
+}
+
+export default function LeaveRequestsPage() {
+  return <LinkedChildren title="Leave Requests">{(linked) => <ChildLeaveRequests linked={linked} />}</LinkedChildren>
+}

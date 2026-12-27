@@ -4,6 +4,9 @@ import NotFoundPage from '../../shared/components/common/NotFoundPage.jsx'
 import WorkflowPlaceholder from '../../shared/components/common/WorkflowPlaceholder.jsx'
 import { navigation } from '../../shared/config/navigation.js'
 import RoleRoute from '../../shared/components/common/RoleRoute.jsx'
+import AssignmentsPage from './pages/AssignmentsPage.jsx'
+import LeaveRequestsPage from './pages/LeaveRequestsPage.jsx'
+import ProgressPage from './pages/ProgressPage.jsx'
 import AttendancePage from './pages/AttendancePage.jsx'
 import ChildrenPage from './pages/ChildrenPage.jsx'
 import FeesPage from './pages/FeesPage.jsx'
@@ -19,6 +22,9 @@ const parentPages = {
   results: <ResultsPage />,
   fees: <FeesPage />,
   receipts: <ReceiptsPage />,
+  progress: <ProgressPage />,
+  assignments: <AssignmentsPage />,
+  leaves: <LeaveRequestsPage />,
 }
 
 export default function ParentRoutes() {

@@ -228,3 +228,33 @@ test('malformed invoices hide totals and a retry can show a verified empty colle
   await expect(page.getByRole('heading', { name: 'No invoices' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'No payment history' })).toBeVisible()
 })
+
+test('switching children changes invoices without reloading or changing payer history', async ({ page, mock }) => {
+  const payerId = mock.parent.users[parentEmails.primary]._id
+  let historyReads = 0
+  await interceptFinance(page, (endpoint) => {
+    if (endpoint === '/parent/payments') {
+      historyReads += 1
+      return ok([{ ...payment, payerId }])
+    }
+    if (endpoint === invoicePath(child.a)) return ok([invoice])
+    expect(endpoint).toBe(invoicePath(child.b))
+    return ok([{ ...invoice, _id: id(34), studentId: child.b, head: 'Activity fee', amountPaise: 4200 }])
+  })
+
+  await signIn(page)
+  await expect(selector(page)).toHaveValue(child.a)
+  await page.getByRole('link', { name: 'Fees and Payments' }).click()
+  const history = page.getByRole('table', { name: 'Payment history' })
+  await expect(history.getByRole('row', { name: new RegExp(payment._id) })).toContainText('Paid')
+  await expect(page.getByRole('button', { name: 'View invoice for Tuition' })).toBeVisible()
+  const loadedHistory = historyReads
+  expect(loadedHistory).toBeGreaterThan(0)
+
+  await selector(page).selectOption(child.b)
+  await expect(page.getByRole('button', { name: 'View invoice for Activity fee' })).toBeVisible()
+  await expect(page.getByRole('article').filter({ hasText: 'Active outstanding' })).toContainText('₹42.00')
+  await expect(page.getByRole('button', { name: 'View invoice for Tuition' })).toHaveCount(0)
+  await expect(history.getByRole('row', { name: new RegExp(payment._id) })).toContainText('Paid')
+  expect(historyReads).toBe(loadedHistory)
+})

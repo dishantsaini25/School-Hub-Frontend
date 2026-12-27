@@ -11,7 +11,7 @@ const isId = (value) => typeof value === 'string' && studentIdPattern.test(value
 const inRange = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
 const grades = ['A+', 'A', 'B', 'C', 'F']
 
-function isCalendarDate(value) {
+export function isCalendarDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const date = new Date(value)
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
