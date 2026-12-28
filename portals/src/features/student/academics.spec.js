@@ -55,6 +55,29 @@ async function signIn(page) {
   await logIn(page, 'academic-test@school.test', 'synthetic-only-password')
 }
 
+test('profile hides another student’s data and shows only the signed-in student after retry', async ({ page }) => {
+  const profile = (owner) => ({
+    student: { ...owner, email: `${owner._id}@school.test` },
+    enrollment: { _id: id(15), studentId: owner._id, sessionId: id(16), sectionId: id(17), rollNo: 'S-001' },
+    section: { _id: id(17), sessionId: id(16), name: 'A', capacity: 30 },
+  })
+  const wrongStudent = { ...student, _id: id(18), name: 'Another student' }
+  let response = ok(profile(wrongStudent))
+  await mockApi(page, { '/student/profile': () => response })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Profile' }).click()
+  await expect(page.getByRole('alert')).toContainText('unexpected response')
+  await expect(page.getByText(wrongStudent.name, { exact: true })).toHaveCount(0)
+
+  response = ok(profile(student))
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'Student profile' })).toBeVisible()
+  await expect(page.getByText(`${student._id}@school.test`)).toBeVisible()
+  await expect(page.getByText('S-001', { exact: true })).toBeVisible()
+  await page.setViewportSize({ width: 375, height: 850 })
+  expect(await page.locator('html').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(375)
+})
+
 test('attendance month changes update both records and daily summary without network requests', async ({ page }) => {
   const calls = await mockApi(page, { '/student/attendance': ok(attendance) })
   await signIn(page)

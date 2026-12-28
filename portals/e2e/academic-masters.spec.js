@@ -205,22 +205,13 @@ test('section and subject forms load authorized options and submit selected depe
   expect(subjectPost.body).toEqual({ classId: ids.class, name: 'Science', code: 'SCI' })
 })
 
-test('student profile uses the verified profile contract and academic routes deny students', async ({ page, mock }) => {
-  const profile = {
-    student: { _id: ids.student, name: 'Mock Student', email: 'student@school.test', role: 'student', code: 'DEMO-STUDENT-001' },
-    enrollment: { _id: '2'.repeat(24), studentId: ids.student, sessionId: ids.session, sectionId: ids.section, rollNo: 'S-001' },
-    section: { _id: ids.section, sessionId: ids.session, classId: ids.class, classTeacherId: ids.teacher, name: 'A', capacity: 30 },
-  }
+test('academic master routes deny students before requests are sent', async ({ page, mock }) => {
   await signInAs(page, 'student', mock)
-  await page.route(`${apiBase}/student/profile`, (route) => route.fulfill({
-    status: 200, json: { success: true, message: 'OK', data: profile },
-  }))
-  await page.goto('/student/profile')
-  await expect(page.getByRole('heading', { name: 'Student profile' })).toBeVisible()
-  await expect(page.getByText('student@school.test')).toBeVisible()
-  await expect(page.getByText('S-001')).toBeVisible()
-  await page.goto('/admin/academics/subjects')
-  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  for (const kind of ['sessions', 'classes', 'sections', 'subjects']) {
+    await page.goto(`/admin/academics/${kind}`)
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    expect(mock.count(`/admin/${kind}`)).toBe(0)
+  }
 })
 
 test('academic administration fits a narrow viewport without page overflow', async ({ page, mock }) => {

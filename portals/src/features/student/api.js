@@ -10,9 +10,10 @@ export async function getStudentDashboard({ signal } = {}) {
   return validateStudentDashboard(data)
 }
 
-export async function getStudentProfile({ signal } = {}) {
+export async function getStudentProfile(studentId, { signal } = {}) {
+  assertStudent(studentId)
   const { data } = await apiClient.get('/student/profile', { signal })
-  return parseStudentProfile(data)
+  return parseStudentProfile(data, studentId)
 }
 
 function assertStudent(studentId) {

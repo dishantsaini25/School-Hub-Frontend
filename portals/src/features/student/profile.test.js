@@ -16,7 +16,7 @@ const profile = {
 }
 
 test('accepts and preserves only verified student, enrollment and section data', () => {
-  assert.equal(parseStudentProfile(profile), profile)
+  assert.equal(parseStudentProfile(profile, studentId), profile)
   assert.equal(profile.enrollment.rollNo, 'A-01')
   assert.equal(profile.section.name, 'A')
 })
@@ -26,10 +26,10 @@ test('accepts optional student code and phone only when valid', () => {
     ...profile,
     student: { _id: studentId, name: 'Student One', email: 'student@school.test', role: 'student' },
   }
-  assert.equal(parseStudentProfile(withoutOptionals), withoutOptionals)
+  assert.equal(parseStudentProfile(withoutOptionals, studentId), withoutOptionals)
   assert.equal(parseStudentProfile({
     ...withoutOptionals, student: { ...withoutOptionals.student, phone: '9876543210' },
-  }).student.phone, '9876543210')
+  }, studentId).student.phone, '9876543210')
 })
 
 test('rejects malformed or unsupported profile records', () => {
@@ -44,7 +44,18 @@ test('rejects malformed or unsupported profile records', () => {
     null,
   ]
   for (const value of invalid) {
-    assert.throws(() => parseStudentProfile(value), (error) =>
+    assert.throws(() => parseStudentProfile(value, studentId), (error) =>
       error instanceof ApiError && error.code === 'INVALID_RESPONSE')
   }
+})
+
+test('rejects a profile, enrollment or section outside the signed-in student’s placement', () => {
+  const otherStudent = '1'.repeat(24)
+  assert.throws(() => parseStudentProfile(profile, otherStudent), { code: 'INVALID_RESPONSE' })
+  assert.throws(() => parseStudentProfile({
+    ...profile, enrollment: { ...profile.enrollment, studentId: otherStudent },
+  }, studentId), { code: 'INVALID_RESPONSE' })
+  assert.throws(() => parseStudentProfile({
+    ...profile, section: { ...profile.section, sessionId: otherStudent },
+  }, studentId), { code: 'INVALID_RESPONSE' })
 })
