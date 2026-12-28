@@ -4,7 +4,7 @@ import { expect, mockPassword, test } from './fixtures/mock-api.js'
 const ids = { section: '1'.repeat(24), session: '2'.repeat(24), student: '3'.repeat(24), teacher: '4'.repeat(24),
   subject: '5'.repeat(24), klass: '6'.repeat(24), record: '7'.repeat(24), archived: '8'.repeat(24) }
 
-async function fixture(page, { commitWithoutReply = false } = {}) {
+async function fixture(page, { commitWithoutReply = false, publication } = {}) {
   const enrollment = { _id: ids.record, sectionId: ids.section, sessionId: ids.session, studentId: ids.student, rollNo: 'R-1', archived: false }
   const data = {
     teachers: [{ _id: ids.teacher, role: 'teacher', name: 'Teacher' }],
@@ -18,14 +18,31 @@ async function fixture(page, { commitWithoutReply = false } = {}) {
     timetables: [{ _id: ids.record, sectionId: ids.section, subjectId: ids.subject, teacherId: ids.teacher, day: 1, period: 1, room: 'A', archived: false }],
     exams: [{ _id: ids.record, sectionId: ids.section, subjectId: ids.subject, name: 'Published exam', date: '2026-06-01', maxMarks: 20, published: true, archived: false }],
   }
+  if (publication) data.exams.push({ ...data.exams[0], _id: ids.archived, name: 'Exam to publish', published: false })
   const calls = []
   await page.route((url) => url.href.startsWith(apiBase + '/admin/'), async (route) => {
     const request = route.request()
     const url = new URL(request.url())
-    const [, name, id] = url.pathname.slice('/api/v1'.length).split('/').slice(1)
+    const [, name, id, action] = url.pathname.slice('/api/v1'.length).split('/').slice(1)
     if (!Object.hasOwn(data, name)) return route.fallback()
     const body = request.method() === 'GET' ? undefined : request.postDataJSON()
     calls.push({ method: request.method(), name, id, query: Object.fromEntries(url.searchParams), body })
+    if (publication && name === 'exams' && id === ids.archived) {
+      const exam = data.exams.find((row) => row._id === id)
+      if (request.method() === 'GET') {
+        if (publication.readFails) return route.abort('failed')
+        return route.fulfill({ json: { success: true, data: exam } })
+      }
+      if (request.method() === 'PATCH' && action === 'publish') {
+        if (publication.release) await publication.release.promise
+        if (publication.reject) return route.fulfill({ status: 409,
+          json: { success: false, code: 'CONFLICT', message: 'Exam marks are incomplete for the active roster' } })
+        if (publication.disconnect && !publication.commit) return route.abort('failed')
+        Object.assign(exam, { published: true, publishedBy: 'mock-admin' })
+        if (publication.disconnect) return route.abort('failed')
+        return route.fulfill({ json: { success: true, data: exam } })
+      }
+    }
     if (request.method() === 'GET') {
       const visibility = url.searchParams.get('status') ?? 'active'
       const exactId = url.searchParams.get('id')
@@ -50,6 +67,62 @@ async function fixture(page, { commitWithoutReply = false } = {}) {
   await expect(page).toHaveURL(/\/admin\/dashboard$/)
   return calls
 }
+
+async function openPublication(page) {
+  await page.goto('/admin/academics/exams')
+  const row = page.getByRole('row').filter({ hasText: 'Exam to publish' })
+  await row.getByRole('button', { name: 'Publish', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Publish exam results' })
+  await expect(dialog).toContainText('marks will be locked')
+  return { row, dialog }
+}
+
+test('publishes only after confirmation, dispatches once and locks the row', async ({ page, mock }) => {
+  const release = Promise.withResolvers()
+  const calls = await fixture(page, { publication: { release } })
+  expect(mock.count('/auth/login')).toBe(1)
+  const { row, dialog } = await openPublication(page)
+  const writes = () => calls.filter(({ method }) => method === 'PATCH')
+  expect(writes()).toHaveLength(0)
+  try {
+    await dialog.locator('form').evaluate((form) => { form.requestSubmit(); form.requestSubmit() })
+    await expect.poll(() => writes().length).toBe(1)
+    expect(writes()[0].body).toEqual({})
+  } finally {
+    release.resolve()
+  }
+  await expect(row.getByRole('cell', { name: 'Published', exact: true })).toBeVisible()
+  await expect(row.getByRole('button')).toHaveCount(0)
+})
+
+test('explains a roster conflict and reconciles a committed publication after response loss', async ({ page, mock }) => {
+  const publication = { reject: true }
+  const calls = await fixture(page, { publication })
+  expect(mock.count('/auth/login')).toBe(1)
+  const { dialog, row } = await openPublication(page)
+  await dialog.getByRole('button', { name: 'Confirm publication' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('every eligible student')
+  Object.assign(publication, { reject: false, disconnect: true, commit: true })
+  await dialog.getByRole('button', { name: 'Confirm publication' }).click()
+  await expect(row.getByRole('cell', { name: 'Published', exact: true })).toBeVisible()
+  expect(calls.filter(({ method }) => method === 'PATCH')).toHaveLength(2)
+})
+
+test('blocks another publication while the authoritative read fails', async ({ page, mock }) => {
+  const publication = { disconnect: true, readFails: true }
+  const calls = await fixture(page, { publication })
+  expect(mock.count('/auth/login')).toBe(1)
+  const { dialog } = await openPublication(page)
+  const confirm = dialog.getByRole('button', { name: 'Confirm publication' })
+  await confirm.click()
+  await expect(dialog).toContainText('Publication could not be verified')
+  await expect(confirm).toBeDisabled()
+  publication.readFails = false
+  await dialog.getByRole('button', { name: 'Check previous outcome' }).click()
+  await expect(dialog).toContainText('currently unpublished')
+  await expect(confirm).toBeDisabled()
+  expect(calls.filter(({ method }) => method === 'PATCH')).toHaveLength(1)
+})
 
 test('academic operations replace all four placeholders and published and archived rows are read-only', async ({ page, mock }) => {
   await fixture(page)

@@ -1,4 +1,4 @@
-import { apiClient } from '../../../app/store.js'
+import { apiClient, store } from '../../../app/store.js'
 import { ApiError } from '../../../shared/api/errors.js'
 
 const paths = {
@@ -194,6 +194,33 @@ function operationRecord(row) {
 
 export async function listAcademicOperations(kind, params, signal) {
   return parseManagementPage(await apiClient.get(operationPath(kind), { params, signal }), operationRecord)
+}
+
+export function parseExamPublication(value, id) {
+  const row = operationRecord(value)
+  if (row._id !== id || row.archived || typeof row.published !== 'boolean') invalidResponse()
+  return row
+}
+
+function examPath(id, owner) {
+  const user = store.getState().auth.user
+  if (user?.role !== 'admin' || user.id !== owner) throw new ApiError('STALE_SESSION')
+  if (!isId(id)) invalidResponse()
+  return operationPath('exams', id)
+}
+
+export async function readExamPublication(id, owner) {
+  const response = await apiClient.get(examPath(id, owner))
+  return parseExamPublication(response.data, id)
+}
+
+export async function publishAcademicExam(record, owner) {
+  const response = await apiClient.patch(examPath(record._id, owner) + '/publish', {})
+  const row = parseExamPublication(response.data, record._id)
+  const fields = ['sectionId', 'subjectId', 'name', 'date', 'maxMarks']
+  if (!row.published || row.publishedBy !== owner ||
+      !fields.every((field) => row[field] === record[field])) invalidResponse()
+  return row
 }
 
 export async function writeAcademicOperation(kind, mode, record, body) {

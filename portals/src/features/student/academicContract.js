@@ -77,3 +77,24 @@ export function parseResults(data) {
     return { name, subject, date, marksObtained, maxMarks, isAbsent, percentage, grade }
   })
 }
+
+export function parseTeachers(data) {
+  const teachers = new Map()
+  let section
+  activeRows(data, ({ sectionId, teacherId, subjectId }) => {
+    if (!isId(sectionId) || (section && sectionId !== section)) invalid()
+    section = sectionId
+    const teacher = referenceName(teacherId)
+    const subject = referenceName(subjectId)
+    if (!teacher) return
+
+    const id = teacherId._id
+    const entry = teachers.get(id) ?? { id, name: teacher, subjects: new Map() }
+    if (entry.name !== teacher) invalid()
+    if (subject) entry.subjects.set(subjectId._id, subject)
+    teachers.set(id, entry)
+  })
+  return [...teachers.values()].map(({ id, name, subjects }) => ({
+    id, name, subjects: [...subjects.values()].sort((a, b) => a.localeCompare(b)),
+  })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+}

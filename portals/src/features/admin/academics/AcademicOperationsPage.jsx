@@ -9,7 +9,7 @@ import { Select } from '../../../shared/components/ui/Select.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { isManagementId } from '../cms/api.js'
 import { loadLinkAccounts } from '../parent-links/api.js'
-import { listAcademicOperations, listAllMasterRecords, listAllTeachers, writeAcademicOperation } from './api.js'
+import { listAcademicOperations, listAllMasterRecords, listAllTeachers, publishAcademicExam, readExamPublication, writeAcademicOperation } from './api.js'
 import { beginMasterMutation, finishMasterMutation, getMasterMutations, relatedMasterMutations, subscribeMasterMutations, updateMasterMutation } from './mutations.js'
 
 const operations = {
@@ -58,6 +58,7 @@ function OperationsContent({ kind, owner }) {
   const [busy, setBusy] = useState(false)
   const [acknowledged, setAcknowledged] = useState(false)
   const pending = useRef(false)
+  const checkingPublication = useRef(false)
   const mounted = useRef(false)
   const mutations = useSyncExternalStore(subscribeMasterMutations, () => getMasterMutations(owner))
   const currentReferences = references?.version === version ? references : null
@@ -120,11 +121,14 @@ function OperationsContent({ kind, owner }) {
   }, [search])
 
   const fields = dialog?.mode === 'edit' ? definition.editable : definition.fields
-  const needsReferences = dialog && dialog.mode !== 'archive'
+  const publishing = dialog?.mode === 'publish'
+  const needsReferences = dialog && dialog.mode !== 'archive' && !publishing
   const related = dialog ? relatedMasterMutations(mutations, {
     kind, id: dialog.record?._id, record: dialog.record, changes: values,
   }) : []
   const matchingPending = related.some((operation) => operation.status === 'pending')
+  const publicationBlocked = related.some((operation) => operation.mode === 'publish' &&
+    (!publishing || !operation.canRetryPublication))
 
   function open(mode, record) {
     setDialog({ mode, record })
@@ -139,6 +143,7 @@ function OperationsContent({ kind, owner }) {
   }
 
   async function inspect(operation) {
+    if (operation.mode === 'publish') return checkPublication(operation)
     if (!operation.id) {
       updateMasterMutation(owner, operation.operationId, { finding: 'No record ID was returned. Review the active list before another attempt.' })
       return
@@ -153,12 +158,53 @@ function OperationsContent({ kind, owner }) {
     }
   }
 
+  function confirmPublished(operation) {
+    for (const entry of getMasterMutations(owner)) {
+      if (entry.kind === 'exams' && entry.mode === 'publish' && entry.id === operation.id) {
+        finishMasterMutation(owner, entry.operationId)
+      }
+    }
+    if (mounted.current) {
+      setDialog(null)
+      setNotice('Exam results are published.')
+      setError('')
+      reload()
+    }
+  }
+
+  async function checkPublication(operation) {
+    if (checkingPublication.current) return false
+    checkingPublication.current = true
+    if (mounted.current) { setBusy(true); setAcknowledged(false) }
+    updateMasterMutation(owner, operation.operationId, {
+      canRetryPublication: false, finding: 'Checking the current publication state…',
+    })
+    try {
+      const exam = await readExamPublication(operation.id, owner)
+      if (exam.published) {
+        confirmPublished(operation)
+        return true
+      }
+      updateMasterMutation(owner, operation.operationId, {
+        canRetryPublication: true, finding: 'The exam is currently unpublished. Review this status before confirming a new attempt.',
+      })
+    } catch {
+      updateMasterMutation(owner, operation.operationId, {
+        finding: 'Publication could not be verified. Check again before attempting another change.',
+      })
+    } finally {
+      checkingPublication.current = false
+      if (mounted.current && !pending.current) setBusy(false)
+    }
+    return false
+  }
+
   async function submit(event) {
     event.preventDefault()
-    if (pending.current || !dialog) return
+    if (pending.current || checkingPublication.current || !dialog || publicationBlocked) return
     if (needsReferences && !referenceOptions) return
     const body = {}
-    for (const field of dialog.mode === 'archive' ? ['reason'] : fields) {
+    for (const field of publishing ? [] : dialog.mode === 'archive' ? ['reason'] : fields) {
       const raw = values[field]?.trim()
       if (!raw || raw.length > 180) { setError(`Enter a valid ${labels[field] ?? 'reason'}.`); return }
       if (usesReference(field) && !referenceOptions[field]?.some(({ value }) => value === raw)) {
@@ -174,6 +220,11 @@ function OperationsContent({ kind, owner }) {
     setBusy(true)
     setError('')
     try {
+      if (publishing) {
+        await publishAcademicExam(dialog.record, owner)
+        confirmPublished(operation)
+        return
+      }
       await writeAcademicOperation(kind, dialog.mode, dialog.record, body)
       finishMasterMutation(owner, operation.operationId)
       if (mounted.current) {
@@ -183,8 +234,14 @@ function OperationsContent({ kind, owner }) {
       }
     } catch (error) {
       if (error?.definitive) {
+        if (publishing && error.status === 409) {
+          const published = await checkPublication(operation)
+          if (published) return
+        }
         finishMasterMutation(owner, operation.operationId)
-        if (mounted.current) setError(error.message)
+        if (mounted.current) setError(publishing && error.status === 409
+          ? 'Publication was rejected. Check that the active roster is nonempty and every eligible student has one valid mark or absence. Refresh if the exam or roster changed.'
+          : error.message)
       } else {
         updateMasterMutation(owner, operation.operationId, { status: 'uncertain', finding: 'Outcome unconfirmed.' })
         if (mounted.current) setError('Outcome unconfirmed. Review the record before attempting another change.')
@@ -251,31 +308,37 @@ function OperationsContent({ kind, owner }) {
       <DataTable caption={definition.title} rows={result.rows} loading={result.status === 'loading'} getRowId={(row) => row._id}
         columns={[...definition.fields.map((field) => ({ key: field, header: labels[field], render: (row) => display(field, row[field]) })),
           { key: 'state', header: 'State', render: (row) => row.archived ? 'Archived' : row.published ? 'Published' : 'Active' }]}
-        renderActions={(row) => row.archived || row.published ? null : <div className="flex gap-2">
+        renderActions={(row) => row.archived || row.published ? null : <div className="flex flex-wrap gap-2">
+          {kind === 'exams' && row.published === false &&
+            <Button onClick={() => open('publish', row)}>Publish</Button>}
           <Button variant="outline" disabled={!referenceOptions} onClick={() => open('edit', row)}>Edit</Button>
           <Button variant="destructive" onClick={() => open('archive', row)}>Archive</Button>
         </div>} />
       {result.pagination && <Pagination pagination={result.pagination} onPageChange={setPage} />}
     </>}
-    <Modal open={Boolean(dialog)} title={dialog?.mode === 'archive' ? 'Archive record' : dialog?.mode === 'edit' ? 'Edit record' : 'Add record'}
+    <Modal open={Boolean(dialog)} title={publishing ? 'Publish exam results' :
+      dialog?.mode === 'archive' ? 'Archive record' : dialog?.mode === 'edit' ? 'Edit record' : 'Add record'}
       onClose={() => { if (!busy) setDialog(null) }} dismissOnBackdrop={!busy} dismissOnEscape={!busy}>
       {dialog && <form className="space-y-3" onSubmit={submit}>
+        {publishing && <p>Publish results for <strong>{dialog.record.name}</strong>? The active roster must have at least one student,
+          with a valid mark or absence for each. Students and linked parents can then see the results, and marks will be locked.</p>}
         {error && <p role="alert">{error}</p>}
         {related.map((operation) => <div key={operation.operationId}>
           <p role="status">{operation.finding ?? 'The earlier request is pending.'}</p>
           {operation.status === 'uncertain' && <Button type="button" variant="outline" disabled={busy}
             onClick={() => void inspect(operation)}>Check previous outcome</Button>}
         </div>)}
-        {related.length > 0 && !matchingPending && <label className="flex gap-2">
+        {related.length > 0 && !matchingPending && !publicationBlocked && <label className="flex gap-2">
           <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
           I reviewed the unresolved outcome and want to submit a new attempt.
         </label>}
-        {(dialog.mode === 'archive' ? ['reason'] : fields).map((field) => input(field, values[field] ?? '', (value) => {
+        {(publishing ? [] : dialog.mode === 'archive' ? ['reason'] : fields).map((field) => input(field, values[field] ?? '', (value) => {
           setValues((current) => ({ ...current, [field]: value }))
           setAcknowledged(false)
         }))}
-        <Button type="submit" loading={busy} disabled={(needsReferences && !referenceOptions) || matchingPending || (related.length > 0 && !acknowledged)}>
-          {dialog.mode === 'archive' ? 'Archive' : 'Save record'}
+        <Button type="submit" loading={busy} disabled={(needsReferences && !referenceOptions) || matchingPending || publicationBlocked ||
+          (related.length > 0 && !acknowledged)}>
+          {publishing ? 'Confirm publication' : dialog.mode === 'archive' ? 'Archive' : 'Save record'}
         </Button>
       </form>}
     </Modal>

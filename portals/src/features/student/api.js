@@ -1,7 +1,7 @@
 import { apiClient, store } from '../../app/store.js'
 import { ApiError } from '../../shared/api/errors.js'
 import { parseAssignments, parseCreatedSubmission, submissionPayload } from './assignmentContract.js'
-import { parseAttendance, parseTimetable, parseExams, parseResults } from './academicContract.js'
+import { parseAttendance, parseTimetable, parseExams, parseResults, parseTeachers } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 import { parseStudentProfile } from './profileContract.js'
 
@@ -21,7 +21,9 @@ function assertStudent(studentId) {
   if (user?.role !== 'student' || user.id !== studentId) throw new ApiError('STALE_SESSION')
 }
 
-const academicReads = { attendance: parseAttendance, timetable: parseTimetable, exams: parseExams, results: parseResults }
+const academicReads = {
+  attendance: parseAttendance, timetable: parseTimetable, exams: parseExams, results: parseResults, teachers: parseTeachers,
+}
 
 export async function getStudentAcademics(kind, studentId, signal) {
   const parse = Object.hasOwn(academicReads, kind) && academicReads[kind]

@@ -108,11 +108,26 @@ function ResultsView({ data }) {
   )
 }
 
+function TeachersView({ data }) {
+  if (!data.length) return <EmptyState title="No teachers listed" description="Teachers allocated to your section will appear here." />
+  return (
+    <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {data.map(({ id, name, subjects }) => (
+        <li key={id} className={cardClass}>
+          <h2 className="text-lg font-semibold">{name}</h2>
+          <p>{subjects.length ? subjects.join(', ') : 'Subject unavailable'}</p>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 const views = {
   attendance: { title: 'Attendance', View: AttendanceView },
   timetable: { title: 'Timetable', View: TimetableView },
   exams: { title: 'Examinations', View: ExamsView },
   results: { title: 'Results', View: ResultsView },
+  teachers: { title: 'My Teachers', View: TeachersView },
 }
 
 function AcademicRead({ kind, studentId }) {

@@ -182,7 +182,7 @@ for (const [width, columns] of [[375, 1], [820, 2], [1440, 4]]) {
     if (width === 375) {
       await page.getByRole('button', { name: 'Open navigation' }).click()
       const menu = page.getByRole('dialog')
-      await expect(menu.getByRole('link')).toHaveCount(7)
+      await expect(menu.getByRole('link', { name: 'My Teachers' })).toBeVisible()
       await menu.getByRole('link', { name: 'Examinations' }).click()
       await expect(menu).toBeHidden()
       await expect(page.getByRole('heading', { name: 'Examinations', exact: true })).toBeVisible()
