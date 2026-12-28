@@ -22,9 +22,10 @@ export function readCreation(actorId, studentId, storage) {
   }
 }
 
-function owns(current, marker) {
+export function ownsCreation(current, marker) {
   return current.kind === 'pending' && current.marker.attemptId === marker.attemptId &&
-    current.marker.teacherId === marker.teacherId
+    current.marker.teacherId === marker.teacherId && current.marker.actorId === marker.actorId &&
+    current.marker.studentId === marker.studentId
 }
 
 export function startCreation(marker, storage) {
@@ -34,7 +35,7 @@ export function startCreation(marker, storage) {
   try {
     (storage ?? globalThis.sessionStorage).setItem(creationKey(actorId, studentId), JSON.stringify(marker))
     const verified = readCreation(actorId, studentId, storage)
-    return { ...verified, started: owns(verified, marker) }
+    return { ...verified, started: ownsCreation(verified, marker) }
   } catch {
     return { kind: 'blocked', started: false }
   }
@@ -43,7 +44,7 @@ export function startCreation(marker, storage) {
 export function clearCreation(marker, storage) {
   const { actorId, studentId } = marker
   const current = readCreation(actorId, studentId, storage)
-  if (!owns(current, marker)) return current
+  if (!ownsCreation(current, marker)) return current
   try {
     (storage ?? globalThis.sessionStorage).removeItem(creationKey(actorId, studentId))
     return readCreation(actorId, studentId, storage)

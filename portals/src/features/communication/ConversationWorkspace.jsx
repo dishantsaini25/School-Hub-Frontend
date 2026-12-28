@@ -159,7 +159,8 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
       {directory.status === 'ready' && teachers.length === 0 &&
         <EmptyState title="No teachers available" description="There are no teacher allocations for this student in the current session." />}
       <OpenConversation actorId={actorId} role={role} studentId={studentId} teachers={teachers}
-        rows={selectedId && !ready ? null : rows} refresh={refresh} select={select} refreshTeachers={directory.retry} />
+        rows={selectedId && !ready ? null : rows} refresh={refresh} select={select} refreshTeachers={directory.retry}
+        writePending={Boolean(action.pending)} />
     </>}
     {!scopeBlocked && conversations.status === 'loading' && <LoadingState label="Loading conversations…" />}
     {!scopeBlocked && conversations.status === 'error' && <ReadError resource="conversations" read={conversations} retry={refresh} />}
@@ -167,7 +168,7 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
       {!rows.length && <EmptyState title="No conversations" description="Authorized conversations will appear here." />}
       {role !== 'teacher' && <Button variant="outline" onClick={refresh}>Refresh conversations</Button>}
       <nav aria-label="Conversations" className="flex flex-wrap gap-2">
-        {conversations.data.filter((row) => row._id !== selectedId || ready).map((row) => <Button key={row._id}
+        {rows.filter((row) => row._id !== selectedId || ready).map((row) => <Button key={row._id}
           className="h-auto max-w-full whitespace-normal break-all text-left" aria-pressed={row._id === selectedId}
           variant="outline" onClick={() => select(row._id)}>
           {role === 'teacher'

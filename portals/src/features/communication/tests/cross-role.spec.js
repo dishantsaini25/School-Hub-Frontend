@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { chatWorld, openRole, student, sibling, parent, teacher, otherTeacher } from './chat-mock.js'
+import { mockFailure, mockPassword } from '../../../../e2e/fixtures/mock-api.js'
+import { logIn } from '../../../../e2e/helpers/portal.js'
 import { creationKey } from '../creation-recovery.js'
 import { messageRecoveryKey } from '../message-recovery.js'
 
@@ -150,6 +152,217 @@ test('Parent ignores obsolete child history and hides revoked links before anoth
     expect(writes(world, '/messages')).toHaveLength(0)
   } finally {
     released.resolve()
+    await context.close()
+  }
+})
+
+test('Parent navigation uses only the selected child after late history and a switch back', async ({ browser }) => {
+  const world = chatWorld()
+  const first = world.conversation(student._id, teacher._id, parent._id)
+  const second = world.conversation(sibling._id, otherTeacher._id, parent._id)
+  world.conversations.push(first, second)
+  world.message(first._id, teacher._id, { text: 'Private history for child A', clientMsgId: 'a' })
+  world.message(second._id, otherTeacher._id, { text: 'Private history for child B', clientMsgId: 'b' })
+  const { page, context } = await openRole(browser, world, parent)
+  const nav = page.getByRole('navigation', { name: 'Conversations' })
+  const child = page.getByRole('combobox', { name: 'Select child' })
+  const held = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const settled = Promise.withResolvers()
+  async function verifyScope(name, hiddenTeacher, text, hiddenText) {
+    await expect(nav.getByRole('button')).toHaveText([name])
+    await expect(teacherSelect(page).getByRole('option', { name, exact: true })).toHaveCount(1)
+    await expect(teacherSelect(page).getByRole('option', { name: hiddenTeacher, exact: true })).toHaveCount(0)
+    await expect(teacherSelect(page)).toHaveValue('')
+    await expect(page.getByText(hiddenText, { exact: true })).toHaveCount(0)
+    await nav.getByRole('button', { name, exact: true }).click()
+    await expect(page.getByText(text, { exact: true })).toBeVisible()
+  }
+  try {
+    await verifyScope(teacher.name, otherTeacher.name, 'Private history for child A', 'Private history for child B')
+    await teacherSelect(page).selectOption(teacher._id)
+    world.beforeRead = async ({ path }) => {
+      if (path === `/chat/conversations/${first._id}/messages`) {
+        held.resolve()
+        await release.promise
+        settled.resolve()
+      }
+    }
+    await page.getByRole('button', { name: 'Refresh message history' }).click()
+    await held.promise
+    await child.selectOption(sibling._id)
+    await verifyScope(otherTeacher.name, teacher.name, 'Private history for child B', 'Private history for child A')
+    release.resolve()
+    await settled.promise
+    await expect(nav.getByRole('button')).toHaveText([otherTeacher.name])
+    await expect(page.getByText('Private history for child A', { exact: true })).toHaveCount(0)
+    world.beforeRead = null
+    await child.selectOption(student._id)
+    await verifyScope(teacher.name, otherTeacher.name, 'Private history for child A', 'Private history for child B')
+    expect(writes(world, '/chat/conversations')).toHaveLength(0)
+  } finally {
+    release.resolve()
+    await context.close()
+  }
+})
+
+test('Student retries a missing conversation only by explicit action using the original tuple', async ({ browser }) => {
+  const world = chatWorld()
+  world.beforeCreate = () => ({ status: 0 })
+  const { page, context } = await openRole(browser, world, student)
+  const key = creationKey(student._id, student._id)
+  const retry = page.getByRole('button', { name: 'Retry original conversation' })
+  const readMarker = () => page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)
+  const pendingOriginal = Promise.withResolvers()
+  const releaseOriginal = Promise.withResolvers()
+  try {
+    await teacherSelect(page).selectOption(teacher._id)
+    await openButton(page).click()
+    await expect(retry).toBeEnabled()
+    const original = await readMarker()
+    expect(JSON.parse(original)).toMatchObject({ actorId: student._id, studentId: student._id, teacherId: teacher._id })
+    expect(world.conversations).toHaveLength(0)
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+    for (const path of ['/student/teachers', '/chat/conversations']) {
+      const writeIndex = world.calls.findIndex((call) => call.method === 'POST' && call.path === '/chat/conversations')
+      expect(world.calls.slice(writeIndex + 1).some((call) => call.method === 'GET' && call.path === path)).toBe(true)
+    }
+
+    world.beforeCreate = async () => {
+      pendingOriginal.resolve()
+      await releaseOriginal.promise
+      return { status: 0 }
+    }
+    const uncertainty = page.waitForEvent('requestfailed', { predicate: (request) =>
+      request.method() === 'POST' && request.url().endsWith('/chat/conversations') })
+    await retry.evaluate((button) => { button.click(); button.click() })
+    await pendingOriginal.promise
+    await page.getByRole('link', { name: 'Dashboard', exact: true }).click()
+    await page.getByRole('link', { name: 'Communication', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'No conversations' })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    releaseOriginal.resolve()
+    await uncertainty
+    await page.getByRole('button', { name: 'Check for conversation' }).click()
+    await expect(retry).toBeEnabled()
+    expect(writes(world, '/chat/conversations')).toHaveLength(2)
+    expect(await readMarker()).toBe(original)
+    await page.reload()
+    await expect(retry).toBeEnabled()
+    expect(writes(world, '/chat/conversations')).toHaveLength(2)
+    world.beforeCreate = null
+    await retry.evaluate((button) => { button.click(); button.click() })
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled()
+    expect(await readMarker()).toBeNull()
+    expect(world.conversations).toHaveLength(1)
+    expect(writes(world, '/chat/conversations').map(({ body }) => body))
+      .toEqual(Array.from({ length: 3 }, () => ({ studentId: student._id, teacherId: teacher._id })))
+  } finally {
+    releaseOriginal.resolve()
+    await context.close()
+  }
+})
+
+test('Parent retry stays paused after failed reads, revoked eligibility or unavailable marker storage', async ({ browser }) => {
+  const world = chatWorld()
+  world.beforeCreate = () => ({ status: 0 })
+  const { page, context } = await openRole(browser, world, parent)
+  const retry = page.getByRole('button', { name: 'Retry original conversation' })
+  const recheck = page.getByRole('button', { name: 'Check for conversation' })
+  const child = page.getByRole('combobox', { name: 'Select child' })
+  const key = creationKey(parent._id, student._id)
+  const marker = () => page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)
+  try {
+    await teacherSelect(page).selectOption(teacher._id)
+    await openButton(page).click()
+    await expect(retry).toBeEnabled()
+    const original = await marker()
+    const failure = mockFailure(500, 'INTERNAL')
+    for (const [path, label] of [['/chat/conversations', 'conversations'], [`/parent/children/${student._id}/teachers`, 'available teachers']]) {
+      world.beforeRead = (call) => call.path === path ? failure : undefined
+      await recheck.click()
+      await expect(page.getByRole('heading', { name: `Unable to load ${label}` })).toBeVisible()
+      await expect(retry).toHaveCount(0)
+      expect(await marker()).toBe(original)
+    }
+    world.beforeRead = null
+    world.teachers.delete(student._id)
+    await recheck.click()
+    await expect(page.getByRole('heading', { name: 'No teachers available' })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    world.teachers.set(student._id, teacher)
+    world.enrollment.delete(student._id)
+    await recheck.click()
+    await expect(page.getByRole('heading', { name: 'Academic access unavailable' })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    world.enrollment.add(student._id)
+    world.linked.delete(student._id)
+    await recheck.click()
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expect(retry).toHaveCount(0)
+    await child.selectOption(sibling._id)
+    await expect(teacherSelect(page).getByRole('option', { name: otherTeacher.name })).toHaveCount(1)
+    await expect(retry).toHaveCount(0)
+    expect(await marker()).toBe(original)
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+
+    world.linked.add(student._id)
+    await child.selectOption(student._id)
+    await expect(retry).toBeEnabled()
+    const storage = await page.evaluateHandle((key) => {
+      const originalRead = globalThis.Storage.prototype.getItem
+      globalThis.Storage.prototype.getItem = function (name) {
+        if (name === key && this === globalThis.sessionStorage) throw new Error('Synthetic storage denial')
+        return originalRead.call(this, name)
+      }
+      return () => { globalThis.Storage.prototype.getItem = originalRead }
+    }, key)
+    await retry.click()
+    await expect(page.getByRole('alert')).toContainText('recovery storage could not be verified')
+    await expect(retry).toHaveCount(0)
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+    await storage.evaluate((restore) => restore())
+    await storage.dispose()
+    expect(await marker()).toBe(original)
+    await page.getByRole('button', { name: 'Recheck conversation recovery' }).click()
+    await expect(retry).toBeEnabled()
+    world.beforeCreate = null
+    await retry.click()
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled()
+    expect(writes(world, '/chat/conversations').map(({ body }) => body))
+      .toEqual(Array.from({ length: 2 }, () => ({ studentId: student._id, teacherId: teacher._id })))
+    expect(await marker()).toBeNull()
+  } finally {
+    await context.close()
+  }
+})
+
+test('Student account switching in the same tab keeps creation recovery with its original actor', async ({ browser }) => {
+  const world = chatWorld()
+  world.beforeCreate = () => ({ status: 0 })
+  const { page, context } = await openRole(browser, world, student, { accounts: { 'sibling@school.test': sibling } })
+  const key = creationKey(student._id, student._id)
+  const retry = page.getByRole('button', { name: 'Retry original conversation' })
+  async function switchAccount(email) {
+    await Promise.all([page.waitForURL(/\/login$/), page.getByRole('button', { name: 'Sign out', exact: true }).click()])
+    await logIn(page, email, mockPassword)
+    await expect(page).toHaveURL(/\/student\/dashboard$/)
+    await page.goto('/student/communication')
+  }
+  try {
+    await teacherSelect(page).selectOption(teacher._id)
+    await openButton(page).click()
+    await expect(retry).toBeEnabled()
+    const original = await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)
+    await switchAccount('sibling@school.test')
+    await expect(teacherSelect(page).getByRole('option', { name: otherTeacher.name })).toHaveCount(1)
+    await expect(retry).toHaveCount(0)
+    await expect(page.getByText(/earlier request outcome is unknown/)).toHaveCount(0)
+    expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)).toBe(original)
+    await switchAccount('student@school.test')
+    await expect(retry).toBeEnabled()
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+  } finally {
     await context.close()
   }
 })

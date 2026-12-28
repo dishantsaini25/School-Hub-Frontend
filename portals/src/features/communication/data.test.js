@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { exactConversation, parseConversation, parseTeacherChoices, validateSentMessage } from './data.js'
-import { clearCreation, creationKey, readCreation, startCreation } from './creation-recovery.js'
+import { clearCreation, creationKey, ownsCreation, readCreation, startCreation } from './creation-recovery.js'
 
 const id = (n) => String(n).padStart(24, '0')
 const row = { _id: id(1), teacherId: id(2), studentId: id(3), otherId: id(3), archived: false,
@@ -47,12 +47,18 @@ test('creation recovery verifies storage, scopes by actor and child, and preserv
   assert.equal(startCreation(marker, { ...storage, setItem() {} }).started, false)
   assert.equal(startCreation(marker, storage).started, true)
   assert.deepEqual(JSON.parse(values.get(key)), marker)
+  const recovered = readCreation(marker.actorId, marker.studentId, storage)
+  assert.equal(ownsCreation(recovered, marker), true)
+  for (const field of ['actorId', 'studentId', 'teacherId']) {
+    assert.equal(ownsCreation(recovered, { ...marker, [field]: id(90) }), false)
+  }
   assert.equal(readCreation(id(9), marker.studentId, storage).kind, 'empty')
   assert.equal(readCreation(marker.actorId, id(9), storage).kind, 'empty')
   assert.equal(startCreation(marker, storage).started, false)
   assert.equal(clearCreation(marker, storage).kind, 'empty')
   const newer = { ...marker, attemptId: attemptId.slice(0, -1) + '2' }
   assert.equal(startCreation(newer, storage).started, true)
+  assert.equal(ownsCreation(readCreation(marker.actorId, marker.studentId, storage), marker), false)
   assert.deepEqual(clearCreation(marker, storage).marker, newer)
   values.set(key, JSON.stringify({ ...newer, text: 'Unexpected private content' }))
   assert.equal(readCreation(marker.actorId, marker.studentId, storage).kind, 'blocked')

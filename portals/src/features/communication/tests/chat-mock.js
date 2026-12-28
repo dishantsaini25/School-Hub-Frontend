@@ -25,7 +25,7 @@ export function chatWorld() {
   const world = {
     linked: new Set([student._id, sibling._id]), enrollment: new Set([student._id, sibling._id]),
     teachers: new Map([[student._id, teacher], [sibling._id, otherTeacher]]), conversations: [], messages: [], calls: [],
-    afterCreate: null, afterSend: null, beforeRead: null,
+    beforeCreate: null, afterCreate: null, afterSend: null, beforeRead: null,
     conversation(studentId, teacherId, otherId) {
       return { _id: id(++nextId), studentId, teacherId, otherId, createdAt: date, archived: false }
     },
@@ -68,6 +68,8 @@ async function respondChat(world, actor, { path, method, url, body }) {
       row.teacherId === body.teacherId && row.otherId === actor._id)
     const row = existing ?? world.conversation(body.studentId, body.teacherId, actor._id)
     if (!canChat(row)) return forbidden()
+    const interruption = await world.beforeCreate?.(row)
+    if (interruption) return interruption
     if (!existing) world.conversations.unshift(row)
     return world.afterCreate ? world.afterCreate(row) : { ...mockSuccess(row), status: 201 }
   }
@@ -108,11 +110,12 @@ async function respondChat(world, actor, { path, method, url, body }) {
   return missing()
 }
 
-export async function openRole(browser, world, actor, { width = 1440, home = 'communication' } = {}) {
+export async function openRole(browser, world, actor, { width = 1440, home = 'communication', accounts = {} } = {}) {
   const context = await browser.newContext({ baseURL: portalOrigin, viewport: { width, height: 900 }, serviceWorkers: 'block' })
   try {
-    let loggedIn = false
-    const token = `fixture-${actor.role}`
+    let active = null
+    const users = { ...accounts, [`${actor.role}@school.test`]: actor }
+    const token = () => `fixture-${active._id}`
     await context.route('**/*', async (route) => {
       const request = route.request()
       const url = new URL(request.url())
@@ -125,18 +128,20 @@ export async function openRole(browser, world, actor, { width = 1440, home = 'co
       })
       const { status, body } = await (async () => {
         if (path === '/auth/login') {
-          expect(request.postDataJSON()).toMatchObject({ email: `${actor.role}@school.test`, password: mockPassword })
-          loggedIn = true
-          return mockSuccess({ user: actor, accessToken: token })
+          const { email, password } = request.postDataJSON()
+          expect(password).toBe(mockPassword)
+          active = users[email]
+          expect(active).toBeTruthy()
+          return mockSuccess({ user: active, accessToken: token() })
         }
-        if (path === '/auth/refresh') return loggedIn ? mockSuccess({ user: actor, accessToken: token }) : mockFailure(401, 'UNAUTHORIZED')
-        expect(await request.headerValue('authorization')).toBe(`Bearer ${token}`)
-        if (path === '/auth/me') return mockSuccess(actor)
-        const call = { actor: actor.role, method, path, url, body: method === 'GET' ? null : request.postDataJSON() }
+        if (path === '/auth/refresh') return active ? mockSuccess({ user: active, accessToken: token() }) : mockFailure(401, 'UNAUTHORIZED')
+        if (path === '/auth/logout') { active = null; return mockSuccess(null) }
+        expect(await request.headerValue('authorization')).toBe(`Bearer ${token()}`)
+        if (path === '/auth/me') return mockSuccess(active)
+        const call = { actor: active.role, method, path, url, body: method === 'GET' ? null : request.postDataJSON() }
         world.calls.push(call)
-        const reply = await respondChat(world, actor, call)
-        if (method === 'GET') await world.beforeRead?.(call)
-        return reply
+        const reply = await respondChat(world, active, call)
+        return method === 'GET' ? await world.beforeRead?.(call) ?? reply : reply
       })()
       if (request.failure()) return
       if (status === 0) return route.abort('failed')
