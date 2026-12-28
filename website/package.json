@@ -1,0 +1,29 @@
+{
+  "name": "schoolhub-website",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "test": "tsx --tsconfig jsconfig.json --test \"test/*.test.{js,jsx}\""
+  },
+  "dependencies": {
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "eslint": "10.17.0",
+    "eslint-config-next": "16.5.3",
+    "happy-dom": "21.0.4",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.16"
+  }
+}
