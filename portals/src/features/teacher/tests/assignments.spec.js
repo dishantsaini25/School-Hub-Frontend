@@ -642,6 +642,65 @@ test('a grading 403 hides protected data and assignment controls until a fresh a
   expect(workflow.calls.filter(({ key, method }) => key === 'submission' && method === 'PATCH')).toHaveLength(1)
 })
 
+for (const [operation, width, writeStatus] of [
+  ['Edit', 390, 404], ['Publish', 768, 409], ['Archive', 1440, 404], ['Grade', 390, 404],
+]) {
+  test(`${operation} ${writeStatus} rechecks unavailable assignment access at ${width}px`, async ({ page, workflow }) => {
+    await page.setViewportSize({ width, height: 900 })
+    workflow.state.assignments = [f.assignment({ status: operation === 'Publish' ? 'draft' : 'published' })]
+    workflow.state.submissions = operation === 'Publish' ? [] : [f.submission()]
+    const [record] = workflow.state.assignments
+    const readAssignment = workflow.replies.assignment
+    const readSubmissions = workflow.replies.assignmentSubmissions
+    const unavailable = workflowFailure(404, 'NOT_FOUND')
+    const reads = workflow.hold(unavailable)
+    await openAssignments(page)
+    await page.goto(`/teacher/assignments/${f.assignmentId}`)
+    await expect(page.getByRole('button', { name: 'Archive assignment' })).toBeEnabled()
+    await expect.poll(() => page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+    workflow.replies.assignment = (call) => call.method === 'GET' ? reads.reply(call) :
+      writeStatus === 409 ? workflowFailure(409, 'CONFLICT') : unavailable
+    workflow.replies.assignmentSubmissions = unavailable
+    workflow.replies.submission = unavailable
+
+    if (operation === 'Edit') {
+      await page.getByLabel('Title').fill('Edited synthetic title')
+      await page.getByRole('button', { name: 'Save permitted edits' }).click()
+    } else if (operation === 'Grade') {
+      await page.getByLabel(`Marks for ${f.students[0].name}`).fill('25')
+      await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Reviewed.')
+      await page.getByRole('button', { name: 'Save grade' }).click()
+    } else {
+      await page.getByRole('button', { name: `${operation} assignment`, exact: true }).click()
+      if (operation === 'Archive') await page.getByLabel('Archive reason').fill('Superseded assignment')
+      await page.getByRole('button', { name: `Confirm ${operation.toLowerCase()}` }).click()
+    }
+
+    const expectHidden = async () => {
+      await expect(page.getByText(record.description, { exact: true })).toHaveCount(0)
+      await expect(page.getByText('Synthetic submitted work')).toHaveCount(0)
+      for (const name of ['Publish assignment', 'Archive assignment', 'Save permitted edits', 'Save grade']) {
+        await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0)
+      }
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    await expectHidden()
+    const pendingRead = await reads.started
+    reads.release()
+    await pendingRead.settled
+    await expect(page.getByRole('heading', { name: 'Teacher data unavailable' }).first()).toBeVisible()
+    await expectHidden()
+
+    workflow.replies.assignment = readAssignment
+    workflow.replies.assignmentSubmissions = readSubmissions
+    await page.getByRole('button', { name: writeStatus === 409 ? 'Retry reconciliation' : 'Recheck submission access' }).first().click()
+    await expect(page.getByRole('heading', { level: 1, name: record.title })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Archive assignment' })).toBeEnabled()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(workflow.calls.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toHaveLength(1)
+  })
+}
+
 test('validates grading fields and never offers grading for a saved zero mark', async ({ page, workflow }) => {
   workflow.state.assignments = [f.assignment({ status: 'published' })]
   workflow.state.submissions = [f.submission()]

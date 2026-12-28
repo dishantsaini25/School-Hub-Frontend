@@ -6,6 +6,7 @@ import { LoadingState } from '../../../shared/components/common/LoadingState.jsx
 import { correctMark, createMarks, readClasses, readExams, readMarks, readRoster } from '../api.js'
 import TeacherReadError from '../components/TeacherReadError.jsx'
 import { useTeacherRead } from '../useTeacherRead.js'
+import { isDenial } from '../communication-data.js'
 import { reconcileMarkBatch, validateMarkCorrection, validateMarkEntries } from '../marks-data.js'
 
 function readTarget(read, target) {
@@ -53,7 +54,7 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
         } else {
           setWrite({ status: 'error', message: failure.message })
           onUnresolvedChange(false)
-          if (failure.status === 403) onRefresh()
+          if (isDenial(failure)) onRefresh()
         }
         lock.current = false
         return
@@ -140,7 +141,7 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
         } else {
           setWrite({ status: 'error', message: failure.message })
           onUnresolvedChange(false)
-          if (failure.status === 403) onRefresh()
+          if (isDenial(failure)) onRefresh()
         }
         lock.current = false
         return

@@ -227,6 +227,42 @@ test('a correction 403 removes protected marks until a fresh authorized marks re
   expect(workflow.calls.filter(({ key, method }) => key === 'mark' && method === 'PATCH')).toHaveLength(1)
 })
 
+for (const correction of [false, true]) {
+  test(`${correction ? 'Marks correction' : 'Bulk marks'} 404 refreshes unavailable exam access without replay`, async ({ page, workflow }) => {
+    await page.setViewportSize({ width: correction ? 390 : 768, height: 900 })
+    if (correction) workflow.state.marks = [f.mark()]
+    const key = correction ? 'mark' : 'marksBulk'
+    const originalExams = workflow.replies.exams
+    const reads = workflow.hold(workflowFailure(404, 'NOT_FOUND'))
+    await openExams(page)
+    await selectExam(page)
+    await expect.poll(() => page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+    workflow.replies[key] = workflowFailure(404, 'NOT_FOUND')
+    workflow.replies.exams = reads.reply
+
+    const student = f.students[0].name
+    const action = correction ? 'Save correction' : 'Save exam marks'
+    await page.getByRole('spinbutton', { name: `${correction ? 'Correct marks' : 'Marks'} for ${student}` }).fill('90')
+    if (correction) await page.getByLabel('Correction reason').fill('Rechecked the score.')
+    await page.getByRole('button', { name: action }).click()
+    const expectHidden = async () => {
+      await expect(page.getByText(student, { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: action, exact: true })).toHaveCount(0)
+      await expect(page.getByText('75 / 100 marks')).toHaveCount(0)
+    }
+    await expectHidden()
+    const pendingRead = await reads.started
+    reads.release()
+    await pendingRead.settled
+    await expect(page.getByRole('heading', { name: 'Teacher data unavailable' })).toBeVisible()
+    await expectHidden()
+    workflow.replies.exams = originalExams
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByRole('heading', { name: student, exact: true })).toBeVisible()
+    expect(workflow.calls.filter((call) => call.key === key && call.method !== 'GET')).toHaveLength(1)
+  })
+}
+
 test('published exams remain visible but prevent marks entry and correction', async ({ page, workflow }) => {
   workflow.state.exams = [f.exam({ published: true })]
   workflow.state.marks = [f.mark()]

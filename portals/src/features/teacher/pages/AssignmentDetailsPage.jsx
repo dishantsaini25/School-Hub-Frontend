@@ -6,12 +6,14 @@ import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { archiveAssignment, gradeSubmission, readAssignment, readAssignmentSubmissions, updateAssignment } from '../api.js'
 import { changedAssignmentFields, validateAssignmentFields, validateGradingFields } from '../assignment-data.js'
+import { isDenial } from '../communication-data.js'
 import TeacherReadError from '../components/TeacherReadError.jsx'
 import { useTeacherRead } from '../useTeacherRead.js'
 
 function writeMessage(error) {
   if (error?.status === 409) return error.message || 'This request conflicts with the current assignment state.'
   if (error?.status === 403) return 'Your current teacher allocation does not allow this assignment change.'
+  if (error?.status === 401 || error?.status === 404) return 'The assignment or its academic scope is unavailable. Recheck access before trying again.'
   if (error?.status === 400) return 'The assignment details were not accepted. Review the highlighted fields and try again.'
   return 'The assignment could not be saved.'
 }
@@ -129,11 +131,11 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
         if (retryingUnresolvedGrade) {
           setWrite({ ...unresolvedWrite, acknowledged: false, retryMessage: error.message,
             targetAttempt: (submissionsRead.attempt ?? 0) + 1 })
-          onRefresh()
+          onRefresh(error)
         } else {
           setWrite({ status: 'error', message: error.message })
           onUnresolvedChange(submission._id, submission.studentId.name, false)
-          if (error.status === 403) onRefresh()
+          if (isDenial(error)) onRefresh(error)
         }
         lock.current = false
         return
@@ -223,7 +225,7 @@ function AssignmentDetails({ id, actorId }) {
       if (!signal.aborted) setSubmissionCache({ id, rows })
       return rows
     } catch (error) {
-      if (!signal.aborted && [401, 403, 404].includes(error?.status)) setSubmissionsAccessWasDenied(true)
+      if (!signal.aborted && isDenial(error)) setSubmissionsAccessWasDenied(true)
       throw error
     }
   }, [id])
@@ -291,6 +293,20 @@ function AssignmentDetails({ id, actorId }) {
     recheckAuthorization()
   }
 
+  function recheckAfterFailure(error) {
+    if (isDenial(error)) invalidateAssignmentAccess()
+    if (error?.definitive && error.status === 409) {
+      setPublishOpen(false)
+      setArchiveOpen(false)
+      retryReconciliation()
+    }
+  }
+
+  function refreshGrade(error) {
+    if (isDenial(error)) invalidateAssignmentAccess()
+    else submissions.retry()
+  }
+
   async function mutate(work, onSuccess) {
     if (lock.current || blocked) return
     lock.current = true
@@ -304,7 +320,7 @@ function AssignmentDetails({ id, actorId }) {
       if (!active.current) return
       setWrite(error?.definitive ? { status: 'error', message: writeMessage(error) }
         : { status: 'uncertain', message: 'The write outcome is unconfirmed. No automatic retry was made. Reload the assignment and verify its current state before trying another change.' })
-      if (error?.status === 403) invalidateAssignmentAccess()
+      recheckAfterFailure(error)
     } finally {
       lock.current = false
     }
@@ -316,13 +332,10 @@ function AssignmentDetails({ id, actorId }) {
     if (error) {
       if (error?.definitive) {
         setWrite({ status: 'error', message: writeMessage(error) })
-        if (error.status === 409) {
-          retryReconciliation()
-        }
       } else {
         setWrite({ status: 'uncertain', message: 'The write outcome is unconfirmed. No automatic retry was made. Reload the assignment and verify its current state before trying another change.' })
       }
-      if (error.status === 403) invalidateAssignmentAccess()
+      recheckAfterFailure(error)
       return
     }
     setWrite({ status: 'idle' })
@@ -402,7 +415,7 @@ function AssignmentDetails({ id, actorId }) {
               <div className="grid min-w-0 gap-4">
                 {rows.map((submission) => (
                   <SubmissionGrade key={submission._id} submission={submission} maxMarks={record?.maxMarks}
-                    submissionsRead={submissions} onRefresh={submissions.retry} onUnresolvedChange={updateUnresolvedGrade}
+                    submissionsRead={submissions} onRefresh={refreshGrade} onUnresolvedChange={updateUnresolvedGrade}
                     scopeReady={scopeReady} />
                 ))}
               </div> : null}
