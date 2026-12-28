@@ -8,9 +8,11 @@ import DashboardPage from './pages/DashboardPage.jsx'
 import ProfilePage from './pages/ProfilePage.jsx'
 import AssignmentsPage from './pages/AssignmentsPage.jsx'
 import AcademicsPage from './pages/AcademicsPage.jsx'
+import CommunicationPage from './pages/CommunicationPage.jsx'
 
 const pages = {
   profile: <ProfilePage />,
+  communication: <CommunicationPage />,
   assignments: <AssignmentsPage />,
   attendance: <AcademicsPage kind="attendance" />,
   timetable: <AcademicsPage kind="timetable" />,

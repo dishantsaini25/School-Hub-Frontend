@@ -1,0 +1,258 @@
+import { test, expect } from '@playwright/test'
+import { chatWorld, openRole, student, sibling, parent, teacher, otherTeacher } from './chat-mock.js'
+import { creationKey } from '../creation-recovery.js'
+import { messageRecoveryKey } from '../message-recovery.js'
+
+const writes = (world, suffix) => world.calls.filter(({ method, path }) => method !== 'GET' && path.endsWith(suffix))
+const teacherSelect = (page) => page.getByRole('combobox', { name: 'Teacher', exact: true })
+const openButton = (page) => page.getByRole('button', { name: 'Open conversation', exact: true })
+
+async function send(page, text) {
+  await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text)
+  await page.getByRole('button', { name: 'Send message', exact: true }).click()
+  await expect(page.getByText(text, { exact: true })).toBeVisible()
+}
+
+for (const actor of [student, parent]) {
+  test(`${actor.role} initiates, messages a teacher, and acknowledges the reply in a separate role context`, async ({ browser }) => {
+    const world = chatWorld()
+    const sender = await openRole(browser, world, actor, { width: actor.role === 'parent' ? 390 : 768 })
+    try {
+      const page = sender.page
+      await expect(teacherSelect(page).getByRole('option', { name: teacher.name })).toHaveCount(1)
+      await teacherSelect(page).selectOption(teacher._id)
+      await openButton(page).evaluate((button) => { button.click(); button.click() })
+      await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeVisible()
+      expect(writes(world, '/chat/conversations').map(({ body }) => body)).toEqual([{ studentId: student._id, teacherId: teacher._id }])
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('  ')
+      await page.getByRole('button', { name: 'Send message', exact: true }).click()
+      await expect(page.getByRole('alert')).toContainText('1 to 2000 characters')
+      expect(writes(world, '/messages')).toHaveLength(0)
+      await send(page, 'Synthetic opening message')
+      await expect.poll(() => page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+
+      const receiver = await openRole(browser, world, teacher)
+      try {
+        await expect(receiver.page.getByRole('heading', { name: 'Start a conversation' })).toHaveCount(0)
+        await receiver.page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: new RegExp(actor._id) }).click()
+        await expect(receiver.page.getByText('Synthetic opening message', { exact: true })).toBeVisible()
+        await send(receiver.page, 'Synthetic teacher reply')
+      } finally {
+        await receiver.context.close()
+      }
+      await page.getByRole('button', { name: 'Refresh message history' }).click()
+      await expect(page.getByText('Synthetic teacher reply', { exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'Mark incoming messages as read' }).click()
+      await expect(page.getByRole('button', { name: 'Mark incoming messages as read' })).toHaveCount(0)
+      expect(writes(world, '/read')).toHaveLength(1)
+      expect(writes(world, '/messages')).toHaveLength(2)
+      expect(world.messages.find(({ text }) => text === 'Synthetic teacher reply').read).toBe(true)
+      expect(world.messages.find(({ text }) => text === 'Synthetic opening message').read).toBe(false)
+
+      // Opening the known tuple again must use the authorized list rather than a new write.
+      await page.getByRole('button', { name: 'Back to conversations' }).click()
+      await openButton(page).click()
+      await expect(page.getByText('Synthetic teacher reply', { exact: true })).toBeVisible()
+      expect(writes(world, '/chat/conversations')).toHaveLength(1)
+    } finally {
+      await sender.context.close()
+    }
+  })
+}
+
+test('Student discovers after missing enrollment and recovers from a stale teacher choice', async ({ browser }) => {
+  const world = chatWorld()
+  world.enrollment.clear()
+  const { page, context } = await openRole(browser, world, student, { home: 'dashboard' })
+  try {
+    const link = page.getByRole('navigation', { name: 'Student navigation' }).getByRole('link', { name: 'Communication' })
+    await expect(link).toHaveCount(1)
+    await link.click()
+    await expect(page.getByRole('heading', { name: 'Academic access unavailable' })).toBeVisible()
+    await expect(openButton(page)).toBeDisabled()
+    world.enrollment.add(student._id)
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await teacherSelect(page).selectOption(teacher._id)
+    world.teachers.delete(student._id)
+    await openButton(page).click()
+    await expect(page.getByRole('heading', { name: 'No teachers available' })).toBeVisible()
+    await expect(openButton(page)).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Send message' })).toHaveCount(0)
+    expect(world.conversations).toHaveLength(0)
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+    await page.goto('/parent/communication')
+    await expect(page).toHaveURL(/\/forbidden$/)
+    expect(world.calls.some(({ path }) => path === '/parent/children')).toBe(false)
+  } finally {
+    await context.close()
+  }
+})
+
+test('Student verifies the exact creation tuple after a lost reply and reload without replay', async ({ browser }) => {
+  const world = chatWorld()
+  world.afterCreate = () => ({ status: 0 })
+  const { page, context } = await openRole(browser, world, student)
+  try {
+    await teacherSelect(page).selectOption(teacher._id)
+    await openButton(page).click()
+    await expect(page.getByText(/An authorized conversation is available/)).toBeVisible()
+    const key = creationKey(student._id, student._id)
+    const marker = await page.evaluate((key) => JSON.parse(globalThis.sessionStorage.getItem(key)), key)
+    expect(marker).toEqual({ actorId: student._id, studentId: student._id, teacherId: teacher._id, attemptId: expect.any(String) })
+    await page.reload()
+    await page.getByRole('button', { name: 'Open available conversation' }).click()
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled()
+    expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)).toBeNull()
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+  } finally {
+    await context.close()
+  }
+})
+
+test('Parent ignores obsolete child history and hides revoked links before another mutation', async ({ browser }) => {
+  const world = chatWorld()
+  const first = world.conversation(student._id, teacher._id, parent._id)
+  const second = world.conversation(sibling._id, otherTeacher._id, parent._id)
+  world.conversations.push(first, second)
+  world.message(first._id, teacher._id, { text: 'First child private fixture', clientMsgId: 'fixture-first' })
+  world.message(second._id, otherTeacher._id, { text: 'Second child private fixture', clientMsgId: 'fixture-second' })
+  const held = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  const settled = Promise.withResolvers()
+  world.beforeRead = async ({ path }) => {
+    if (path === `/chat/conversations/${first._id}/messages`) {
+      held.resolve()
+      await released.promise
+      settled.resolve()
+    }
+  }
+  const { page, context } = await openRole(browser, world, parent, { width: 390 })
+  try {
+    await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: teacher.name }).click()
+    await held.promise
+    await page.getByRole('combobox', { name: 'Select child' }).selectOption(sibling._id)
+    await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: otherTeacher.name }).click()
+    await expect(page.getByText('Second child private fixture')).toBeVisible()
+    released.resolve()
+    await settled.promise
+    await expect(page.getByText('First child private fixture')).toHaveCount(0)
+    await expect(teacherSelect(page).getByRole('option', { name: teacher.name, exact: true })).toHaveCount(0)
+
+    world.linked.delete(sibling._id)
+    await page.getByRole('button', { name: 'Refresh message history' }).click()
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expect(page.getByText('Second child private fixture')).toHaveCount(0)
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Refresh linked children' }).click()
+    await expect(page.getByRole('combobox', { name: 'Select child' })).toHaveValue(student._id)
+    await expect(page.getByRole('combobox', { name: 'Select child' }).getByRole('option', { name: /Second learner/ })).toHaveCount(0)
+    expect(writes(world, '/chat/conversations')).toHaveLength(0)
+    expect(writes(world, '/messages')).toHaveLength(0)
+  } finally {
+    released.resolve()
+    await context.close()
+  }
+})
+
+test('Parent keeps a lost creation tied to its original child after switching', async ({ browser }) => {
+  const world = chatWorld()
+  const requested = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  world.afterCreate = async (row) => {
+    requested.resolve(row)
+    await release.promise
+    return { status: 0 }
+  }
+  const { page, context } = await openRole(browser, world, parent)
+  try {
+    await teacherSelect(page).selectOption(teacher._id)
+    await openButton(page).click()
+    expect((await requested.promise).studentId).toBe(student._id)
+    const child = page.getByRole('combobox', { name: 'Select child' })
+    await child.selectOption(sibling._id)
+    await expect(teacherSelect(page).getByRole('option', { name: otherTeacher.name })).toHaveCount(1)
+    await expect(teacherSelect(page)).toHaveValue('')
+    const failed = page.waitForEvent('requestfailed', { predicate: (request) => request.method() === 'POST' && request.url().endsWith('/chat/conversations') })
+    release.resolve()
+    await failed
+    await expect(page.getByRole('button', { name: 'Open available conversation' })).toHaveCount(0)
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveCount(0)
+    await child.selectOption(student._id)
+    await page.getByRole('button', { name: 'Open available conversation' }).click()
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled()
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+  } finally {
+    release.resolve()
+    await context.close()
+  }
+})
+
+test('Parent cannot open a conversation when the previously linked child is revoked', async ({ browser }) => {
+  const world = chatWorld()
+  const { page, context } = await openRole(browser, world, parent)
+  try {
+    await teacherSelect(page).selectOption(teacher._id)
+    world.linked.delete(student._id)
+    await openButton(page).click()
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expect(openButton(page)).toBeDisabled()
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveCount(0)
+    expect(world.conversations).toHaveLength(0)
+    expect(writes(world, '/chat/conversations')).toHaveLength(1)
+    await page.getByRole('button', { name: 'Refresh linked children' }).click()
+    await expect(page.getByRole('combobox', { name: 'Select child' })).toHaveValue(sibling._id)
+    await expect(teacherSelect(page).getByRole('option', { name: teacher.name, exact: true })).toHaveCount(0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('Student opens older authorized messages using the server page totals', async ({ browser }) => {
+  const world = chatWorld()
+  const conversation = world.conversation(student._id, teacher._id, student._id)
+  world.conversations.push(conversation)
+  for (let i = 0; i < 26; i += 1) {
+    world.message(conversation._id, teacher._id, { text: 'Synthetic history ' + i, clientMsgId: 'fixture-' + i })
+  }
+  const { page, context } = await openRole(browser, world, student)
+  try {
+    await page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: teacher.name, exact: true }).click()
+    const history = page.getByRole('list', { name: 'Message history, newest first' })
+    await expect(history.getByRole('listitem').first()).toContainText('Synthetic history 25')
+    await expect(page.getByText('Synthetic history 0', { exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Next page' }).click()
+    await expect(history.getByRole('listitem')).toHaveCount(1)
+    await expect(history.getByRole('listitem')).toContainText('Synthetic history 0')
+    await expect(page.getByRole('button', { name: 'Next page' })).toBeDisabled()
+    expect(world.calls.filter(({ path }) => path.endsWith('/messages')).map(({ url }) => url.searchParams.get('page'))).toEqual(['1', '2'])
+  } finally {
+    await context.close()
+  }
+})
+
+test('Parent reconciles a lost send with its original opaque ID after reload', async ({ browser }) => {
+  const world = chatWorld()
+  const row = world.conversation(student._id, teacher._id, parent._id)
+  world.conversations.push(row)
+  world.afterSend = () => ({ status: 0 })
+  const { page, context } = await openRole(browser, world, parent)
+  const conversation = page.getByRole('navigation', { name: 'Conversations' }).getByRole('button', { name: teacher.name, exact: true })
+  try {
+    await conversation.click()
+    await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Recover without storing this message')
+    await page.getByRole('button', { name: 'Send message' }).click()
+    await expect(page.getByRole('button', { name: 'Acknowledge history result' })).toBeVisible()
+    const key = messageRecoveryKey(parent._id, row._id)
+    expect(await page.evaluate((key) => JSON.parse(globalThis.sessionStorage.getItem(key)), key)).toEqual({
+      version: 1, actorId: parent._id, conversationId: row._id, clientMsgId: writes(world, '/messages')[0].body.clientMsgId,
+    })
+    await page.reload()
+    await conversation.click()
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Acknowledge history result' }).click()
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled()
+    expect(writes(world, '/messages')).toHaveLength(1)
+  } finally {
+    await context.close()
+  }
+})

@@ -43,7 +43,7 @@ export const navigation = {
     ...academics.map((entry) => ({ ...entry, path: `academics/${entry.path}` })),
   ]),
   student: section('student', 'Student', [
-    attendance, timetable, assignments,
+    attendance, timetable, assignments, communication,
     { path: 'examinations', label: 'Examinations', icon: GraduationCap },
     results, profile,
   ]),
