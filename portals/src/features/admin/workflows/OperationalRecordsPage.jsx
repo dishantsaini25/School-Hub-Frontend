@@ -9,6 +9,8 @@ import { Select } from '../../../shared/components/ui/Select.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { isManagementId, useAdminList, useAdminQuery } from '../cms/api.js'
 import { listOperationalRecords } from './api.js'
+import { FinanceActions } from './FinanceForms.jsx'
+import { useFinanceBlocked } from './financeOperations.js'
 
 const amount = (paise) => Number.isSafeInteger(paise) ? (paise / 100).toLocaleString('en-IN', {
   style: 'currency', currency: 'INR',
@@ -48,10 +50,10 @@ export default function OperationalRecordsPage() {
   const owner = useSelector((state) => state.auth.user?.id)
   const { kind } = useParams()
   if (!Object.hasOwn(configs, kind)) return <ErrorState title="Browse page unavailable" message="Select a supported collection." />
-  return <Records key={`${owner}:${kind}`} kind={kind} />
+  return <Records key={`${owner}:${kind}`} kind={kind} owner={owner} />
 }
 
-function Records({ kind }) {
+function Records({ kind, owner }) {
   const { title, ids, sort, columns } = configs[kind]
   const idFields = [['id', 'Record ID'], ...ids]
   const { query, search, setSearch, filter, goToPage } = useAdminQuery()
@@ -59,11 +61,33 @@ function Records({ kind }) {
   const [inputs, setInputs] = useState({})
   const [invalid, setInvalid] = useState('')
   const result = useAdminList(listOperationalRecords, kind, query, version)
+  const [selection, setSelection] = useState(null)
+  const [message, setMessage] = useState('')
+  const blocked = useFinanceBlocked(owner, kind)
+  const manageFees = kind === 'fees'
+  const manageInvoices = kind === 'invoices'
+
+  function openFinance(mode, record) {
+    setMessage('')
+    setSelection({ mode, record })
+  }
+
+  function refreshFinance(notice = '') {
+    setMessage(notice)
+    setVersion((current) => current + 1)
+  }
   return <section className="min-w-0 space-y-4">
     <nav aria-label="Workflow discovery" className="flex flex-wrap gap-3">
       {Object.entries(configs).map(([key, value]) => <NavLink key={key} className="underline" to={`/admin/workflows/${key}`}>{value.title}</NavLink>)}
     </nav>
     <h1 className="text-3xl font-semibold">{title}</h1>
+    {(manageFees || manageInvoices) && <>
+      <Button disabled={blocked} onClick={() => openFinance(manageFees ? 'create' : 'invoice')}>
+        {manageFees ? 'Create fee structure' : 'Issue invoice'}
+      </Button>
+      <FinanceActions owner={owner} kind={kind} selection={selection} message={message}
+        close={() => setSelection(null)} refresh={refreshFinance} />
+    </>}
     <form className="grid items-end gap-3 sm:grid-cols-3" onSubmit={(event) => {
       event.preventDefault()
       const filters = idFields.map(([key]) => [key, inputs[key]?.trim()])
@@ -98,7 +122,17 @@ function Records({ kind }) {
     </div>
     {result.status === 'error' ? <ErrorState title="Records unavailable" message={result.error.message}
       onRetry={() => setVersion((current) => current + 1)} /> : <>
-      <DataTable caption={title} columns={columns} rows={result.rows} getRowId={(row) => row._id} loading={result.status === 'loading'} />
+      <DataTable caption={title} columns={columns} rows={result.rows} getRowId={(row) => row._id}
+        loading={result.status === 'loading'} renderActions={manageFees ? (row) => row.archived === false && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={blocked} onClick={() => openFinance('edit', row)}>
+              Edit fee structure
+            </Button>
+            <Button size="sm" variant="outline" disabled={blocked} onClick={() => openFinance('archive', row)}>
+              Archive fee structure
+            </Button>
+          </div>
+        ) : undefined} />
       {result.pagination && <Pagination pagination={result.pagination} onPageChange={goToPage} />}
     </>}
   </section>
