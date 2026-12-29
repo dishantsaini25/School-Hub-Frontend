@@ -1,0 +1,130 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { Button, Select } from '../../shared/components/ui/index.js'
+import { exactConversation } from './data.js'
+import { openConversation } from './api.js'
+import { clearCreation, creationKey, ownsCreation, readCreation, startCreation } from './creation-recovery.js'
+
+// Route or child remounts in this document share the same pending-write guard.
+const pendingCreations = new Set()
+
+export default function OpenConversation({ actorId, role, studentId, teachers, rows, refresh, select, refreshTeachers, writePending }) {
+  const [teacherId, setTeacherId] = useState('')
+  const [recovery, setRecovery] = useState(() => readCreation(actorId, studentId))
+  const [cleanup, setCleanup] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const lock = useRef(false)
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const marker = recovery.kind === 'pending' ? recovery.marker : null
+  const match = marker && exactConversation(rows, marker)
+  const key = creationKey(actorId, studentId)
+  const creationPending = busy || pendingCreations.has(key)
+  const eligible = teachers?.some(({ id }) => id === teacherId)
+  const canRetry = !creationPending && !writePending && rows && marker?.actorId === actorId && marker.studentId === studentId &&
+    !match && teachers?.some(({ id }) => id === marker.teacherId)
+
+  function refreshAccess() {
+    refreshTeachers()
+    refresh()
+  }
+
+  function updateRecovery(current, unresolved) {
+    // Unavailable or unexpectedly missing storage cannot settle an unresolved POST.
+    setRecovery(unresolved && current.kind !== 'pending' ? { kind: 'blocked', marker: unresolved } : current)
+  }
+
+  function recheckStorage() {
+    updateRecovery(readCreation(actorId, studentId), recovery.marker)
+    refreshAccess()
+  }
+
+  function finish(marker) {
+    const next = clearCreation(marker)
+    if (mounted.current) {
+      setRecovery(next)
+      setCleanup(next.kind === 'blocked' || next.marker?.attemptId === marker.attemptId ? marker : null)
+    }
+  }
+
+  function initiate(event) {
+    event.preventDefault()
+    if (lock.current || pendingCreations.has(key) || writePending || cleanup || recovery.kind !== 'empty' || !rows || !eligible) return
+    const target = { actorId, studentId, teacherId }
+    const existing = exactConversation(rows, target)
+    if (existing) { select(existing._id); return }
+
+    const marker = { ...target, attemptId: globalThis.crypto.randomUUID() }
+    const state = startCreation(marker)
+    setRecovery(state)
+    if (!state.started) {
+      if (state.kind === 'blocked') setCleanup(marker)
+      setNotice('The request was not sent because recovery storage could not be verified.')
+      refreshAccess()
+      return
+    }
+    void submit(marker, false)
+  }
+
+  function retryOriginal() {
+    if (lock.current || pendingCreations.has(key) || !canRetry) return
+    const current = readCreation(actorId, studentId)
+    if (!ownsCreation(current, marker)) {
+      updateRecovery(current, marker)
+      refreshAccess()
+      return
+    }
+    void submit(marker, true)
+  }
+
+  async function submit(marker, retrying) {
+    lock.current = true
+    pendingCreations.add(key)
+    setBusy(true)
+    setNotice('')
+    try {
+      const conversation = await openConversation(marker.actorId, role, marker.studentId, marker.teacherId)
+      finish(marker)
+      if (mounted.current) select(conversation._id)
+    } catch (error) {
+      if (!retrying && error?.definitive && error.status !== 409) finish(marker)
+      if (!mounted.current) return
+      if (error?.definitive && error.status !== 409) setNotice(error.message)
+      refreshAccess()
+    } finally {
+      lock.current = false
+      pendingCreations.delete(key)
+      if (mounted.current) setBusy(false)
+    }
+  }
+
+  return <section aria-labelledby="open-conversation-heading" className="min-w-0 space-y-3">
+    <h2 id="open-conversation-heading" className="text-xl font-semibold">Start a conversation</h2>
+    {notice && <p role="status">{notice}</p>}
+    {cleanup ? <>
+      <p role="status">The request no longer needs to be retried. Verify browser recovery storage before starting another conversation.</p>
+      <Button variant="outline" disabled={busy || !rows} onClick={() => finish(cleanup)}>Retry conversation cleanup</Button>
+    </> : recovery.kind === 'blocked' ? <>
+      <p role="alert">Conversation recovery storage could not be verified. Starting a conversation is paused.</p>
+      <Button variant="outline" disabled={busy || writePending} onClick={recheckStorage}>Recheck conversation recovery</Button>
+    </> : recovery.kind === 'pending' ? <>
+      <p role="status">{busy ? 'Opening conversation…' : match
+        ? 'An authorized conversation is available. The earlier request outcome is unknown.'
+        : 'The earlier request outcome is unknown. Refresh conversations to check for an exact match.'}</p>
+      {!busy && <Button variant="outline" disabled={writePending} onClick={match ? () => { finish(marker); select(match._id) } : refreshAccess}>
+        {match ? 'Open available conversation' : 'Check for conversation'}
+      </Button>}
+      {canRetry && <Button variant="outline" onClick={retryOriginal}>Retry original conversation</Button>}
+    </> : <form onSubmit={initiate} className="flex flex-wrap items-end gap-3">
+      <div className="w-full max-w-sm">
+        <Select label="Teacher" value={eligible ? teacherId : ''} placeholder="Select a teacher"
+          disabled={!teachers?.length || !rows || creationPending || writePending} options={(teachers ?? []).map(({ id, name }) => ({ value: id, label: name }))}
+          onChange={(event) => setTeacherId(event.target.value)} />
+      </div>
+      <Button type="submit" disabled={!eligible || !rows || creationPending || writePending}>Open conversation</Button>
+    </form>}
+  </section>
+}

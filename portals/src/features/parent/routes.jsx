@@ -17,6 +17,7 @@ import ReceiptsPage from './pages/ReceiptsPage.jsx'
 import ResultsPage from './pages/ResultsPage.jsx'
 import TimetablePage from './pages/TimetablePage.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
+import CommunicationPage from './pages/CommunicationPage.jsx'
 
 const parentPages = {
   children: <ChildrenPage />,
@@ -27,6 +28,7 @@ const parentPages = {
   receipts: <ReceiptsPage />,
   progress: <ProgressPage />,
   assignments: <AssignmentsPage />,
+  communication: <CommunicationPage />,
 }
 
 export default function ParentRoutes() {

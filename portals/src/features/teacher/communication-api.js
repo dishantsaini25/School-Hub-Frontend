@@ -3,8 +3,7 @@ import { readClassTeacherSections } from './api.js'
 import { parseRoster } from './attendance-data.js'
 import { ApiError } from '../../shared/api/errors.js'
 import {
-  parseConversation, parseMessage, parseNotification, parsePage, parsePendingLeaves, parseRows,
-  validateConversationRead, validateLeaveDecision, validateNotificationRead, validateSentMessage,
+  parseNotification, parsePage, parsePendingLeaves, validateLeaveDecision, validateNotificationRead,
 } from './communication-data.js'
 
 export async function readTeacherLeaves(signal) {
@@ -51,26 +50,4 @@ export async function readNotifications(actorId, page, signal) {
 export async function markNotificationRead(id, actorId) {
   const { data } = await apiClient.patch('/notifications/' + id + '/read', {})
   return validateNotificationRead(data, id, actorId)
-}
-
-export async function readConversations(actorId, signal) {
-  const { data } = await apiClient.get('/chat/conversations', { signal })
-  return parseRows(data, (row) => parseConversation(row, actorId))
-}
-
-export async function readMessages(conversation, page, signal) {
-  const response = await apiClient.get('/chat/conversations/' + conversation._id + '/messages', {
-    params: { page, limit: 25 }, signal,
-  })
-  return parsePage(response, page, (row) => parseMessage(row, conversation))
-}
-
-export async function sendMessage(conversation, payload) {
-  const { data } = await apiClient.post('/chat/conversations/' + conversation._id + '/messages', payload)
-  return validateSentMessage(data, conversation, payload)
-}
-
-export async function markConversationRead(conversation) {
-  const { data } = await apiClient.patch('/chat/conversations/' + conversation._id + '/read', {})
-  return validateConversationRead(data)
 }
