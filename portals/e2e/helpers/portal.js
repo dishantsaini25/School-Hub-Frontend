@@ -304,3 +304,10 @@ export async function logIn(page, email, password) {
   await fillLogin(page, email, password)
   await signInButton(page).click()
 }
+
+export const accountOptions = (page) => page.getByRole('button', { name: /^Account options for / })
+
+export async function signOut(page) {
+  await accountOptions(page).click()
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+}

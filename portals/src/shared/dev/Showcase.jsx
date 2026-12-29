@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { EmptyState } from '../components/common/EmptyState.jsx'
 import { ErrorState } from '../components/common/ErrorState.jsx'
 import { LoadingState } from '../components/common/LoadingState.jsx'
-import { Button, DashboardCard, DataTable, Input, Modal, Pagination, Select, ToastProvider } from '../components/ui/index.js'
+import { Button, DashboardCard, DataTable, Input, Modal, Pagination, SearchableSelect, Select, ToastProvider } from '../components/ui/index.js'
 import { useToast } from '../hooks/useToast.js'
 import './Showcase.css'
 
@@ -45,11 +45,14 @@ const tableStates = [
   { value: 'ready', label: 'Ready' },
   { value: 'loading', label: 'Loading' },
   { value: 'empty', label: 'Empty' },
+  { value: 'large', label: 'Large collection' },
 ]
 
 function ShowcaseContent() {
   const { notify } = useToast()
   const [name, setName] = useState('')
+  const [picked, setPicked] = useState(null)
+  const [search, setSearch] = useState('')
   const [grade, setGrade] = useState('')
   const [submitted, setSubmitted] = useState(false)
   const [modal, setModal] = useState(null)
@@ -58,7 +61,7 @@ function ShowcaseContent() {
   const [tableState, setTableState] = useState('ready')
   const draftField = useRef(null)
 
-  const total = tableState === 'empty' ? 0 : classes.length
+  const total = tableState === 'empty' ? 0 : tableState === 'large' ? 20_004 : classes.length
   const rows = total ? classes.slice((page - 1) * limit, page * limit) : []
   const pagination = { page, limit, total, totalPages: Math.ceil(total / limit) }
 
@@ -118,6 +121,14 @@ function ShowcaseContent() {
         </form>
       </section>
 
+      <section className="showcase-section" aria-labelledby="showcase-search">
+        <h2 id="showcase-search" className="showcase-section-title">Searchable selector</h2>
+        <SearchableSelect label="Search year groups" value={picked?.value} selectedOption={picked}
+          search={search} onSearchChange={setSearch} onChange={(_, option) => setPicked(option)}
+          loading={search === 'loading'} error={search === 'error' ? 'Example search failed.' : undefined}
+          options={grades.filter((option) => option.label.toLowerCase().includes(search.toLowerCase()))} />
+      </section>
+
       <section className="showcase-section" aria-labelledby="showcase-feedback">
         <h2 id="showcase-feedback" className="showcase-section-title">Dialogs and notifications</h2>
         <div className="showcase-controls">
@@ -161,7 +172,7 @@ function ShowcaseContent() {
             >Preview</Button>
           )}
         />
-        <Pagination pagination={pagination} pageSizes={[2, 4]} onPageChange={setPage}
+        <Pagination showPageJump pagination={pagination} pageSizes={[2, 4]} onPageChange={setPage}
           onPageSizeChange={(nextLimit) => {
             setLimit(nextLimit)
             setPage(1)

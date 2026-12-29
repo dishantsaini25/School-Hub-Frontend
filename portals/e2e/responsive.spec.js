@@ -5,7 +5,7 @@ async function expectLayout(page) {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
     await page.evaluate(() => document.documentElement.clientWidth),
   )
-  const controlBounds = await page.getByRole('button', { name: /^(Sign in|Sign out)$/ }).boundingBox()
+  const controlBounds = await page.getByRole('button', { name: /^(Sign in$|Account options for )/ }).boundingBox()
   const viewport = page.viewportSize()
   expect(controlBounds).not.toBeNull()
   expect(controlBounds.x).toBeGreaterThanOrEqual(0)
@@ -29,7 +29,7 @@ async function openDashboard(page) {
 for (const viewport of [{ width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
   test.describe(`desktop sidebar at ${viewport.width}px`, () => {
     test.use({ viewport })
-    test('collapse, expand, focus tooltip and preserve preference across reload and breakpoints', async ({ page, mock }) => {
+    test('collapse, hover and focus preview, and preserve preference across reload and breakpoints', async ({ page, mock }) => {
       await openDashboard(page)
       const sidebar = page.locator('aside')
       const link = sidebar.getByRole('link', { name: 'Dashboard' })
@@ -37,19 +37,29 @@ for (const viewport of [{ width: 768, height: 1024 }, { width: 1440, height: 900
       const expand = page.getByRole('button', { name: 'Expand sidebar' })
       const main = page.getByRole('main')
       const width = async (locator) => (await locator.boundingBox()).width
-      await expect.poll(() => width(sidebar)).toBeCloseTo(240, 0)
+      await expect.poll(() => width(sidebar)).toBeCloseTo(248, 0)
       await expect(link).toHaveAttribute('aria-current', 'page')
       const expandedMain = await width(main)
       await collapse.press('Enter')
       await expect(expand).toHaveAttribute('aria-expanded', 'false')
-      await expect.poll(() => width(sidebar)).toBeCloseTo(64, 0)
+      await expect.poll(() => width(sidebar)).toBeCloseTo(68, 0)
       await expect.poll(() => width(main)).toBeGreaterThan(expandedMain)
       await expect(link).toHaveAttribute('aria-current', 'page')
-      const tooltip = link.locator('span')
-      await expect(tooltip).toBeHidden()
+      const preview = sidebar.locator('nav').locator('..')
+      const collapsedMain = await width(main)
+      await sidebar.getByRole('navigation').hover()
+      await expect.poll(() => width(preview)).toBeCloseTo(248, 0)
+      expect(await width(main)).toBe(collapsedMain)
+      await main.hover({ position: { x: 250, y: 80 } })
       await expand.press('Tab')
       await expect(link).toBeFocused()
-      await expect(tooltip).toBeVisible()
+      await expect.poll(() => width(preview)).toBeCloseTo(248, 0)
+      await link.press('Escape')
+      await expect(expand).toBeFocused()
+      await expect.poll(() => width(preview)).toBeCloseTo(68, 0)
+      await expand.press('Tab')
+      await link.press('Enter')
+      await expect.poll(() => width(preview)).toBeCloseTo(68, 0)
       await expectLayout(page)
 
       await page.reload()
@@ -62,7 +72,7 @@ for (const viewport of [{ width: 768, height: 1024 }, { width: 1440, height: 900
       await expect(expand).toBeVisible()
       await expand.click()
       await expect(collapse).toHaveAttribute('aria-expanded', 'true')
-      await expect.poll(() => width(sidebar)).toBeCloseTo(240, 0)
+      await expect.poll(() => width(sidebar)).toBeCloseTo(248, 0)
     })
   })
 }

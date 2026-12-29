@@ -86,3 +86,33 @@ test('non-admin navigation cannot trigger financial discovery requests', async (
   await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   expect(calls).toBe(0)
 })
+
+for (const totalPages of [3, 10000, 10002]) {
+  test('Operational Records bounds navigation when the server returns ' + totalPages + ' pages', async ({ page, mock }) => {
+    const pages = []
+    const total = 25 * totalPages
+    const last = Math.min(10000, totalPages)
+    await page.route(apiBase + '/admin/fee-structures?*', async (route) => {
+      const number = Number(new URL(route.request().url()).searchParams.get('page'))
+      pages.push(number)
+      await route.fulfill({ json: { success: true, data: [], pagination: { page: number, limit: 25, total, totalPages } } })
+    })
+    await login(page, mock)
+    await page.getByRole('link', { name: 'Fees and admissions' }).click()
+    const nav = page.getByRole('navigation', { name: 'Pagination', exact: true })
+    await expect(nav).toContainText(total + ' items')
+    if (totalPages > last) await expect(nav).toContainText('Only the first 10,000 pages are available')
+    await nav.getByRole('button', { name: 'Last page' }).click()
+    await expect(nav).toContainText('Page ' + last + ' of ' + totalPages)
+    await expect(nav.getByRole('button', { name: 'Next page' })).toBeDisabled()
+    await expect(nav.getByRole('button', { name: 'Last page' })).toBeDisabled()
+    const numbers = nav.getByRole('button', { name: /^Page \d+$/ })
+    await expect(numbers).toHaveText([last - 2, last - 1, last].map(String))
+    await numbers.nth(1).click()
+    await expect(nav.getByRole('button', { name: 'Previous page' })).toBeEnabled()
+    await nav.getByRole('button', { name: 'First page' }).click()
+    await expect(nav.getByRole('button', { name: 'Previous page' })).toBeDisabled()
+    expect(pages.every((number) => Number.isInteger(number) && number >= 1 && number <= last)).toBe(true)
+    expect(pages.slice(-3)).toEqual([last, last - 1, 1])
+  })
+}

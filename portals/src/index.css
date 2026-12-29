@@ -52,3 +52,13 @@
     @apply min-h-11 w-full rounded-control border border-control-border bg-porcelain px-3 py-2 text-base text-ink-slate aria-invalid:border-error disabled:cursor-not-allowed disabled:bg-ivory-mist;
   }
 }
+
+@layer components {
+  .portal-icon-action {
+    @apply grid size-11 shrink-0 place-items-center rounded-control text-royal-midnight hover:bg-ivory-mist disabled:cursor-not-allowed disabled:opacity-50 md:size-9;
+  }
+
+  .portal-disclosure-action {
+    @apply flex min-h-11 w-full items-center gap-2 rounded-control px-3 py-2 text-left font-medium hover:bg-ivory-mist disabled:cursor-not-allowed disabled:opacity-50;
+  }
+}

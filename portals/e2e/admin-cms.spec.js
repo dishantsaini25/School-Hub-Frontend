@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { createServer } from 'node:http'
-import { apiBase, logIn, portalOrigin, signInButton } from './helpers/portal.js'
+import { signOut, apiBase, logIn, portalOrigin, signInButton } from './helpers/portal.js'
 import { expect, mockFailure, mockPassword, test } from './fixtures/mock-api.js'
 
 const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 11, 22, 33])
@@ -447,7 +447,7 @@ test('Settings marker is scoped to one admin and a definitive save clears only t
     return route.fulfill({ json: success({ ...setting, ...request.postDataJSON() }) })
   })
   async function switchAdmin(email) {
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await signOut(page)
     await expect(signInButton(page)).toBeEnabled()
     await logIn(page, email, mockPassword)
     await expect(page).toHaveURL(/\/admin\/dashboard$/)

@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+import process from 'node:process'
 import { expect, mockFailure, mockPassword, mockSuccess, test } from './fixtures/mock-api.js'
 import { apiBase, dashboardHeading, logIn, signInButton } from './helpers/portal.js'
 
@@ -46,7 +48,7 @@ function accountFixture(index, fields = {}) {
 
 test('navigates as admin, paginates on the server and uses each scoped collection', async ({ page, mock }) => {
   await openAccounts(page)
-  await expect(page.getByRole('link', { name: 'Accounts' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('navigation', { name: 'Account management' }).getByRole('link', { name: 'Accounts' })).toHaveAttribute('aria-current', 'page')
   await expect(row(page, 'Account 04')).toBeVisible()
   await page.getByLabel('Rows per page').selectOption('10')
   await expect(page.getByRole('navigation', { name: 'Account pages' })).toContainText('Page 1 of 2')
@@ -180,7 +182,7 @@ test('shows archived and all visibility, filters by role only in users and check
   await expect(form(page).getByText('End of term')).toBeVisible()
   await page.keyboard.press('Escape')
   const options = requestFor(page, 'GET', '/admin/students?page=1&limit=100')
-  await page.getByRole('link', { name: 'Parent links', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Account management' }).getByRole('link', { name: 'Parent links', exact: true }).click()
   await options
   await page.getByRole('button', { name: 'Add link' }).click()
   const student = form(page).getByRole('combobox', { name: /^Student/ })
@@ -311,7 +313,8 @@ test('edits only changed fields and blocks empty edits and clearing', async ({ p
 
 test('preserves an archive dependency conflict and recovers after archiving the last row', async ({ page, mock }) => {
   await openAccounts(page)
-  await page.getByRole('button', { name: 'Archive Account 01' }).click()
+  await page.getByRole('button', { name: 'More actions for Account 01', exact: true }).click()
+  await page.getByRole('button', { name: 'Archive Account 01', exact: true }).click()
   let dialog = form(page)
   await expect(dialog.getByText(/removes this account from active workflows/)).toBeVisible()
   await dialog.getByRole('button', { name: 'Archive account', exact: true }).click()
@@ -325,7 +328,8 @@ test('preserves an archive dependency conflict and recovers after archiving the 
 
   await page.getByLabel('Rows per page').selectOption('10')
   await page.getByRole('button', { name: 'Next page' }).click()
-  await page.getByRole('button', { name: 'Archive Account 11' }).click()
+  await page.getByRole('button', { name: 'More actions for Account 11', exact: true }).click()
+  await page.getByRole('button', { name: 'Archive Account 11', exact: true }).click()
   dialog = form(page)
   await dialog.getByLabel('Archive reason').fill(' End of term ')
   const remove = requestFor(page, 'DELETE', users + '/' + id(11))
@@ -493,7 +497,8 @@ test('reconciles committed edit and archive responses without repeating the writ
   expect(called(mock, 'PATCH', path)).toBe(1)
 
   mock.nextAccount('DELETE', path, { commit: true, disconnect: true })
-  await page.getByRole('button', { name: 'Archive Updated through reconnect' }).click()
+  await page.getByRole('button', { name: 'More actions for Updated through reconnect', exact: true }).click()
+  await page.getByRole('button', { name: 'Archive Updated through reconnect', exact: true }).click()
   await dialog.getByLabel('Archive reason').fill('Completed')
   await expect(dialog.getByRole('button', { name: 'Archive account', exact: true })).toBeDisabled()
   await dialog.getByRole('checkbox', { name: /I acknowledge/ }).check()
@@ -565,7 +570,8 @@ test('rejects inconsistent update and archive successes and remembers the accoun
   await scope(page).selectOption('parents')
   const scopedPath = '/admin/parents/' + id(2)
   mock.nextAccount('DELETE', scopedPath, mockSuccess({ ...account, archived: true, archiveReason: 'Other reason' }))
-  await page.getByRole('button', { name: 'Archive Account 02' }).click()
+  await page.getByRole('button', { name: 'More actions for Account 02', exact: true }).click()
+  await page.getByRole('button', { name: 'Archive Account 02', exact: true }).click()
   await dialog.getByLabel('Archive reason').fill('Requested reason')
   const archive = dialog.getByRole('button', { name: 'Archive account', exact: true })
   await expect(dialog.getByRole('alert')).toContainText('A previous change')
@@ -675,7 +681,7 @@ test('limits resets to active non-admins and submits once from a scoped view', a
   held.release()
   await expect(dialog).toHaveCount(0)
   await expect(page.getByText('Password reset. The account must sign in again.')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Account options for / })).toBeVisible()
   await expect(scope(page)).toHaveValue('students')
   await expect(page.getByLabel('Account status')).toHaveValue('all')
   expect(called(mock, 'PATCH', resetPath(1))).toBe(1)
@@ -730,4 +736,63 @@ test('keeps an uncertain reset unconfirmed without readback or replay and requir
   await submit.click()
   await expect(page.getByText('Password reset. The account must sign in again.')).toBeVisible()
   expect(called(mock, 'PATCH', resetPath(2))).toBe(2)
+})
+
+test('row overflow is keyboard accessible and restores the trigger after dismissal', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  await openAccounts(page)
+  const trigger = page.getByRole('button', { name: 'More actions for Account 01', exact: true })
+  const archive = page.getByRole('button', { name: 'Archive Account 01', exact: true })
+  await trigger.press('ArrowDown')
+  await expect(archive).toBeFocused()
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await archive.press('Escape')
+  await expect(archive).toBeHidden()
+  await expect(trigger).toBeFocused()
+  await trigger.press('Enter')
+  await archive.press('Enter')
+  const dialog = form(page)
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(trigger).toBeFocused()
+})
+
+for (const width of [320, 375, 768, 1440]) {
+  test(`Accounts layout is contained at ${width}px`, async ({ page, mock }) => {
+    expect(mock).toBeDefined()
+    await page.setViewportSize({ width, height: 900 })
+    await openAccounts(page)
+    await expect(page.getByRole('navigation', { name: 'Account management' }).getByRole('link', { name: 'Accounts' })).toHaveAttribute('aria-current', 'page')
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+    const dir = process.env.SCHOOLHUB_UI_EVIDENCE
+    if (dir && width !== 320) await page.screenshot({ path: join(dir, `accounts-${width}.png`) })
+  })
+}
+
+test('row action tooltip stays open under the pointer and Escape keeps action focus', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  await openAccounts(page)
+  const account = row(page, 'Account 01')
+  const action = account.getByRole('button', { name: 'Edit Account 01', exact: true })
+  const tip = account.getByRole('tooltip', { name: 'Edit' })
+  await action.hover()
+  await expect(tip).toBeVisible()
+  await tip.hover()
+  await expect(tip).toBeVisible()
+  await page.getByRole('heading', { name: 'Accounts', exact: true }).hover()
+  await expect(tip).toBeHidden()
+
+  await account.getByRole('button', { name: 'View details for Account 01' }).press('Tab')
+  await expect(action).toBeFocused()
+  await expect(tip).toBeVisible()
+  await action.press('Escape')
+  await expect(tip).toBeHidden()
+  await expect(action).toBeFocused()
+  await action.hover()
+  await expect(tip).toBeHidden()
+  await page.getByRole('heading', { name: 'Accounts', exact: true }).hover()
+  await action.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  await expect(action).toBeFocused()
+  await expect(tip).toBeVisible()
 })

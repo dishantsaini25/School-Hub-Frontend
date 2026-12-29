@@ -22,6 +22,18 @@ const leaves = { path: 'leaves', label: 'Leave Requests', icon: FileText }
 const communication = { path: 'communication', label: 'Communication', icon: MessageSquare }
 const profile = { path: 'profile', label: 'Profile', icon: UserRound }
 
+export function navigationGroups(section) {
+  const groups = new Map()
+  for (const link of section.links) {
+    const category = link.path === 'dashboard' ? 'Overview' :
+      link.path.startsWith('academics/') || ['attendance', 'timetable', 'assignments', 'examinations', 'exams', 'results', 'teachers', 'progress', 'classes'].includes(link.path) ? 'Academics' :
+      ['users', 'parent-links', 'children', 'profile'].includes(link.path) ? 'People' : 'Services'
+    if (!groups.has(category)) groups.set(category, [])
+    groups.get(category).push(link)
+  }
+  return [...groups].map(([label, links]) => ({ label, links }))
+}
+
 function section(role, label, entries) {
   return {
     label,

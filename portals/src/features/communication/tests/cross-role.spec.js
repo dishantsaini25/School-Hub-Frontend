@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { chatWorld, openRole, student, sibling, parent, teacher, otherTeacher } from './chat-mock.js'
 import { mockFailure, mockPassword } from '../../../../e2e/fixtures/mock-api.js'
-import { logIn } from '../../../../e2e/helpers/portal.js'
+import { signOut, logIn } from '../../../../e2e/helpers/portal.js'
 import { creationKey } from '../creation-recovery.js'
 import { messageRecoveryKey } from '../message-recovery.js'
 
@@ -344,7 +344,7 @@ test('Student account switching in the same tab keeps creation recovery with its
   const key = creationKey(student._id, student._id)
   const retry = page.getByRole('button', { name: 'Retry original conversation' })
   async function switchAccount(email) {
-    await Promise.all([page.waitForURL(/\/login$/), page.getByRole('button', { name: 'Sign out', exact: true }).click()])
+    await Promise.all([page.waitForURL(/\/login$/), signOut(page)])
     await logIn(page, email, mockPassword)
     await expect(page).toHaveURL(/\/student\/dashboard$/)
     await page.goto('/student/communication')

@@ -1,5 +1,5 @@
 import { mockPassword } from '../../../../e2e/fixtures/mock-api.js'
-import { logIn } from '../../../../e2e/helpers/portal.js'
+import { signOut, logIn } from '../../../../e2e/helpers/portal.js'
 import { workflowFixtures as f, workflowFailure, workflowSuccess } from './response-fixtures.js'
 import { test, expect } from './workflow-mock.js'
 import { messageRecoveryKey } from '../message-recovery.js'
@@ -155,7 +155,7 @@ test('notifications hide revoked and previous-recipient data and support an empt
   await expect(page.getByText(notice.text)).toHaveCount(0)
   held.release()
   await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
-  await Promise.all([page.waitForURL(/\/login$/), page.getByRole('button', { name: 'Sign out', exact: true }).click()])
+  await Promise.all([page.waitForURL(/\/login$/), signOut(page)])
   workflow.replies.notifications = ({ actorId }) => actorId === f.otherTeacherId ? pageOf([]) : pageOf([notice])
   await logIn(page, 'teacher2@school.test', mockPassword)
   await expect(page).toHaveURL(/\/teacher\/dashboard$/)
@@ -496,7 +496,7 @@ test('message recovery is isolated by account and survives membership denial wit
   await page.getByRole('button', { name: 'Recheck access' }).click()
   await expect(page.getByText(/previous send is unresolved/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Send message' })).toHaveCount(0)
-  await Promise.all([page.waitForURL(/\/login$/), page.getByRole('button', { name: 'Sign out', exact: true }).click()])
+  await Promise.all([page.waitForURL(/\/login$/), signOut(page)])
   await logIn(page, 'teacher2@school.test', mockPassword)
   await expect(page).toHaveURL(/\/teacher\/dashboard$/)
   await page.goto('/teacher/communication')

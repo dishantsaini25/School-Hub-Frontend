@@ -1,6 +1,6 @@
 import { publishedResult, studentDashboard } from './fixtures/dashboard-data.js'
 import { expect, mockFailure, mockPassword, mockSuccess, test } from './fixtures/mock-api.js'
-import { apiBase, dashboardHeading, logIn, portalOrigin, signInButton } from './helpers/portal.js'
+import { signOut, apiBase, dashboardHeading, logIn, portalOrigin, signInButton } from './helpers/portal.js'
 
 const endpoint = '/student/dashboard'
 const mountResponse = { untilCleared: true }
@@ -157,7 +157,7 @@ test('clears a loaded student dashboard across sign-out and a new session', asyn
   const next = mock.nextRead(endpoint, mockSuccess({
     ...studentDashboard, name: 'Current student session',
   }), { pause: true, ...mountResponse })
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signOut(page)
   await expect(signInButton(page)).toBeEnabled()
   await expect(dashboardHeading(page, 'student')).toHaveCount(0)
   await logIn(page, 'student@school.test', mockPassword)

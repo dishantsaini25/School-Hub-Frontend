@@ -5,7 +5,6 @@ import { authService } from '../app/store.js'
 import ChangePasswordDialog from '../features/auth/components/ChangePasswordDialog.jsx'
 import Header from '../shared/components/common/Header.jsx'
 import Sidebar from '../shared/components/common/Sidebar.jsx'
-import { Button } from '../shared/components/ui/index.js'
 import { navigation } from '../shared/config/navigation.js'
 import { saveSidebarCollapsed, sidebarChanged, sidebarCollapseChanged } from '../shared/state/uiSlice.js'
 
@@ -26,13 +25,14 @@ export default function PortalLayout({ role }) {
         role={section.label}
         sidebarOpen={sidebarOpen}
         onToggleMenu={() => dispatch(sidebarChanged(!sidebarOpen))}
+        onChangePassword={() => setChangingPassword(true)}
         onLogout={() => {
           // Logout errors remain available on the sign-in screen through Redux.
           void authService.logout().catch(() => {})
         }}
       />
       <div className={`md:grid md:min-h-[calc(100dvh-4rem)] ${
-        sidebarCollapsed ? 'md:grid-cols-[4rem_minmax(0,1fr)]' : 'md:grid-cols-[15rem_minmax(0,1fr)]'
+        sidebarCollapsed ? 'md:grid-cols-[4.25rem_minmax(0,1fr)]' : 'md:grid-cols-[15.5rem_minmax(0,1fr)]'
       }`}>
         <Sidebar
           section={section}
@@ -45,10 +45,7 @@ export default function PortalLayout({ role }) {
             saveSidebarCollapsed(next)
           }}
         />
-        <main id="portal-content" tabIndex={-1} className="min-w-0 p-6 md:p-8">
-          <div className="mb-4 flex justify-end">
-            <Button variant="outline" onClick={() => setChangingPassword(true)}>Change password</Button>
-          </div>
+        <main id="portal-content" tabIndex={-1} className="min-w-0 p-4 sm:p-5 lg:p-6">
           {changingPassword && <ChangePasswordDialog key={user.id} onClose={() => setChangingPassword(false)} />}
           <Outlet />
         </main>

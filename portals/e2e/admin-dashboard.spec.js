@@ -1,5 +1,5 @@
 import { adminDashboard, expect, mockFailure, mockPassword, mockSuccess, test } from './fixtures/mock-api.js'
-import { apiBase, dashboardHeading, logIn, signInButton } from './helpers/portal.js'
+import { signOut, apiBase, dashboardHeading, logIn, signInButton } from './helpers/portal.js'
 
 const endpoint = '/admin/dashboard'
 const loading = 'Loading administrator dashboard…'
@@ -96,7 +96,7 @@ test('cancels a pending read on logout and shows fresh data after a new session'
   await signIn(page)
   await obsolete.started
   const cancelled = waitForCancellation(page)
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signOut(page)
   await cancelled
   await expect(signInButton(page)).toBeEnabled()
   await expect(dashboardHeading(page, 'admin')).toHaveCount(0)

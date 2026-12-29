@@ -1,11 +1,17 @@
+import { Archive, ArchiveRestore, Eye, KeyRound, Pencil } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
-import { Button, DataTable, Input, Modal, Pagination, Select } from '../../../shared/components/ui/index.js'
+import { Button, DataTable, Input, Modal, Pagination, RoutePills, RowActions, Select } from '../../../shared/components/ui/index.js'
 import AccountForm from './AccountForm.jsx'
 import { accountRoles, accountScopes, accountSearchLimit, listAccounts, readAccount } from './api.js'
 
+const accountLinks = [
+  { to: '/admin/users', label: 'Accounts' },
+  { to: '/admin/parent-links', label: 'Parent links' },
+  { to: '/admin/audit-logs', label: 'Audit logs' },
+]
 const scopeOptions = Object.entries(accountScopes).map(([value, { label }]) => ({ value, label }))
 const statusOptions = [
   { value: 'active', label: 'Active' },
@@ -133,8 +139,8 @@ function AccountsContent({ adminId }) {
     target?.focus()
   }, [dialog])
 
-  function open(event, selection) {
-    opener.current = event.currentTarget
+  function open(trigger, selection) {
+    opener.current = trigger
     setDialog(selection)
     setMessage('')
   }
@@ -157,23 +163,24 @@ function AccountsContent({ adminId }) {
   }
 
   return (
-    <section className="min-w-0 max-w-6xl space-y-6">
+    <section className="min-w-0 max-w-7xl space-y-4">
       <header className="space-y-2">
-        <h1 className="text-3xl font-semibold">Accounts</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold sm:text-3xl">Accounts</h1>
+          <Button ref={addButton} onClick={(event) => open(event.currentTarget, { mode: 'create' })}>Add account</Button>
+        </div>
         {message && <p role="status">{message}</p>}
         {unresolved.length > 0 && (
           <p role="status">Some account changes remain unconfirmed. Review the previous outcome before making another change.</p>
         )}
       </header>
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <RoutePills label="Account management" links={accountLinks} />
+      <div className="grid items-start gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-2 xl:grid-cols-5">
         <Select label="Account collection" options={scopeOptions} value={scope} onChange={(event) => {
           setDialog(null)
           setScope(event.target.value)
           changeFilters({ role: '' })
         }} />
-        <Button ref={addButton} onClick={(event) => open(event, { mode: 'create' })}>Add account</Button>
-      </div>
-      <div className="grid items-start gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Input label="Search accounts" type="search" value={searchInput} autoComplete="off"
           placeholder="Name, email or code" error={searchInvalid ? 'Enter at most 180 characters.' : undefined}
           onChange={(event) => setSearchInput(event.target.value)} />
@@ -191,33 +198,25 @@ function AccountsContent({ adminId }) {
         <DataTable caption={caption} columns={columns} getRowId={(row) => row._id}
           rows={data?.rows ?? []} loading={!data}
           emptyTitle={query.q || query.role || status === 'all' ? 'No matching accounts' : 'No ' + status + ' accounts'}
-          renderActions={(account) => (
-            <div className="flex flex-wrap gap-2">
-              <Button variant="outline" size="sm" aria-label={'View details for ' + account.name}
-                onClick={(event) => open(event, { mode: 'details', account })}>View details</Button>
-              {account.archived ? (
-                <Button variant="outline" size="sm" aria-label={'Restore ' + account.name}
-                  onClick={(event) => open(event, { mode: 'restore', account })}>Restore</Button>
-              ) : (
-                <>
-                  <Button variant="outline" size="sm" aria-label={'Edit ' + account.name}
-                    onClick={(event) => open(event, { mode: 'edit', account })}>Edit</Button>
-                  {account.role !== 'admin' && (
-                    <Button variant="outline" size="sm" aria-label={'Reset password for ' + account.name}
-                      onClick={(event) => open(event, { mode: 'reset', account })}>Reset password</Button>
-                  )}
-                  {account._id !== adminId && (
-                    <Button variant="outline" size="sm" aria-label={'Archive ' + account.name}
-                      onClick={(event) => open(event, { mode: 'archive', account })}>Archive</Button>
-                  )}
-                </>
-              )}
-            </div>
-          )} />
+          renderActions={(account) => {
+            const action = (mode, label, ariaLabel, icon) => ({
+              label, ariaLabel, icon, onAction: (trigger) => open(trigger, { mode, account }),
+            })
+            const { name, archived, role, _id } = account
+            const primary = [action('details', 'View details', 'View details for ' + name, Eye)]
+            const secondary = []
+            if (archived) primary.push(action('restore', 'Restore', 'Restore ' + name, ArchiveRestore))
+            else {
+              primary.push(action('edit', 'Edit', 'Edit ' + name, Pencil))
+              if (role !== 'admin') primary.push(action('reset', 'Reset password', 'Reset password for ' + name, KeyRound))
+              if (_id !== adminId) secondary.push(action('archive', 'Archive', 'Archive ' + name, Archive))
+            }
+            return <RowActions subject={name} primary={primary} secondary={secondary} />
+          }} />
       )}
       {data && (
         <Pagination pagination={{ ...data.pagination, totalPages: Math.min(10000, data.pagination.totalPages) }}
-          label="Account pages" pageSizes={[10, 25, 50, 100]}
+          label="Account pages" showPageJump pageSizes={[10, 25, 50, 100]}
           onPageChange={(nextPage) => {
             if (nextPage === page) retry()
             else setQuery((current) => ({ ...current, page: nextPage }))

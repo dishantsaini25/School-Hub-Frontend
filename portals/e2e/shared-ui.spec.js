@@ -12,7 +12,7 @@ test.afterEach(async ({ mock }) => {
 
 test('controlled form associates validations and blocks disabled and loading actions', async ({ page }) => {
   const input = page.getByLabel('Class name')
-  const select = page.getByLabel('Year group')
+  const select = page.getByRole('combobox', { name: 'Year group', exact: true })
   const submit = page.getByRole('button', { name: 'Validate example' })
 
   await expect(page.getByRole('button', { name: 'Search examples' })).toBeEnabled()
@@ -149,7 +149,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 768, height: 1024 
 
       const input = page.getByLabel('Class name')
       await input.press('Tab')
-      await expect(page.getByLabel('Year group')).toBeFocused()
+      await expect(page.getByRole('combobox', { name: 'Year group', exact: true })).toBeFocused()
       const bounds = await input.boundingBox()
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
       await expect(page.getByRole('status').filter({ hasText: 'Loading the example roster' }).locator('svg'))
@@ -157,3 +157,61 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 768, height: 1024 
     })
   })
 }
+
+test('searchable picker keeps selection across externally filtered results', async ({ page }) => {
+  const picker = page.getByRole('combobox', { name: 'Search year groups' })
+  await picker.fill('grade')
+  await picker.press('ArrowDown')
+  await picker.press('ArrowDown')
+  await expect(picker).toHaveAttribute('aria-activedescendant', /-option-1$/)
+  await picker.press('Enter')
+  await expect(page.getByText('Selected: Grade 7')).toBeVisible()
+  await picker.fill('Grade 6')
+  await expect(page.getByText('Selected: Grade 7')).toBeVisible()
+  await expect(page.getByRole('listbox', { name: 'Search year groups' }).getByRole('option', { name: 'Grade 6' })).toBeVisible()
+  await picker.press('Escape')
+  await expect(picker).toHaveAttribute('aria-expanded', 'false')
+  await expect(picker).toBeFocused()
+  for (const [query, status] of [['loading', 'Loading options…'], ['error', 'Example search failed.'], ['empty', 'No matching options']]) {
+    await picker.fill(query)
+    await expect(page.getByText(status)).toBeVisible()
+  }
+})
+
+test('direct page entry checks boundaries and follows changing totals', async ({ page }) => {
+  const nav = page.getByRole('navigation', { name: 'Pagination' })
+  const jump = nav.getByLabel('Go to page')
+  await expect(nav.getByRole('button', { name: 'First page' })).toBeDisabled()
+  for (const invalid of ['0', '-1', '1.5', '10001', '']) {
+    await jump.fill(invalid)
+    await jump.press('Enter')
+    await expect(jump).toHaveAttribute('aria-invalid', 'true')
+    await expect(nav).toContainText('Page 1 of 2')
+  }
+  await jump.fill('2')
+  await jump.press('Enter')
+  await expect(nav.getByRole('button', { name: 'Page 2', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(nav.getByRole('button', { name: 'Last page' })).toBeDisabled()
+  await nav.getByRole('button', { name: 'First page' }).click()
+  await expect(nav.getByRole('button', { name: 'Page 1', exact: true })).toHaveAttribute('aria-current', 'page')
+  await nav.getByLabel('Rows per page').selectOption('4')
+  await expect(jump).toHaveCount(0)
+  await page.getByLabel('Table state').selectOption('empty')
+  await expect(nav).toContainText('Page 0 of 0')
+  await expect(nav.getByRole('button', { name: 'Next page' })).toBeDisabled()
+})
+
+test('page jump honors the request ceiling when server totals are higher', async ({ page }) => {
+  const nav = page.getByRole('navigation', { name: 'Pagination' })
+  const jump = nav.getByLabel('Go to page')
+  await page.getByLabel('Table state').selectOption('large')
+  await expect(nav).toContainText('Page 1 of 10002')
+  await jump.fill('10001')
+  await jump.press('Enter')
+  await expect(jump).toHaveAttribute('aria-invalid', 'true')
+  await expect(nav).toContainText('Page 1 of 10002')
+  await jump.fill('10000')
+  await jump.press('Enter')
+  await expect(nav).toContainText('Page 10000 of 10002')
+  await expect(nav.getByRole('button', { name: 'Next page' })).toBeDisabled()
+})

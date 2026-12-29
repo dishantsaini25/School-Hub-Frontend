@@ -10,13 +10,13 @@ export function DataTable({
   const cellCount = columns.length + Number(Boolean(renderActions))
 
   return (
-    <div role="region" aria-label={caption} tabIndex={0} className="max-w-full overflow-x-auto rounded-card border border-silver-linen">
-      <table aria-busy={loading || undefined} className="w-full border-collapse bg-porcelain text-left text-sm">
+    <div role="region" aria-label={caption} tabIndex={0} className="min-w-0 max-w-full overflow-x-auto rounded-card border border-silver-linen">
+      <table aria-busy={loading || undefined} className="w-full border-collapse bg-porcelain text-left text-[0.8125rem] sm:text-sm">
         <caption className="sr-only">{caption}</caption>
         <thead className="bg-ivory-mist text-royal-midnight">
           <tr>
-            {columns.map(({ key, header }) => <th key={key} scope="col" className="px-4 py-3 whitespace-nowrap">{header}</th>)}
-            {renderActions && <th scope="col" className="px-4 py-3">Actions</th>}
+            {columns.map(({ key, header }) => <th key={key} scope="col" className="px-3 py-2 whitespace-nowrap">{header}</th>)}
+            {renderActions && <th scope="col" className="px-3 py-2">Actions</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-silver-linen">
@@ -27,14 +27,14 @@ export function DataTable({
               </td>
             </tr>
           ) : rows.map((row) => (
-            <tr key={getRowId(row)}>
+            <tr key={getRowId(row)} className="hover:bg-ivory-mist/60">
               {columns.map(({ key, render, rowHeader }) => {
                 const content = render ? render(row) : row[key]
                 return rowHeader
-                  ? <th key={key} scope="row" className="px-4 py-3 font-semibold">{content}</th>
-                  : <td key={key} className="px-4 py-3">{content}</td>
+                  ? <th key={key} scope="row" className="px-3 py-2 font-semibold">{content}</th>
+                  : <td key={key} className="px-3 py-2">{content}</td>
               })}
-              {renderActions && <td className="px-4 py-3">{renderActions(row)}</td>}
+              {renderActions && <td className="px-3 py-2">{renderActions(row)}</td>}
             </tr>
           ))}
         </tbody>

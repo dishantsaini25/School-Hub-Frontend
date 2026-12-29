@@ -1,6 +1,6 @@
 import { child, childNames, parentEmails, publishedResult } from '../../../../e2e/fixtures/dashboard-data.js'
 import { expect, mockPassword, test } from '../../../../e2e/fixtures/mock-api.js'
-import { apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
+import { signOut, apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
 
 const selector = (page) => page.getByRole('combobox', { name: 'Select child' })
 const endpointPattern = /^\/parent\/children\/([a-f0-9]{24})\/(attendance|timetable|results)$/
@@ -254,7 +254,7 @@ test('sign-out during an academic read cannot carry old results into another par
     await selector(page).selectOption(child.b)
     await oldB.started
     const canceled = resultsReadCanceled(page, child.b)
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await signOut(page)
     expect((await canceled).failure()?.errorText).toBe('net::ERR_ABORTED')
     await signIn(page, parentEmails.other)
     await page.getByRole('link', { name: 'Results', exact: true }).click()
