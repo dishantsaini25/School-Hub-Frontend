@@ -47,10 +47,6 @@ function parseAttempt(raw) {
   throw new Error('Invalid recovery record')
 }
 
-const definitive = new Set([
-  'invalid', 'class-unavailable', 'session-unavailable', 'email-unavailable', 'rate-limit', 'unavailable',
-])
-
 export function createApplicationSubmission(update, {
   getStorage = () => window.sessionStorage, createCredentials = createSubmissionCredentials,
   now = Date.now, submit = submitApplication, recover = recoverApplication,
@@ -83,6 +79,10 @@ export function createApplicationSubmission(update, {
     return storage.getItem(recoveryGuardKey) === 'unresolved' && storage.getItem(recoveryKey) === raw
   }
 
+  function restoreGuard() {
+    if (storage.getItem(recoveryGuardKey) === null) set(recoveryGuardKey, 'unresolved')
+  }
+
   function forgetSecrets() {
     clearTimeout(timer)
     attempt = original = raw = undefined
@@ -94,7 +94,11 @@ export function createApplicationSubmission(update, {
     if (!attempt || (currentTime >= attempt.createdAt && currentTime < attempt.createdAt + recoveryLifetime)) return false
     sequence++
     try {
-      if (storage.getItem(recoveryKey) === raw) remove(recoveryKey)
+      if (storage.getItem(recoveryKey) === raw) {
+        // Expiring the secrets must leave a marker even if the original guard was lost.
+        restoreGuard()
+        remove(recoveryKey)
+      }
       publish({ kind: 'expired' })
     } catch {
       publish({ kind: 'storage-error' })
@@ -119,7 +123,8 @@ export function createApplicationSubmission(update, {
       if (guard === 'saved') {
         if (raw !== null) remove(recoveryKey)
         publish({ kind: 'saved' })
-      } else if (guard === 'unresolved' && raw !== null) {
+      } else if ((guard === 'unresolved' || guard === null) && raw !== null) {
+        restoreGuard()
         try {
           attempt = parseAttempt(raw)
         } catch {
@@ -159,7 +164,7 @@ export function createApplicationSubmission(update, {
     if (current !== sequence || !readyForAttempt()) return
     if (result.kind === 'success') {
       confirm(result)
-    } else if (!retry && definitive.has(result.kind)) {
+    } else if (!retry && result.definitive === true) {
       try {
         if (!ownAttempt()) throw new Error('Submission state changed')
         remove(recoveryKey)
@@ -204,7 +209,7 @@ export function createApplicationSubmission(update, {
         publish({ kind: 'storage-error' })
         return
       }
-      if (attempt) return send(original, false)
+      if (attempt && readyForAttempt()) return send(original, false)
     },
     async check() {
       if (phase !== 'uncertain' || !readyForAttempt()) return

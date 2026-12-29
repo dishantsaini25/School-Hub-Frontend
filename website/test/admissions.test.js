@@ -120,12 +120,12 @@ test('creation accepts 201 and 200 with an exact ID-only response and sends cred
 })
 
 test('creation distinguishes definitive rejection, conflict, and ambiguous writes without replay or error disclosure', async () => {
-  for (const [response, kind] of [
-    [reject(400, 'INVALID'), 'invalid'],
-    [reject(404, 'NOT_FOUND', 'Record unavailable'), 'class-unavailable'],
-    [reject(404, 'NOT_FOUND', 'No current academic session'), 'session-unavailable'],
-    [reject(409, 'CONFLICT', 'Academic session changed'), 'session-unavailable'],
-    [reject(409, 'CONFLICT', 'Use a fresh demo email'), 'email-unavailable'],
+  for (const [response, kind, definitive] of [
+    [reject(400, 'INVALID'), 'invalid', true],
+    [reject(404, 'NOT_FOUND', 'Record unavailable'), 'class-unavailable', true],
+    [reject(404, 'NOT_FOUND', 'No current academic session'), 'session-unavailable', true],
+    [reject(409, 'CONFLICT', 'Academic session changed'), 'session-unavailable', true],
+    [reject(409, 'CONFLICT', 'Use a fresh demo email'), 'email-unavailable', true],
     [reject(409, 'CONFLICT', 'Submission details do not match'), 'conflict'],
     [reject(409, 'CONFLICT'), 'uncertain'],
     [reject(429, 'LIMIT'), 'rate-limit'],
@@ -136,7 +136,7 @@ test('creation distinguishes definitive rejection, conflict, and ambiguous write
     [new Response('not json', { status: 201 }), 'uncertain'],
   ]) {
     const { calls, options } = stub(response)
-    assert.deepEqual(await submitApplication(body, pair, options), { kind })
+    assert.deepEqual(await submitApplication(body, pair, options), definitive ? { kind, definitive } : { kind })
     assert.equal(calls.length, 1)
   }
 })
@@ -266,7 +266,7 @@ test('explicit retry is enabled by read-only recovery and uses the original in-m
 })
 
 test('definitive first rejection clears its attempt, while a verified conflict preserves it', async t => {
-  const first = setup(t, { submit: async () => ({ kind: 'invalid' }) })
+  const first = setup(t, { submit: async () => ({ kind: 'invalid', definitive: true }) })
   await first.app.start(body)
   assert.equal(first.session.getItem(recoveryKey), null)
   assert.equal(first.session.getItem(recoveryGuardKey), null)
@@ -275,6 +275,126 @@ test('definitive first rejection clears its attempt, while a verified conflict p
   await second.app.start(body)
   assert.ok(second.session.getItem(recoveryKey))
   assert.deepEqual(second.current(), { kind: 'uncertain', feedback: 'conflict' })
+})
+
+test('ambiguous HTTP, network, malformed success, and rate limits preserve the original recovery pair', async t => {
+  for (const [response, feedback] of [
+    [Response.json({ success: false, code: 'INVALID' }, { status: 400 }), 'uncertain'],
+    [reject(409, 'CONFLICT'), 'uncertain'],
+    [reject(502, 'INTERNAL'), 'uncertain'],
+    [new Error('connection interrupted after dispatch'), 'uncertain'],
+    [success({ applicationId: 'invalid' }, 201), 'uncertain'],
+    [reject(429, 'LIMIT'), 'rate-limit'],
+    [new Response('Too many requests', { status: 429 }), 'uncertain'],
+  ]) {
+    const { calls, options } = stub(response)
+    let recoveries = 0
+    const first = setup(t, {
+      submit: (payload, credentials) => submitApplication(payload, credentials, options),
+      recover: async () => { recoveries++; return { kind: 'denied' } },
+    })
+    await first.app.start(body)
+    assert.deepEqual(first.current(), { kind: 'uncertain', feedback })
+    const record = first.session.getItem(recoveryKey)
+    assert.deepEqual(JSON.parse(record), { ...pair, createdAt: JSON.parse(record).createdAt })
+    assert.equal(first.session.getItem(recoveryGuardKey), 'unresolved')
+    await first.app.retry()
+    first.app.start(body)
+    assert.equal(calls.length, 1)
+    assert.equal(recoveries, 0)
+    first.app.stop()
+    const reloaded = setup(t, { session: first.session, recover: async () => ({ kind: 'denied' }),
+      submit: () => { calls.push('unexpected POST') } })
+    await reloaded.app.check()
+    assert.deepEqual(reloaded.current(), { kind: 'uncertain', feedback: 'denied', canRetry: false })
+    reloaded.app.start(body)
+    await reloaded.app.retry()
+    assert.equal(calls.length, 1)
+    assert.equal(first.session.getItem(recoveryKey), record)
+  }
+})
+
+test('timeout after dispatch and generic unavailable leave an unresolved attempt', async t => {
+  let dispatches = 0
+  const timed = setup(t, {
+    submit: (payload, credentials) => submitApplication(payload, credentials, {
+      baseUrl: 'https://api.example.test', timeout: 5,
+      fetcher: (_url, { signal }) => new Promise((resolve, reject) => {
+        dispatches++
+        const timer = setTimeout(() => reject(new Error('Abort was not delivered')), 200)
+        signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
+      }),
+    }),
+  })
+  await timed.app.start(body)
+  assert.equal(dispatches, 1)
+  assert.deepEqual(timed.current(), { kind: 'uncertain', feedback: 'uncertain' })
+  assert.ok(timed.session.getItem(recoveryKey))
+  const unavailable = setup(t, { submit: async () => ({ kind: 'unavailable' }) })
+  await unavailable.app.start(body)
+  assert.deepEqual(unavailable.current(), { kind: 'uncertain', feedback: 'unavailable' })
+  assert.ok(unavailable.session.getItem(recoveryKey))
+})
+
+test('missing API configuration is a definitive pre-dispatch failure', async t => {
+  const { calls, options } = stub(success({ applicationId: reference }, 201))
+  options.baseUrl = ''
+  const first = setup(t, { submit: (payload, credentials) => submitApplication(payload, credentials, options) })
+  await first.app.start(body)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(first.current(), { kind: 'idle', feedback: 'unavailable' })
+  assert.equal(first.session.getItem(recoveryKey), null)
+  assert.equal(first.session.getItem(recoveryGuardKey), null)
+})
+
+test('partial storage writes never dispatch before both records are verified', async t => {
+  for (const fault of ['credentials write refused', 'guard lost during credentials write']) {
+    const session = storage()
+    let dispatches = 0
+    const first = setup(t, { session: { ...session, setItem(key, value) {
+      if (key === recoveryKey && fault === 'credentials write refused') throw new Error('quota')
+      session.setItem(key, value)
+      if (key === recoveryKey) session.removeItem(recoveryGuardKey)
+    } }, submit: () => { dispatches++ } })
+    first.app.start(body)
+    assert.equal(first.current().kind, 'storage-error')
+    assert.equal(dispatches, 0)
+    const reloaded = setup(t, { session, submit: () => { dispatches++ } })
+    assert.equal(session.getItem(recoveryGuardKey), 'unresolved')
+    assert.equal(reloaded.current().kind, fault === 'credentials write refused' ? 'expired' : 'uncertain')
+    reloaded.app.start(body)
+    assert.equal(dispatches, 0)
+  }
+})
+
+test('failed guard deletion cannot silently unlock a fresh key after partial cleanup', async t => {
+  const session = storage()
+  let dispatches = 0
+  const first = setup(t, { session: { ...session, removeItem(key) {
+    if (key === recoveryGuardKey) throw new Error('guard deletion refused')
+    session.removeItem(key)
+  } }, submit: async () => { dispatches++; return { kind: 'invalid', definitive: true } } })
+  await first.app.start(body)
+  assert.equal(first.current().kind, 'storage-error')
+  assert.equal(session.getItem(recoveryKey), null)
+  assert.equal(session.getItem(recoveryGuardKey), 'unresolved')
+  const reloaded = setup(t, { session, submit: () => { dispatches++ } })
+  assert.equal(reloaded.current().kind, 'expired')
+  reloaded.app.start(body)
+  assert.equal(dispatches, 1)
+})
+
+test('expiry with a missing guard must restore the guard before deleting the last recovery record', async t => {
+  const session = storage()
+  let now = 10
+  const first = setup(t, { session, now: () => now, submit: async () => ({ kind: 'uncertain' }) })
+  await first.app.start(body)
+  session.removeItem(recoveryGuardKey)
+  now += recoveryLifetime
+  first.app.expire()
+  assert.equal(session.getItem(recoveryKey), null)
+  assert.equal(session.getItem(recoveryGuardKey), 'unresolved')
+  assert.equal(setup(t, { session }).current().kind, 'expired')
 })
 
 test('storage failure prevents dispatch and expiry removes raw credentials while preserving the unresolved marker', async t => {

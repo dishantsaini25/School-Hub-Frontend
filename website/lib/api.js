@@ -76,6 +76,9 @@ function applicationStatus(value) {
 
 const matchesError = ({ status, data }, expectedStatus, code) =>
   status === expectedStatus && data?.success === false && data.code === code
+const matchesSubmissionRejection = (response, status, code, message) =>
+  matchesError(response, status, code) && response.data.message === message
+    && record(response.data.fieldErrors) && Object.values(response.data.fieldErrors).every(text)
 const rateLimited = response => matchesError(response, 429, 'LIMIT')
 const denied = response => matchesError(response, 403, 'FORBIDDEN')
 const submissionHeaders = ({ submissionKey, statusToken }) => ({
@@ -91,23 +94,29 @@ export async function readAdmissionClasses(options) {
 }
 
 export async function submitApplication(body, credentials, options) {
-  if (!validSubmission(credentials)) return { kind: 'unavailable' }
+  if (!validSubmission(credentials)) return { kind: 'unavailable', definitive: true }
   const response = await request('applications', { ...options, body, headers: submissionHeaders(credentials) })
   if ([200, 201].includes(response.status) && success(response, response.status, applicationReference)) {
     return { kind: 'success', ...response.data.data }
   }
   if (rateLimited(response)) return { kind: 'rate-limit' }
-  if (matchesError(response, 400, 'INVALID')) return { kind: 'invalid' }
-  if (matchesError(response, 404, 'NOT_FOUND')) {
-    if (response.data.message === 'Record unavailable') return { kind: 'class-unavailable' }
-    if (response.data.message === 'No current academic session') return { kind: 'session-unavailable' }
+  if (matchesSubmissionRejection(response, 400, 'INVALID', 'INVALID')) {
+    return { kind: 'invalid', definitive: true }
   }
-  if (matchesError(response, 409, 'CONFLICT')) {
-    if (response.data.message === 'Academic session changed') return { kind: 'session-unavailable' }
-    if (response.data.message === 'Use a fresh demo email') return { kind: 'email-unavailable' }
-    if (response.data.message === 'Submission details do not match') return { kind: 'conflict' }
+  if (matchesSubmissionRejection(response, 404, 'NOT_FOUND', 'Record unavailable')) {
+    return { kind: 'class-unavailable', definitive: true }
   }
-  if (response.kind === 'configuration') return { kind: 'unavailable' }
+  if (matchesSubmissionRejection(response, 404, 'NOT_FOUND', 'No current academic session')
+    || matchesSubmissionRejection(response, 409, 'CONFLICT', 'Academic session changed')) {
+    return { kind: 'session-unavailable', definitive: true }
+  }
+  if (matchesSubmissionRejection(response, 409, 'CONFLICT', 'Use a fresh demo email')) {
+    return { kind: 'email-unavailable', definitive: true }
+  }
+  if (matchesSubmissionRejection(response, 409, 'CONFLICT', 'Submission details do not match')) {
+    return { kind: 'conflict' }
+  }
+  if (response.kind === 'configuration') return { kind: 'unavailable', definitive: true }
   return { kind: 'uncertain' }
 }
 
