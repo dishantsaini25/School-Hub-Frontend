@@ -24,19 +24,20 @@ const endpoints = {
 
 export const cmsSlugs = Object.freeze({ about: 'about', academics: 'academics', admissions: 'admissions' })
 
-async function request(path, { baseUrl, fetcher = fetch, timeout = 7000, body } = {}) {
+async function request(path, { baseUrl, fetcher = fetch, timeout = 7000, body, headers, signal: cancellation } = {}) {
   const base = apiBaseUrl(baseUrl)
   if (!base) return { kind: 'configuration' }
-  const signal = AbortSignal.timeout(timeout)
+  const deadline = AbortSignal.timeout(timeout)
+  const signal = cancellation ? AbortSignal.any([deadline, cancellation]) : deadline
   try {
     const response = await fetcher(base + '/public/' + path, {
-      headers: body ? { Accept: 'application/json', 'Content-Type': 'application/json' }
-        : { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...(body && { 'Content-Type': 'application/json' }), ...headers },
       method: body ? 'POST' : 'GET',
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
       credentials: 'omit',
       redirect: 'error',
+      ...(headers && { referrerPolicy: 'no-referrer' }),
       signal,
     })
     const data = await response.json().catch(() => null)
@@ -45,6 +46,85 @@ async function request(path, { baseUrl, fetcher = fetch, timeout = 7000, body } 
   } catch {
     return { kind: signal.aborted ? 'timeout' : 'network' }
   }
+}
+
+export const applicationIdFormat = /^[a-f0-9]{24}$/
+export const applicationTokenFormat = /^[a-f0-9]{64}$/
+export const applicationStatuses = Object.freeze({
+  submitted: 'Submitted', approved: 'Approved', rejected: 'Rejected', enrolled: 'Enrolled',
+})
+
+const applicationId = value => typeof value === 'string' && applicationIdFormat.test(value)
+const applicationToken = value => typeof value === 'string' && applicationTokenFormat.test(value)
+const exactKeys = (value, keys) => record(value) && Object.keys(value).length === keys.length
+  && keys.every(key => Object.hasOwn(value, key))
+const applicationReference = value => exactKeys(value, ['applicationId']) && applicationId(value.applicationId)
+const classList = value => list(value, item => exactKeys(item, ['_id', 'name'])
+  && applicationId(item._id) && text(item.name))
+const admissionInvoice = value => exactKeys(value, ['_id', 'amountPaise', 'paid'])
+  && applicationId(value._id) && Number.isSafeInteger(value.amountPaise)
+  && value.amountPaise > 0 && typeof value.paid === 'boolean'
+
+function applicationStatus(value) {
+  if (!record(value) || !Object.hasOwn(applicationStatuses, value.status)) return false
+  const hasPayment = Object.hasOwn(value, 'paymentId')
+  const keys = hasPayment ? ['status', 'invoice', 'paymentId'] : ['status', 'invoice']
+  return exactKeys(value, keys)
+    && (value.invoice === null || (['approved', 'enrolled'].includes(value.status) && admissionInvoice(value.invoice)))
+    && (!hasPayment || (value.invoice?.paid === true && applicationId(value.paymentId)))
+}
+
+const matchesError = ({ status, data }, expectedStatus, code) =>
+  status === expectedStatus && data?.success === false && data.code === code
+const rateLimited = response => matchesError(response, 429, 'LIMIT')
+const denied = response => matchesError(response, 403, 'FORBIDDEN')
+const submissionHeaders = ({ submissionKey, statusToken }) => ({
+  'Idempotency-Key': submissionKey, 'X-Status-Token': statusToken,
+})
+const validSubmission = ({ submissionKey, statusToken }) =>
+  applicationToken(submissionKey) && applicationToken(statusToken) && submissionKey !== statusToken
+
+export async function readAdmissionClasses(options) {
+  const response = await request('classes', options)
+  if (success(response, 200, classList)) return { kind: 'ok', data: response.data.data }
+  return { kind: rateLimited(response) ? 'rate-limit' : 'unavailable' }
+}
+
+export async function submitApplication(body, credentials, options) {
+  if (!validSubmission(credentials)) return { kind: 'unavailable' }
+  const response = await request('applications', { ...options, body, headers: submissionHeaders(credentials) })
+  if ([200, 201].includes(response.status) && success(response, response.status, applicationReference)) {
+    return { kind: 'success', ...response.data.data }
+  }
+  if (rateLimited(response)) return { kind: 'rate-limit' }
+  if (matchesError(response, 400, 'INVALID')) return { kind: 'invalid' }
+  if (matchesError(response, 404, 'NOT_FOUND')) {
+    if (response.data.message === 'Record unavailable') return { kind: 'class-unavailable' }
+    if (response.data.message === 'No current academic session') return { kind: 'session-unavailable' }
+  }
+  if (matchesError(response, 409, 'CONFLICT')) {
+    if (response.data.message === 'Academic session changed') return { kind: 'session-unavailable' }
+    if (response.data.message === 'Use a fresh demo email') return { kind: 'email-unavailable' }
+    if (response.data.message === 'Submission details do not match') return { kind: 'conflict' }
+  }
+  if (response.kind === 'configuration') return { kind: 'unavailable' }
+  return { kind: 'uncertain' }
+}
+
+export async function recoverApplication(credentials, options) {
+  if (!validSubmission(credentials)) return { kind: 'invalid' }
+  const response = await request('applications/recovery', { ...options, headers: submissionHeaders(credentials) })
+  if (success(response, 200, applicationReference)) return { kind: 'success', ...response.data.data }
+  return { kind: denied(response) ? 'denied' : rateLimited(response) ? 'rate-limit' : 'unavailable' }
+}
+
+export async function readApplicationStatus({ reference, statusToken }, options) {
+  if (!applicationId(reference) || !applicationToken(statusToken)) return { kind: 'invalid' }
+  const response = await request('applications/' + reference + '/status', {
+    ...options, headers: { 'X-Status-Token': statusToken },
+  })
+  if (success(response, 200, applicationStatus)) return { kind: 'ok', data: response.data.data }
+  return { kind: denied(response) ? 'denied' : rateLimited(response) ? 'rate-limit' : 'unavailable' }
 }
 
 function success(result, status, validate) {
