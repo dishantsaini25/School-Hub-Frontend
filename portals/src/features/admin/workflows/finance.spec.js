@@ -72,14 +72,16 @@ async function setup(page, options = {}) {
         amountPaise: state.authoritativeAmount ?? fee.amountPaise })
       return state.loseInvoiceReply ? route.abort('failed') : respond(success(state.invoices.at(-1)), 201)
     }
+    await state.beforeFee?.()
     if (method === 'POST') {
       state[resource].push({ ...body, _id: id(20), archived: false })
+      if (state.loseFeeReply) return route.abort('failed')
       return respond(success(state[resource].at(-1)), 201)
     }
     const row = state[resource].find((entry) => entry._id === recordId)
     if (method === 'DELETE') Object.assign(row, { archived: true, archiveReason: body.reason })
     else Object.assign(row, body)
-    return respond(success(row))
+    return state.loseFeeReply ? route.abort('failed') : respond(success(row))
   })
   await page.goto('/login')
   await logIn(page, 'admin@school.test', mockPassword)
@@ -188,7 +190,7 @@ test('invoice uses the server price and dispatches once under repeated submissio
 
 test('lost invoice reply survives navigation and reload with a blocked, paginated reconciliation', async ({ page, mock }) => {
   expect(mock).toBeDefined()
-  const invoices = Array.from({ length: 101 }, (_, index) => ({ ...invoice, _id: id(100 + index) }))
+  const invoices = Array.from({ length: 101 }, (_, index) => ({ ...invoice, _id: id(100 + index), amountPaise: 100 }))
   const state = await setup(page, { invoices, loseInvoiceReply: true })
   const dialog = await openInvoice(page)
   await dialog.getByRole('button', { name: 'Issue invoice' }).click()
@@ -217,8 +219,16 @@ test('lost invoice reply survives navigation and reload with a blocked, paginate
   expect(state.calls.some(({ resource, query }) => resource === 'invoices' && query.page === '2' && query.dueFrom === dueDate)).toBe(true)
 
   await page.reload()
-  await expect(page.getByText(/This tab retained the review marker only/)).toBeVisible()
+  await check.click()
+  await expect(page.getByText(/Multiple new matching invoices/)).toBeVisible()
   await expect(issue).toBeDisabled()
+  const resolve = page.getByRole('button', { name: 'Resolve local review' })
+  await expect(resolve).toBeDisabled()
+  await page.getByLabel('Review reason').fill('Reviewed before reissuing')
+  await page.getByRole('checkbox', { name: /reviewed the available evidence/ }).check()
+  await resolve.click()
+  await expect(page.getByText(/Local review resolved/)).toBeVisible()
+  await expect(issue).toBeEnabled()
   expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
 })
 
@@ -311,7 +321,211 @@ test('an unresolved invoice review is isolated per admin account in the same tab
   await logIn(page, 'admin@school.test', mockPassword)
   await page.getByRole('link', { name: 'Fees and admissions' }).click()
   await page.getByRole('link', { name: 'Invoices', exact: true }).click()
-  await expect(page.getByText(/This tab retained the review marker only/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Check invoice records' })).toBeVisible()
   await expect(issue).toBeDisabled()
   expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
+})
+
+test('later-page duplicate evidence requires confirmation and is invalidated by input changes', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const invoices = Array.from({ length: 101 }, (_, index) => ({
+    ...invoice, _id: id(100 + index), amountPaise: index === 100 ? fee.amountPaise : 100,
+  }))
+  const state = await setup(page, { invoices })
+  const dialog = await openInvoice(page)
+  const submit = dialog.getByRole('button', { name: 'Issue invoice' })
+  const confirm = dialog.getByRole('checkbox', { name: /intend to issue/ })
+  state.invoiceReadError = { status: 500, code: 'INTERNAL' }
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toHaveText('The service could not complete the request.')
+  delete state.invoiceReadError
+  await submit.click()
+  await expect(dialog.getByText(new RegExp(id(200)))).toBeVisible()
+  await expect(submit).toBeDisabled()
+  await confirm.check()
+  await dialog.getByLabel('Due date').fill('2024-03-01')
+  await expect(confirm).toHaveCount(0)
+  await dialog.getByLabel('Due date').fill(dueDate)
+  await submit.click()
+  await expect(confirm).not.toBeChecked()
+  expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(0)
+  await confirm.check()
+  state.invoices.push({ ...invoice, _id: id(201) })
+  await submit.click()
+  await expect(dialog.getByText(new RegExp(id(201)))).toBeVisible()
+  await expect(confirm).not.toBeChecked()
+  expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(0)
+  await confirm.check()
+  await submit.click()
+  await expect(page.getByText('Invoice issued for ₹3,500.00.')).toBeVisible()
+  expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
+})
+
+for (const mode of ['create', 'edit', 'archive']) {
+  test('uncertain fee ' + mode + ' restores after reload and requires reviewed resolution', async ({ page, mock }) => {
+    expect(mock).toBeDefined()
+    const state = await setup(page, { loseFeeReply: true })
+    const label = { create: 'Create fee structure', edit: 'Edit fee structure', archive: 'Archive fee structure' }[mode]
+    await page.getByRole('button', { name: label, exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: label })
+    if (mode === 'create') {
+      await dialog.getByLabel('Academic session').selectOption(sessionId)
+      await dialog.getByLabel('Class').selectOption(classId)
+      await dialog.getByLabel('Fee head').fill('Recovery fee')
+    }
+    if (mode === 'archive') await dialog.getByLabel('Archive reason').fill('Replace fee')
+    else await dialog.getByLabel('Amount (INR)').fill('20.01')
+    await dialog.getByRole('button', { name: mode === 'edit' ? 'Save fee changes' : label }).click()
+    await expect(page.getByRole('button', { name: 'Check fee records' })).toBeVisible()
+    await page.reload()
+    const review = page.getByRole('region', { name: 'Unresolved finance submission' })
+    await expect(review).toContainText(label)
+    await review.getByRole('button', { name: 'Check fee records' }).click()
+    await expect(review).toContainText('The requested fee state is visible.')
+    const resolve = review.getByRole('button', { name: 'Resolve local review' })
+    await expect(resolve).toBeDisabled()
+    await review.getByLabel('Review reason').fill('Compared fee records')
+    await review.getByRole('checkbox').check()
+    await resolve.click()
+    await expect(page.getByText(/Local review resolved/)).toBeVisible()
+    expect(state.calls.filter(({ method }) => method !== 'GET')).toHaveLength(1)
+  })
+}
+
+test('malformed recovery is blocked until the administrator explicitly resolves the local review', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const state = await setup(page)
+  await page.evaluate(() => globalThis.sessionStorage.setItem('schoolhub.finance.invoice-review.mock-admin', 'invalid'))
+  await page.getByRole('link', { name: 'Invoices', exact: true }).click()
+  await page.reload()
+  const review = page.getByRole('region', { name: 'Unresolved finance submission' })
+  await expect(review).toContainText('Stored review evidence is unavailable or invalid.')
+  await expect(page.getByRole('button', { name: 'Issue invoice' })).toBeDisabled()
+  await expect(review.getByRole('button', { name: 'Check invoice records' })).toHaveCount(0)
+  await review.getByRole('button', { name: 'Refresh records' }).click()
+  await expect(review).toBeVisible()
+  await review.getByLabel('Review reason').fill('Reviewed invoice list')
+  await review.getByRole('checkbox').check()
+  await review.getByRole('button', { name: 'Resolve local review' }).click()
+  await expect(page.getByRole('button', { name: 'Issue invoice' })).toBeEnabled()
+  expect(state.calls.every(({ method }) => method === 'GET')).toBe(true)
+})
+
+const invoiceReviewKey = 'schoolhub.finance.invoice-review.mock-admin'
+
+test('reload during an in-flight invoice preserves minimal evidence written before dispatch', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const release = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const state = await setup(page, { loseInvoiceReply: true, beforeInvoice: () => {
+    started.resolve()
+    return release.promise
+  } })
+  try {
+    const dialog = await openInvoice(page)
+    await dialog.getByRole('button', { name: 'Issue invoice' }).click()
+    await started.promise
+    const record = await page.evaluate((key) => JSON.parse(globalThis.sessionStorage.getItem(key)), invoiceReviewKey)
+    expect(record).toEqual({
+      version: 1, mode: 'invoice', startedAt: expect.any(Number), knownIds: [],
+      body: { studentId, feeId, dueDate }, fee: { head: fee.head, amountPaise: fee.amountPaise },
+    })
+    expect(state.invoices).toHaveLength(0)
+    await page.reload()
+    await expect(page.getByRole('region', { name: 'Unresolved finance submission' })).toContainText('outcome is uncertain')
+    await expect(page.getByRole('button', { name: 'Issue invoice' })).toBeDisabled()
+    expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
+    release.resolve()
+    await expect.poll(() => state.invoices.length).toBe(1)
+    await page.getByRole('button', { name: 'Check invoice records' }).click()
+    await expect(page.getByText(/One new matching invoice was found/)).toBeVisible()
+    expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
+  } finally { release.resolve() }
+})
+
+test('storage write failure blocks invoice dispatch', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const state = await setup(page)
+  const dialog = await openInvoice(page)
+  await page.evaluate((key) => {
+    const set = globalThis.Storage.prototype.setItem
+    globalThis.Storage.prototype.setItem = function (name, value) {
+      if (this === globalThis.sessionStorage && name === key) throw new globalThis.DOMException('Test storage failure', 'QuotaExceededError')
+      return set.call(this, name, value)
+    }
+  }, invoiceReviewKey)
+  await dialog.getByRole('button', { name: 'Issue invoice' }).click()
+  await expect(dialog.getByText(/cannot retain review evidence/)).toBeVisible()
+  expect(state.calls.every(({ method }) => method === 'GET')).toBe(true)
+  expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), invoiceReviewKey)).toBeNull()
+})
+
+test('legacy invoice marker survives reload and failed removal until explicit review', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const state = await setup(page)
+  await page.evaluate((key) => globalThis.sessionStorage.setItem(key, '1'), invoiceReviewKey)
+  await page.getByRole('link', { name: 'Invoices', exact: true }).click()
+  await page.reload()
+  const review = page.getByRole('region', { name: 'Unresolved finance submission' })
+  const issue = page.getByRole('button', { name: 'Issue invoice' })
+  const resolve = review.getByRole('button', { name: 'Resolve local review' })
+  await expect(review).toContainText('An earlier invoice submission still needs review.')
+  await expect(issue).toBeDisabled()
+  await expect(review.getByRole('button', { name: 'Check invoice records' })).toHaveCount(0)
+  await review.getByRole('button', { name: 'Refresh records' }).click()
+  await expect(review).toBeVisible()
+  const reason = review.getByLabel('Review reason')
+  const acknowledgement = review.getByRole('checkbox')
+  await acknowledgement.check()
+  await reason.fill('   ')
+  await expect(resolve).toBeDisabled()
+  await acknowledgement.uncheck()
+  await reason.fill('Reviewed existing invoice history')
+  await expect(resolve).toBeDisabled()
+  await acknowledgement.check()
+  await page.evaluate((key) => {
+    const remove = globalThis.Storage.prototype.removeItem
+    globalThis.Storage.prototype.removeItem = function (name) {
+      if (this === globalThis.sessionStorage && name === key) throw new globalThis.DOMException('Test storage failure', 'SecurityError')
+      return remove.call(this, name)
+    }
+  }, invoiceReviewKey)
+  await resolve.click()
+  await expect(review.getByRole('alert')).toContainText('Review storage is unavailable')
+  await expect(issue).toBeDisabled()
+  expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), invoiceReviewKey)).toBe('1')
+  await page.reload()
+  await expect(review).toContainText('An earlier invoice submission still needs review.')
+  await reason.fill('Reviewed existing invoice history')
+  await acknowledgement.check()
+  await resolve.click()
+  await expect(issue).toBeEnabled()
+  expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), invoiceReviewKey)).toBeNull()
+  expect(state.calls.every(({ method }) => method === 'GET')).toBe(true)
+})
+
+test('fee archive persists only necessary evidence before dispatch', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const release = Promise.withResolvers()
+  const arrived = Promise.withResolvers()
+  const state = await setup(page, { beforeFee: () => {
+    arrived.resolve()
+    return release.promise
+  } })
+  try {
+    await page.getByRole('row', { name: /Tuition/ }).getByRole('button', { name: 'Archive fee structure' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Archive fee structure' })
+    await dialog.getByLabel('Archive reason').fill('Synthetic private review note')
+    await dialog.getByRole('button', { name: 'Archive fee structure' }).click()
+    await arrived.promise
+    const record = await page.evaluate(() => JSON.parse(globalThis.sessionStorage.getItem('schoolhub.finance.fee-review.mock-admin')))
+    expect(record).toEqual({
+      version: 1, mode: 'archive', startedAt: expect.any(Number), knownIds: [],
+      record: { _id: feeId, head: fee.head, amountPaise: fee.amountPaise, classId, sessionId },
+    })
+    expect(state['fee-structures'][0].archived).toBe(false)
+    release.resolve()
+    await expect(page.getByText('Fee structure archived.', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => globalThis.sessionStorage.getItem('schoolhub.finance.fee-review.mock-admin'))).toBeNull()
+  } finally { release.resolve() }
 })

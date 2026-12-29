@@ -143,4 +143,18 @@ test('pre-integration finance verification uses Vite to load the actual forms', 
     assert.match(dialog, /<input[^>]*\brequired=""/)
     assert.ok(feeInput({ reason: ' ' }, 'archive', record).errors.reason)
   })
+  await context.test('validates stored recovery evidence by version and operation', async () => {
+    const { parseRecovery } = await vite.ssrLoadModule(url + 'financeOperations.js')
+    const base = { version: 1, startedAt: 1700000000000, knownIds: [id('5')] }
+    const invoiceReview = { ...base, mode: 'invoice', body: invoice,
+      fee: { head: fee.head, amountPaise: fee.amountPaise } }
+    assert.deepEqual([...parseRecovery(invoiceReview, 'invoice').knownIds], base.knownIds)
+    assert.equal(parseRecovery(invoiceReview, 'fee'), null)
+    assert.equal(parseRecovery({ ...invoiceReview, version: 2 }, 'invoice'), null)
+    assert.equal(parseRecovery({ ...invoiceReview, knownIds: [id('5'), id('5')] }, 'invoice'), null)
+    assert.equal(parseRecovery({ ...invoiceReview, body: { ...invoice, paid: true } }, 'invoice'), null)
+    assert.equal(parseRecovery({ ...base, mode: 'edit', record: fee, body: { amountPaise: 5 } }, 'fee').status, 'uncertain')
+    assert.equal(parseRecovery({ ...base, mode: 'archive', record: fee, knownIds: [] }, 'fee').status, 'uncertain')
+  })
+
 })

@@ -83,7 +83,7 @@ export function observedFeeChange(rows, { mode, body, record }) {
       Object.entries(body).every(([field, value]) => row[field] === value))
   }
   return rows.some((row) => row._id === record._id && (mode === 'archive'
-    ? row.archived && row.archiveReason === body.reason
+    ? row.archived && (!body || row.archiveReason === body.reason)
     : !row.archived && Object.entries(body).every(([field, value]) => row[field] === value)))
 }
 

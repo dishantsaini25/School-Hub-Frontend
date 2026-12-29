@@ -1,13 +1,13 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { adminOwner, hasInvoiceMarker, listen, pendingLocks, publish, storageKey } from './financeOperations.js'
+import { adminOwner, clearRecovery, listen, pendingLocks, persistRecovery, publish, readRecovery } from './financeOperations.js'
 import { Button } from '../../../shared/components/ui/Button.jsx'
 import { Input } from '../../../shared/components/ui/Input.jsx'
 import { Modal } from '../../../shared/components/ui/Modal.jsx'
 import { Select } from '../../../shared/components/ui/Select.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
-import { classifyInvoiceCheck, feeInput, formatInr, invoiceInput, observedFeeChange, paiseInput } from './finance.js'
+import { classifyInvoiceCheck, feeInput, formatInr, invoiceCandidates, invoiceInput, isFinanceText, observedFeeChange, paiseInput } from './finance.js'
 import { archiveFeeLabels, eligibleEnrollment, feeReferences, feesForSubmission, invoiceReferences, invoicesForSubmission,
   writeFee, writeInvoice } from './financeApi.js'
 
@@ -105,6 +105,8 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
   const [errors, setErrors] = useState({})
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [duplicateRows, setDuplicateRows] = useState([])
+  const [repeat, setRepeat] = useState(false)
   const lock = useRef(false)
   const dialogRead = useRef(null)
   useEffect(() => () => dialogRead.current?.abort(), [])
@@ -125,6 +127,8 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
       const value = event.target.value
       setValues((current) => ({ ...current, [name]: value }))
       setError(null)
+      setDuplicateRows([])
+      setRepeat(false)
       setErrors((current) => ({ ...current, [name]: undefined, form: undefined }))
     }
   }
@@ -132,7 +136,7 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
   async function submit(event) {
     event.preventDefault()
     if (lock.current || !ready || pendingLocks.has(key) || adminOwner() !== owner ||
-      (invoice && hasInvoiceMarker(owner))) return
+      readRecovery(key)) return
 
     const { errors: fields, body } = invoice ? invoiceInput(values) : feeInput(values, mode, record)
     if (invoice) {
@@ -157,27 +161,41 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
     dialogRead.current = controller
     let dispatched = false
     try {
+      const prior = invoice ? await invoicesForSubmission(body, controller.signal)
+        : mode === 'create' ? await feesForSubmission(attempt, controller.signal) : []
+      if (controller.signal.aborted || pendingLocks.get(key) !== attempt || adminOwner() !== owner) return
+      attempt.knownIds = new Set(prior.map((row) => row._id))
       if (invoice) {
-        const prior = await invoicesForSubmission(body, controller.signal)
-        if (controller.signal.aborted || pendingLocks.get(key) !== attempt) return
-        attempt.knownIds = new Set(prior.map((row) => row._id))
-        try {
-          globalThis.sessionStorage.setItem(storageKey(owner), '1')
-        } catch {
-          throw new Error('Invoice submission is unavailable because this tab cannot retain a review marker.')
+        const matches = invoiceCandidates(prior, { ...attempt, knownIds: new Set() })
+        const fingerprint = (rows) => JSON.stringify(rows.map(({ _id, archived, paid }) => [_id, archived, paid]).sort())
+        if (fingerprint(matches) !== fingerprint(duplicateRows) || (matches.length && !repeat)) {
+          setDuplicateRows(matches)
+          setRepeat(false)
+          publish(key, null)
+          return
         }
+      }
+      try { persistRecovery(key, attempt) } catch {
+        throw new Error('Submission is unavailable because this tab cannot retain review evidence.')
       }
       dispatched = true
       const row = invoice ? await writeInvoice(body) : await writeFee(mode, record, body)
       if (pendingLocks.get(key) !== attempt) return
-      if (invoice) globalThis.sessionStorage.removeItem(storageKey(owner))
+      clearRecovery(key)
       publish(key, null)
       if (!controller.signal.aborted) onConfirmed(invoice ? 'Invoice issued for ' + formatInr(row.amountPaise) + '.'
         : mode === 'archive' ? 'Fee structure archived.' : mode === 'edit' ? 'Fee structure updated.' : 'Fee structure created.')
     } catch (failure) {
       if (pendingLocks.get(key) !== attempt) return
       if (!dispatched || failure.definitive) {
-        if (invoice && dispatched) globalThis.sessionStorage.removeItem(storageKey(owner))
+        if (!dispatched && invoice) { setDuplicateRows([]); setRepeat(false) }
+        if (dispatched) {
+          try { clearRecovery(key) } catch {
+            publish(key, readRecovery(key))
+            if (!controller.signal.aborted) onClose()
+            return
+          }
+        }
         publish(key, null)
         if (!controller.signal.aborted) {
           const { amountPaise, reason, head, sessionId, classId, studentId, feeId, dueDate } = failure.fieldErrors ?? {}
@@ -185,7 +203,7 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
           setError(failure)
         }
       } else {
-        publish(key, { ...attempt, status: 'uncertain' })
+        publish(key, readRecovery(key) ?? { status: 'invalid' })
         if (!controller.signal.aborted) onClose()
       }
     } finally {
@@ -204,41 +222,74 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
       {archive && <ArchiveFeeSummary record={record} labels={archiveLabels.data} />}
       {invoice ? <InvoiceFields {...{ references: references.data, fee, eligibility, values, errors, change, busy }} />
         : <FeeFields {...{ mode, references: references.data, values, errors, change, busy }} />}
+      {invoice && duplicateRows.length > 0 && <div className="space-y-2">
+        <p role="alert">Matching invoices already exist. Issue another only if a repeat is intended.</p>
+        <EvidenceRows rows={duplicateRows} />
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" disabled={busy} checked={repeat} onChange={(event) => setRepeat(event.target.checked)} />
+          I intend to issue another matching invoice.
+        </label>
+      </div>}
       <ErrorMessage error={error} />
       {errors.form && <p role="alert">{errors.form}</p>}
       <Button type="submit" variant={mode === 'archive' ? 'destructive' : 'primary'}
-        loading={busy} disabled={busy || (invoice && eligibility.status === 'loading')}>{saveLabels[mode]}</Button>
+        loading={busy} disabled={busy || (invoice && (eligibility.status === 'loading' || (duplicateRows.length > 0 && !repeat)))}>{saveLabels[mode]}</Button>
     </form>}
   </Modal>
 }
 
-export function FinanceActions({ owner, kind, selection, close, refresh, message }) {
-  const invoice = kind === 'invoices'
-  const key = owner + (invoice ? ':invoice' : ':fee')
-  const operation = useSyncExternalStore(listen, () => pendingLocks.get(key))
+function EvidenceRows({ rows }) {
+  return <ul className="list-disc space-y-1 break-all pl-5 text-sm">
+    {rows.map((row) => <li key={row._id}>{row._id} · {row.head} · {formatInr(row.amountPaise)}
+      {row.dueDate ? ' · ' + row.dueDate + (row.paid ? ' · Paid' : ' · Unpaid') : ''}
+      {row.archived ? ' · Archived' : ''}</li>)}
+  </ul>
+}
+
+function FeeEvidence({ record, label }) {
+  return record && <p className="break-all text-sm">{label}: {record.head} · {formatInr(record.amountPaise)}
+    {' · Session '}{record.sessionId}{' · Class '}{record.classId}</p>
+}
+
+function RecoveryReview({ owner, operation, invoice, recoveryKey, refresh }) {
+  const [finding, setFinding] = useState(null)
+  const [reason, setReason] = useState('')
+  const [acknowledged, setAcknowledged] = useState(false)
+  const [resolutionError, setResolutionError] = useState('')
   const [checking, setChecking] = useState(false)
   const check = useRef(null)
   useEffect(() => () => check.current?.abort(), [])
+  const legacy = operation.status === 'legacy'
+  const unavailable = legacy || operation.status === 'invalid'
 
   async function reconcile() {
-    if (check.current || !operation || operation.status !== 'uncertain') return
+    if (check.current || unavailable || adminOwner() !== owner) return
     const controller = new AbortController()
     check.current = controller
     setChecking(true)
+    setFinding(null)
     try {
       const rows = await (invoice ? invoicesForSubmission(operation.body, controller.signal)
         : feesForSubmission(operation, controller.signal))
-      if (controller.signal.aborted || pendingLocks.get(key) !== operation) return
-      if (!invoice && observedFeeChange(rows, operation)) {
-        publish(key, null)
-        refresh('The requested fee state is visible. The original request could not be confirmed.')
+      if (controller.signal.aborted || adminOwner() !== owner) return
+      if (invoice) {
+        setFinding({ message: classifyInvoiceCheck(rows, operation), rows: invoiceCandidates(rows, operation) })
       } else {
-        publish(key, { ...operation, finding: invoice ? classifyInvoiceCheck(rows, operation)
-          : 'The requested fee state was not found. The outcome remains uncertain.' })
+        const current = operation.mode === 'create'
+          ? rows.filter((row) => row.head === operation.body.head && row.sessionId === operation.body.sessionId &&
+            row.classId === operation.body.classId && !row.archived)
+          : rows.filter((row) => row._id === operation.record._id)
+        const matches = current.length === 1 && observedFeeChange(current, operation)
+        const existing = matches && operation.mode === 'create' && operation.knownIds.has(current[0]._id)
+        const message = existing ? 'The matching fee existed before submission.'
+          : matches ? 'The requested fee state is visible.'
+            : current.length ? 'Current fee evidence does not establish the requested state.'
+              : 'No fee record was found.'
+        setFinding({ rows: current, message: message + ' The original request outcome remains unconfirmed.' })
       }
     } catch {
-      if (!controller.signal.aborted && pendingLocks.get(key) === operation) {
-        publish(key, { ...operation, finding: 'The history check failed. The outcome remains uncertain.' })
+      if (!controller.signal.aborted && adminOwner() === owner) {
+        setFinding({ message: 'The history check failed. The outcome remains uncertain.', rows: [] })
       }
     } finally {
       check.current = null
@@ -246,21 +297,65 @@ export function FinanceActions({ owner, kind, selection, close, refresh, message
     }
   }
 
-  const marker = invoice && hasInvoiceMarker(owner)
+  function resolve(event) {
+    event.preventDefault()
+    if (!acknowledged || !isFinanceText(reason) || check.current || adminOwner() !== owner) return
+    try {
+      clearRecovery(recoveryKey)
+      if (readRecovery(recoveryKey)) throw new Error()
+      publish(recoveryKey, null)
+      refresh('Local review resolved. This does not establish the backend outcome.')
+    } catch {
+      setResolutionError('Review storage is unavailable. The submission remains blocked.')
+    }
+  }
+
+  return <section aria-label="Unresolved finance submission" className="space-y-3 break-words">
+    <p role="status">{legacy && 'An earlier invoice submission still needs review. Its original submission details are unavailable.'}
+      {!legacy && (unavailable ? 'Stored review evidence is unavailable or invalid. Review the records before resolving this local block.'
+        : 'The submission outcome is uncertain. Another submission is blocked pending review.')}</p>
+    {!unavailable && <p className="text-sm">{titles[operation.mode]} · {new Date(operation.startedAt).toLocaleString()}</p>}
+    {!unavailable && (invoice ? <p className="break-all text-sm">
+      Student {operation.body.studentId} · Fee {operation.body.feeId} · {operation.fee.head}
+      {' · '}{formatInr(operation.fee.amountPaise)}{' · Due '}{operation.body.dueDate}
+      {' · '}{operation.knownIds.size} prior records
+    </p> : <>
+      {operation.record && <p className="break-all text-sm">Fee ID: {operation.record._id}</p>}
+      <FeeEvidence label="Original" record={operation.record} />
+      {operation.mode === 'archive' ? <p className="text-sm">Requested state: Archived.</p>
+        : <FeeEvidence label="Intended" record={{ ...operation.record, ...operation.body }} />}
+    </>)}
+    {unavailable ? <Button variant="outline" onClick={() => refresh()}>Refresh records</Button>
+      : <Button variant="outline" loading={checking} disabled={checking} onClick={reconcile}>
+        {invoice ? 'Check invoice records' : 'Check fee records'}
+      </Button>}
+    {finding && <>
+      <p role="status">{finding.message}</p>
+      <EvidenceRows rows={finding.rows} />
+    </>}
+    <form className="space-y-2" onSubmit={resolve}>
+      <Input required label="Review reason" maxLength={180} value={reason} onChange={(event) => setReason(event.target.value)} />
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
+        I reviewed the available evidence and understand that resolving this local review does not prove the original outcome.
+      </label>
+      {resolutionError && <p role="alert">{resolutionError}</p>}
+      <Button type="submit" variant="outline" disabled={!acknowledged || !isFinanceText(reason) || checking}>Resolve local review</Button>
+    </form>
+  </section>
+}
+
+export function FinanceActions({ owner, kind, selection, close, refresh, message }) {
+  const invoice = kind === 'invoices'
+  const key = owner + (invoice ? ':invoice' : ':fee')
+  const pending = useSyncExternalStore(listen, () => pendingLocks.get(key))
+  const operation = pending ?? readRecovery(key)
   return <>
     {message && <p role="status">{message}</p>}
     {operation?.status === 'pending' && !selection && <LoadingState label="A finance submission is in progress…" />}
-    {operation?.status === 'uncertain' && <section aria-label="Unresolved finance submission" className="space-y-3">
-      <p role="status">{operation.finding ?? 'The submission outcome is uncertain. Another submission is blocked pending review.'}</p>
-      <Button variant="outline" loading={checking} disabled={checking} onClick={reconcile}>
-        {invoice ? 'Check invoice records' : 'Check fee records'}
-      </Button>
-    </section>}
-    {marker && !operation && <section aria-label="Unresolved finance submission" className="space-y-3">
-      <p role="status">A previous invoice submission requires administrator review. This tab retained the review marker only. Issuing another invoice in this tab is blocked.</p>
-      <Button variant="outline" onClick={() => refresh()}>Refresh invoice records</Button>
-    </section>}
-    {selection && (operation?.status === 'pending' || (!operation && !marker)) &&
+    {operation && operation.status !== 'pending' &&
+      <RecoveryReview owner={owner} operation={operation} invoice={invoice} recoveryKey={key} refresh={refresh} />}
+    {selection && (!operation || operation.status === 'pending') &&
       <FinanceDialog owner={owner} mode={selection.mode} record={selection.record} onClose={close} onConfirmed={(notice) => {
         close()
         refresh(notice)
