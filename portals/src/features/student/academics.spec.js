@@ -184,9 +184,34 @@ test('non-student roles are denied before any student academic read', async ({ p
 
 test('signed-out visitors are redirected before any student academic read', async ({ page }) => {
   const calls = await mockApi(page, {})
-  for (const pageName of ['attendance', 'timetable', 'examinations', 'results']) {
+  for (const pageName of ['attendance', 'timetable', 'examinations', 'results', 'teachers']) {
     await page.goto(`/student/${pageName}`)
     await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
   }
   expect(calls.filter((path) => path.startsWith('/student/'))).toEqual([])
+})
+
+test('student directory handles loading, missing enrollment, empty and populated results', async ({ page }) => {
+  const first = Promise.withResolvers()
+  const allocation = { _id: id(24), sectionId: id(25), teacherId: { _id: id(26), name: 'Science Teacher' }, subjectId }
+  let response = first.promise
+  const calls = await mockApi(page, { '/student/teachers': () => response })
+  await signIn(page)
+  await page.getByRole('link', { name: 'My Teachers' }).click()
+  await expect(page.getByText('Loading my teachers…')).toBeVisible()
+  first.resolve(fail(404, 'NOT_FOUND'))
+  await expect(page.getByRole('alert')).toContainText('current academic enrollment is unavailable')
+  const retry = page.getByRole('button', { name: 'Try again' })
+  response = ok([{ ...allocation, teacherId: {} }])
+  await retry.click()
+  await expect(page.getByRole('alert')).toContainText('unexpected response')
+  response = ok([])
+  await retry.click()
+  await expect(page.getByRole('heading', { name: 'No teachers listed' })).toBeVisible()
+  response = ok([allocation])
+  await page.getByRole('link', { name: 'Dashboard' }).click()
+  await page.getByRole('link', { name: 'My Teachers' }).click()
+  await expect(page.getByRole('heading', { name: 'Science Teacher' })).toBeVisible()
+  await expect(page.getByText('Science', { exact: true })).toBeVisible()
+  expect(calls.filter((path) => path.startsWith('/student/teachers')).every((path) => path === '/student/teachers')).toBe(true)
 })

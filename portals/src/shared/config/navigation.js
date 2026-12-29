@@ -45,7 +45,7 @@ export const navigation = {
   student: section('student', 'Student', [
     attendance, timetable, assignments,
     { path: 'examinations', label: 'Examinations', icon: GraduationCap },
-    results, profile,
+    results, { path: 'teachers', label: 'My Teachers', icon: Users }, profile,
   ]),
   teacher: section('teacher', 'Teacher', [
     { path: 'classes', label: 'My Classes', icon: School },

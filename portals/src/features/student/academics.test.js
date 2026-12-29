@@ -1,10 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { attendanceSummary, parseAttendance, parseExams, parseResults, parseTimetable } from './academicContract.js'
+import { attendanceSummary, parseAttendance, parseExams, parseResults, parseTeachers, parseTimetable } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
 const invalid = { code: 'INVALID_RESPONSE' }
+
+test('teacher directory groups authorized subject allocations and rejects malformed or mixed-section records', () => {
+  const teacherId = { _id: id(4), name: 'Teacher One' }
+  const row = { _id: id(1), sectionId: id(6), teacherId, subjectId: { _id: id(7), name: 'Science' } }
+  assert.deepEqual(parseTeachers([row, { ...row, _id: id(2), subjectId: { _id: id(8), name: 'Maths' } },
+    { ...row, _id: id(3), teacherId: null },
+  ]), [{ id: teacherId._id, name: teacherId.name, subjects: ['Maths', 'Science'] }])
+  assert.deepEqual(parseTeachers([]), [])
+  assert.throws(() => parseTeachers([row, { ...row, _id: id(2), sectionId: id(9) }]), invalid)
+  assert.throws(() => parseTeachers([{ ...row, teacherId: { _id: id(4) } }]), invalid)
+})
 const attendance = (number, status, period = 0) => ({
   _id: id(number), studentId: id(20), date: `2028-02-${10 + number}`, status, period,
 })

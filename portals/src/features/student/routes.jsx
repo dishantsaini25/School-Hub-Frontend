@@ -16,6 +16,7 @@ const pages = {
   timetable: <AcademicsPage kind="timetable" />,
   examinations: <AcademicsPage kind="exams" />,
   results: <AcademicsPage kind="results" />,
+  teachers: <AcademicsPage kind="teachers" />,
 }
 
 export default function StudentRoutes() {
