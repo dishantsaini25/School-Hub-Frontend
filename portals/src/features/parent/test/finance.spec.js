@@ -1,6 +1,6 @@
 import { child, childNames, parentEmails } from '../../../../e2e/fixtures/dashboard-data.js'
 import { expect, mockPassword, mockSuccess, test } from '../../../../e2e/fixtures/mock-api.js'
-import { apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
+import { signOut, apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
 
 const id = (number) => String(number).padStart(24, '0')
 const invoicePath = (studentId) => '/parent/children/' + studentId + '/invoices'
@@ -208,7 +208,7 @@ test('closing a pending receipt aborts it and switching accounts clears payer hi
     const [logout] = await Promise.all([
       page.waitForResponse((response) => response.url() === apiBase + '/auth/logout' &&
         response.request().method() === 'POST'),
-      page.getByRole('button', { name: 'Sign out' }).click(),
+      signOut(page),
     ])
     expect(logout.status()).toBe(200)
     expect(await logout.json()).toMatchObject({ success: true, data: null })

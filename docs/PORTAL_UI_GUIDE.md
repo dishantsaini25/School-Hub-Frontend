@@ -16,7 +16,7 @@ Royal Scholar is the shared light-theme foundation for the four authenticated po
 | `success` / `warning` | `#15803D` / `#B45309` | Confirmations and warnings |
 | `error` / `information` | `#B91C1C` / `#2563EB` | Failures and informational accents |
 
-In `src/index.css`, Tailwind v4 defines the tokens with `@theme`. Use `font-sans` for Inter with a system fallback. The portal does not download a typeface. Use 28–32 px for page headings, 18–20 px for sections, 14–16 px for body text, and 12–14 px for supporting text. Favor spacing of 4, 8, 12, 16, 24, 32, or 48 px. Use `rounded-card` (12 px), `rounded-control` (8 px), and restrained `shadow-sm` on surfaces. Controls target 44 px on mobile. Allow wrapping in feature layouts, use `min-w-0` on flex or grid children containing tables, and retain the existing portal sidebar behavior at the `md` breakpoint (768 px). Use the theme focus outline and both text and color for semantic feedback.
+In `src/index.css`, Tailwind v4 defines the tokens with `@theme`. Use `font-sans` for Inter with a system fallback. The portal does not download a typeface. Use 24–30 px for page headings, 18–20 px for sections, 14–16 px for body text, 13–14 px for tables, and 12–14 px for supporting text. Favor spacing of 4, 8, 12, 16, 24, 32, or 48 px. Use `rounded-card` (12 px), `rounded-control` (8 px), and restrained `shadow-sm` on surfaces. Controls target 44 px on mobile. Allow wrapping in feature layouts, use `min-w-0` on flex or grid children containing tables, and use the shared portal sidebar at the `md` breakpoint (768 px). Use the theme focus outline and both text and color for semantic feedback.
 
 ## Imports and component contracts
 
@@ -30,7 +30,7 @@ The reusable control exports are in `src/shared/components/ui/index.js`. Import 
 | `Modal` | Control with `open` and `onClose`. Supply `title`, optional `description`, body children, optional `footer`, and optional stable `initialFocusRef`. `dismissOnEscape` and `dismissOnBackdrop` default to `true`. The close button always requests closure. |
 | `ToastProvider` + `useToast()` | Wrap the feature area once. The hook exposes `notify({ variant, message, duration })`, which returns an ID, and `dismiss(id)`. Variants are `info` (default), `success`, `warning`, and `error`. Duration is in milliseconds, defaults to 5000, and `null` persists until dismissed or evicted. At most four notifications are visible. |
 | `DataTable` | Pass `caption`, `columns`, and `rows`. Columns take `{ key, header, render?, rowHeader? }`. The default `getRowId` is `row => row.id`. Optional `renderActions(row)`, `loading` (default false), `emptyTitle`, and `emptyDescription` customize output. |
-| `Pagination` | Pass `pagination={{ page, limit, total, totalPages }}` from the backend plus `onPageChange`. Adding `onPageSizeChange` shows the page-size control. Its default sizes are 10, 20, and 50, plus the currently selected limit. Provide an optional navigation `label` when there are several paginators. |
+| `Pagination` | Pass `pagination={{ page, limit, total, totalPages }}` from the backend plus `onPageChange`. Adding `onPageSizeChange` shows the page-size control. Its default sizes are 10, 20, and 50, plus the currently selected limit. Provide an optional navigation `label` when there are several paginators. Enable `showPageJump` for lists where direct entry helps. |
 | `DashboardCard` | Supply `title` and `value`. Optional `icon`, `description`, and `loading` (default false). Loading displays a status in place of the value. |
 | `LoadingState` | `label` defaults to “Loading…” and `page` defaults to false. Set `page` for centered page-level feedback. |
 | `ErrorState` | Optional `title` (defaults to “Unable to load”), safe `message`, `onRetry`, and `retryLabel` (defaults to “Try again”). Supply feature-written copy. |
@@ -99,3 +99,82 @@ Use `ToastProvider` around a feature or layout boundary that owns the notices. C
 ## Development showcase
 
 From `portals/`, run `npm run dev` and open [the shared UI showcase](http://localhost:5173/__dev/ui). The route uses synthetic display data and has no authentication startup or API requests. Vite removes its route, JavaScript, and showcase stylesheet from the production build.
+
+## Day 12 shared navigation
+
+The desktop sidebar reserves 248 px when pinned open and 68 px when pinned
+closed. The boundary arrow changes the persisted preference. Mouse hover or
+focus on a navigation link previews the full grouped sidebar over the main
+content. Escape, route selection, or leaving the preview returns it to the
+collapsed width. Below 768 px the navigation uses a modal drawer. Dismiss it
+with Escape, its close button, the backdrop, or a route link. The header
+account disclosure exposes Change password and Sign out and displays the
+signed-in name and role. Keep each role's existing destinations in
+`src/shared/config/navigation.js`. The shell owns navigation and authentication
+interactions.
+
+## Adoption for S2, S3 and S4
+
+Import these components from `src/shared/components/ui/index.js` using the
+relative path from your feature. Admin Accounts demonstrates route pills,
+compact row actions, and direct page navigation.
+
+| Component | Props |
+|---|---|
+| `RoutePills` | `label` names the navigation landmark. `links` is an array of `{ to, label, end? }`. `end` defaults to true. |
+| `RowActions` | `subject` identifies the row. Supply two or three frequent `primary` actions and optional `secondary` actions. Each is `{ label, ariaLabel?, icon, onAction, disabled?, pending? }`. `onAction(trigger)` receives the visible button that should regain focus after a feature-owned dialog. `ariaLabel` defaults to “label for subject”. |
+| `SearchableSelect` | Supply `label, value, onChange(value, option), search, onSearchChange(search), options`. Options are `{ value, label, disabled? }` with unique values. Optional `selectedOption` holds the full selected option when it leaves the results. Other optional props are `loading`, `error` (message), `emptyMessage` and `disabled`. |
+| `Pagination` | Existing props and callback stay in place. `showPageJump` defaults to false. The controls include first, previous, a window of up to three numbered pages, next, and last. |
+
+```jsx
+<RoutePills label="Account management" links={[
+  { to: '/admin/users', label: 'Accounts' },
+  { to: '/admin/parent-links', label: 'Parent links' },
+]} />
+
+<DataTable caption="Students" columns={columns} rows={rows}
+  getRowId={(row) => row._id}
+  renderActions={(row) => <RowActions subject={row.name}
+    primary={[
+      { label: 'View details', icon: Eye, onAction: (trigger) => openDetails(row, trigger) },
+      { label: 'Edit', icon: Pencil, onAction: (trigger) => openEditor(row, trigger) },
+    ]}
+    secondary={[
+      { label: 'Archive', icon: Archive, onAction: (trigger) => confirmArchive(row, trigger) },
+    ]} />}
+/>
+
+<Pagination pagination={result.pagination} onPageChange={setPage} showPageJump />
+
+<SearchableSelect label="Student" value={student?.value} selectedOption={student}
+  search={query} onSearchChange={setQuery} options={results}
+  loading={pending} error={errorMessage}
+  onChange={(_, option) => setStudent(option)} />
+```
+
+Migrate flex rows of action buttons through `DataTable.renderActions`. Keep
+stable row IDs, semantic headers, and the table's labeled, focusable scroll
+region. The action buttons have row-specific accessible names. The overflow
+uses a native popover so it can escape the table's scroll container. Enter or
+Space opens it, arrow keys move among enabled actions, and Escape restores
+focus. Preserve confirmation dialogs and use the trigger passed to
+`onAction` for dialog focus restoration or provide a fallback if the row
+was removed.
+
+Use route pills for destinations. They wrap at narrow widths and expose the
+active link as the current page. Keep native `Select` for short static lists.
+The searchable selector uses an editable combobox with Arrow Up/Down,
+Enter, Escape, pointer selection, and a persistent selected label. Features
+own remote lookups, debouncing, cancellation, stale-response protection,
+cached selection labels, validation, and mutation confirmation.
+
+Allow the paginator to wrap and keep API values, callback behavior, and
+filter resets in the owning feature. Invalid jump input stays local and
+never calls the consumer. Leave motion opt-in with `motion-safe:`, retain
+visible focus styles, and check the shell at 320, 375, 768, and 1440 px.
+
+Pagination retains the server's total and limits navigation to the backend's
+first 10,000 pages. A notice prompts users to refine the query when more
+results exist. Row-action tooltips remain visible when the pointer moves from
+the action onto its label. Escape dismisses the label and keeps focus on the
+action.

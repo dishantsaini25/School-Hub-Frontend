@@ -114,6 +114,21 @@ test('pagination uses backend totals and correctly disables controls at both bou
   assert.match(empty, /aria-label="Next page"[^>]*disabled=""/)
 })
 
+test('pagination retains server totals without exposing page numbers past the backend ceiling', () => {
+  for (const page of [10000, 11000, -1, 1.5]) {
+    const result = render(Pagination, {
+      showPageJump: true,
+      pagination: { page, limit: 25, total: 250050, totalPages: 10002 },
+      onPageChange() { assert.fail('rendering must not navigate') },
+    })
+    assert.match(result, /250050 items/)
+    assert.match(result, /Only the first 10,000 pages are available/)
+    assert.doesNotMatch(result, /aria-label="Page 1000[12]"/)
+    if (page === 10000) assert.match(result, /aria-label="Next page"[^>]*disabled=""/)
+    else assert.match(result, /Current page unavailable/)
+  }
+})
+
 test('dashboard cards and content states have separate loading, empty and safe failure output', () => {
   assert.match(render(DashboardCard, { title: 'Classes', value: 0, description: 'Assigned classes.' }), />0<\/p>/)
   const loading = render(DashboardCard, { title: 'Classes', value: 99, loading: true })

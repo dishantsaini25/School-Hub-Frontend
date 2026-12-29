@@ -1,5 +1,5 @@
 import { expect, mockPassword, test } from './fixtures/mock-api.js'
-import { apiBase, dashboardHeading, fillLogin, logIn, roles, signInButton } from './helpers/portal.js'
+import { accountOptions, signOut, apiBase, dashboardHeading, fillLogin, logIn, roles, signInButton } from './helpers/portal.js'
 
 const replacement = 'synthetic-new-password'
 const passwordPath = '/auth/password'
@@ -8,6 +8,7 @@ const marker = (page) => page.evaluate(() => localStorage.getItem('schoolhub.por
 async function openPasswordDialog(page, role) {
   await logIn(page, role + '@school.test', mockPassword)
   await expect(dashboardHeading(page, role)).toBeVisible()
+  await accountOptions(page).click()
   await page.getByRole('button', { name: 'Change password', exact: true }).click()
   return page.getByRole('dialog', { name: 'Change password' })
 }
@@ -28,7 +29,7 @@ test('initial restoration rejection and successful logout both leave a clean for
   await expect(page.getByRole('alert')).toHaveCount(0)
   await logIn(page, 'admin@school.test', mockPassword)
   await expect(dashboardHeading(page, 'admin')).toBeVisible()
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signOut(page)
   await expect(signInButton(page)).toBeEnabled()
   await expect(page.getByRole('alert')).toHaveCount(0)
   await expect.poll(() => mock.count('/auth/logout')).toBe(1)
@@ -99,7 +100,7 @@ test('unconfirmed logout is visibly distinct from successful logout', async ({ p
   mock.fail.logout = true
   await logIn(page, 'admin@school.test', mockPassword)
   await expect(dashboardHeading(page, 'admin')).toBeVisible()
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signOut(page)
   await expect(page.getByRole('alert')).toHaveText('Signed out on this tab. The server did not confirm sign-out.')
   expect(mock.count('/auth/logout')).toBe(1)
 })
@@ -112,6 +113,7 @@ for (const role of roles) {
     await fillPassword(dialog)
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toHaveCount(0)
+    await accountOptions(page).click()
     await page.getByRole('button', { name: 'Change password', exact: true }).click()
     for (const field of ['Current password', 'New password', 'Confirm new password'])
       await expect(dialog.getByLabel(new RegExp('^' + field))).toHaveValue('')
@@ -207,4 +209,16 @@ test('an uncertain password change requires recovery and never tries either cred
   expect(mock.count('/auth/login')).toBe(1)
   expect(mock.count('/auth/refresh')).toBe(1)
   expect(mock.count(passwordPath)).toBe(1)
+})
+
+test('account disclosure supports keyboard dismissal and restores focus', async ({ page }) => {
+  await logIn(page, 'admin@school.test', mockPassword)
+  const trigger = accountOptions(page)
+  await trigger.press('Enter')
+  await trigger.press('Tab')
+  const action = page.getByRole('button', { name: 'Change password', exact: true })
+  await expect(action).toBeFocused()
+  await action.press('Escape')
+  await expect(action).toBeHidden()
+  await expect(trigger).toBeFocused()
 })

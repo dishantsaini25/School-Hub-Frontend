@@ -1,6 +1,6 @@
 import { child, childNames, parentEmails, publishedResult } from './fixtures/dashboard-data.js'
 import { expect, mockFailure, mockPassword, mockSuccess, test } from './fixtures/mock-api.js'
-import { apiBase, dashboardHeading, logIn, signInButton } from './helpers/portal.js'
+import { signOut, apiBase, dashboardHeading, logIn, signInButton } from './helpers/portal.js'
 
 const children = '/parent/children'
 const path = (id) => children + '/' + id + '/dashboard'
@@ -196,7 +196,7 @@ for (const [scenario, email] of [['account change', parentEmails.other], ['same-
     await selector(page).selectOption(child.b)
     await oldB.started
     const cancelled = cancelOn(page, path(child.b))
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await signOut(page)
     await cancelled
     await expect(signInButton(page)).toBeEnabled()
     await expect(selector(page)).toHaveCount(0)

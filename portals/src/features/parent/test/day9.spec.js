@@ -1,6 +1,6 @@
 import { child, childNames, parentEmails, publishedResult } from '../../../../e2e/fixtures/dashboard-data.js'
 import { expect, mockPassword, test } from '../../../../e2e/fixtures/mock-api.js'
-import { apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
+import { signOut, apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
 
 const childPath = /^\/parent\/children\/([a-f0-9]{24})\/(leaves|progress|assignments)$/
 const selector = (page) => page.getByRole('combobox', { name: 'Select child' })
@@ -338,7 +338,7 @@ test('signing out aborts leave submission and the next parent sees only their ow
     const aborted = page.waitForEvent('requestfailed', {
       predicate: (request) => request.method() === 'POST' && request.url().endsWith('/' + child.a + '/leaves'),
     })
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await signOut(page)
     expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
     await open(page, 'Leave Requests', parentEmails.other, child.unrelated)
     await expect(page.getByRole('row', { name: /Other parent request.*Approved/ })).toBeVisible()
@@ -380,7 +380,7 @@ test('sign-out cancels an uncertain history recheck and clears it for the next p
     const aborted = page.waitForEvent('requestfailed', {
       predicate: (request) => request.method() === 'GET' && request.url().endsWith('/' + child.a + '/leaves'),
     })
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await signOut(page)
     expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
     gate.release()
     await gate.settled.promise

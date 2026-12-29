@@ -1,4 +1,4 @@
-import { apiBase, dashboardHeading, logIn } from '../../../../e2e/helpers/portal.js'
+import { signOut, apiBase, dashboardHeading, logIn } from '../../../../e2e/helpers/portal.js'
 import { mockPassword } from '../../../../e2e/fixtures/mock-api.js'
 import { workflowFixtures as f, workflowFailure, workflowSuccess } from './response-fixtures.js'
 import { test, expect, fixtureScope, openWorkflow, expectNoPageOverflow } from './workflow-mock.js'
@@ -683,7 +683,7 @@ test('signing in as another teacher cannot inherit the previous batch or its ack
   await expect(save(page)).toBeEnabled()
   await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' && response.url() === apiBase + '/auth/logout' && response.status() === 200),
-    page.getByRole('button', { name: 'Sign out', exact: true }).click(),
+    signOut(page),
   ])
   await logIn(page, 'teacher2@school.test', mockPassword)
   await expect(dashboardHeading(page, 'teacher')).toBeVisible()

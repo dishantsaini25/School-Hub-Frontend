@@ -1,4 +1,4 @@
-import { apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
+import { signOut, apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
 import { adminDashboard, expect, mockPassword, test } from '../../../../e2e/fixtures/mock-api.js'
 
 const id = (value) => value.toString(16).padStart(24, '0')
@@ -307,7 +307,7 @@ test('an unresolved invoice review is isolated per admin account in the same tab
   await expect(page.getByRole('button', { name: 'Check invoice records' })).toBeVisible()
   await expect(issue).toBeDisabled()
 
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signOut(page)
   await expect(page).toHaveURL(/\/login$/)
   await logIn(page, email, password)
   await page.getByRole('link', { name: 'Fees and admissions' }).click()
@@ -316,7 +316,7 @@ test('an unresolved invoice review is isolated per admin account in the same tab
   await expect(page.getByRole('region', { name: 'Unresolved finance submission' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Check invoice records' })).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Sign out' }).click()
+  await signOut(page)
   await expect(page).toHaveURL(/\/login$/)
   await logIn(page, 'admin@school.test', mockPassword)
   await page.getByRole('link', { name: 'Fees and admissions' }).click()

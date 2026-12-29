@@ -1,6 +1,6 @@
 import process from 'node:process'
 import { expect, test as base } from '@playwright/test'
-import { createLiveNetworkGuard, dashboardHeading, liveAddresses, liveChromiumArgs, logIn, roles, signInButton } from '../helpers/portal.js'
+import { signOut as chooseSignOut, createLiveNetworkGuard, dashboardHeading, liveAddresses, liveChromiumArgs, logIn, roles, signInButton } from '../helpers/portal.js'
 
 const addresses = liveAddresses(process.env.SCHOOLHUB_LIVE_VERIFIED_API_BASE)
 const { apiBase } = addresses
@@ -49,7 +49,7 @@ async function signIn(page, role) {
 async function signOut(page) {
   const [response] = await Promise.all([
     specificResponse(page, '/auth/logout', 'POST'),
-    page.getByRole('button', { name: 'Sign out' }).click(),
+    chooseSignOut(page),
   ])
   expect(response.status()).toBe(200)
   await expect(signInButton(page)).toBeEnabled()

@@ -1,27 +1,38 @@
-import { PanelLeftClose, PanelLeftOpen, X } from 'lucide-react'
-import { useEffect, useEffectEvent, useRef } from 'react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
+import { navigationGroups } from '../../config/navigation.js'
 
 function NavigationLink({ to, label, icon: Icon, collapsed, onNavigate }) {
   return (
     <NavLink
       end to={to} onClick={onNavigate} aria-label={label}
-      className={({ isActive }) => `group/route relative flex min-h-11 items-center rounded-lg text-sm font-medium ${
+      className={({ isActive }) => `relative flex min-h-11 items-center rounded-lg text-sm font-medium ${
         collapsed ? 'justify-center' : 'gap-3 px-3'
       } ${isActive ? 'bg-scholar-teal text-porcelain' : 'hover:bg-ivory-mist'}`}
     >
       <Icon aria-hidden="true" className="size-5 shrink-0" />
-      {collapsed ? (
-        <span aria-hidden="true" className="pointer-events-none invisible absolute left-full z-10 ml-2 w-max max-w-[12rem] rounded-lg bg-royal-midnight px-3 py-2 text-porcelain group-hover/route:visible group-focus-visible/route:visible">
-          {label}
-        </span>
-      ) : <span>{label}</span>}
+      {!collapsed && <span>{label}</span>}
     </NavLink>
   )
 }
 
+function NavigationGroups({ section, collapsed, onNavigate }) {
+  return navigationGroups(section).map(({ label, links }) => (
+    <div key={label} className="space-y-0.5 border-b border-silver-linen pb-2 last:border-0">
+      {!collapsed && <p className="px-3 pt-2 text-xs font-semibold text-accessible-muted">{label}</p>}
+      {links.map((link) => <NavigationLink key={link.to} {...link} collapsed={collapsed} onNavigate={onNavigate} />)}
+    </div>
+  ))
+}
+
 export default function Sidebar({ section, open, collapsed, onDismiss, onToggleCollapse }) {
+  const [preview, setPreview] = useState(false)
+  const hovered = useRef(false)
+  const focused = useRef(false)
+  const expanded = !collapsed || preview
   const drawerRef = useRef(null)
+  const closeRef = useRef(null)
   const collapseRef = useRef(null)
   const focusDesktop = useRef(false)
   const dismissOnDesktop = useEffectEvent(() => {
@@ -42,7 +53,10 @@ export default function Sidebar({ section, open, collapsed, onDismiss, onToggleC
 
   useEffect(() => {
     const drawer = drawerRef.current
-    if (open && !drawer.open) drawer.showModal()
+    if (open && !drawer.open) {
+      drawer.showModal()
+      closeRef.current.focus()
+    }
     if (!open && drawer.open) {
       drawer.close()
       if (focusDesktop.current) {
@@ -54,25 +68,43 @@ export default function Sidebar({ section, open, collapsed, onDismiss, onToggleC
 
   return (
     <>
-      <aside className={`hidden border-r border-silver-linen bg-porcelain md:block ${collapsed ? 'p-2' : 'p-4'}`}>
-        <button
-          ref={collapseRef}
-          className={`mb-4 flex min-h-11 min-w-11 items-center rounded-lg text-sm font-medium hover:bg-ivory-mist ${
-            collapsed ? 'w-full justify-center' : 'gap-3 px-3'
-          }`}
-          type="button" onClick={onToggleCollapse}
-          aria-controls="portal-desktop-navigation" aria-expanded={!collapsed}
-          aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-        >
-          {collapsed ? <PanelLeftOpen aria-hidden="true" className="size-5" /> : (
-            <><PanelLeftClose aria-hidden="true" className="size-5" /><span>Collapse sidebar</span></>
-          )}
-        </button>
-        <nav id="portal-desktop-navigation" className="space-y-1" aria-label={`${section.label} navigation`}>
-          {section.links.map((link) => (
-            <NavigationLink key={link.to} {...link} collapsed={collapsed} />
-          ))}
-        </nav>
+      <aside className="relative hidden border-r border-silver-linen bg-porcelain md:block">
+        <div className={`absolute inset-y-0 left-0 z-20 flex flex-col border-r border-silver-linen bg-porcelain ${expanded ? 'w-[15.5rem] p-3' : 'w-[4.25rem] p-2'} ${collapsed && preview ? 'shadow-md' : ''}`}
+          onPointerEnter={(event) => {
+            hovered.current = event.pointerType === 'mouse'
+            if (collapsed && hovered.current) setPreview(true)
+          }}
+          onPointerLeave={() => { hovered.current = false; if (!focused.current) setPreview(false) }}
+          onFocus={(event) => {
+            if (event.target !== collapseRef.current && event.target.matches(':focus-visible')) {
+              focused.current = true
+              if (collapsed) setPreview(true)
+            }
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+              focused.current = false
+              if (!hovered.current) setPreview(false)
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && collapsed && preview) {
+              event.stopPropagation()
+              setPreview(false)
+              collapseRef.current.focus()
+            }
+          }}>
+          <button ref={collapseRef} type="button" onClick={() => { setPreview(false); onToggleCollapse() }}
+            aria-controls="portal-desktop-navigation" aria-expanded={expanded}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="absolute top-[min(45dvh,50%)] -right-4 z-10 grid size-8 place-items-center rounded-full border border-silver-linen bg-porcelain text-royal-midnight shadow-sm hover:bg-ivory-mist focus-visible:z-20">
+            {collapsed ? <ChevronRight aria-hidden="true" className="size-4" /> : <ChevronLeft aria-hidden="true" className="size-4" />}
+          </button>
+          <nav id="portal-desktop-navigation" className="min-h-0 flex-1 space-y-2 overflow-y-auto p-1"
+            aria-label={`${section.label} navigation`}>
+            <NavigationGroups section={section} collapsed={!expanded} onNavigate={() => setPreview(false)} />
+          </nav>
+        </div>
       </aside>
       <dialog
         ref={drawerRef} id="portal-mobile-navigation" aria-labelledby="portal-mobile-title"
@@ -87,16 +119,14 @@ export default function Sidebar({ section, open, collapsed, onDismiss, onToggleC
           <div className="mb-4 flex items-center justify-between gap-2">
             <h2 id="portal-mobile-title" className="font-semibold">Navigation</h2>
             <button
-              type="button" aria-label="Close navigation" onClick={onDismiss}
+              ref={closeRef} type="button" aria-label="Close navigation" onClick={onDismiss}
               className="grid min-h-11 min-w-11 place-items-center rounded-lg hover:bg-ivory-mist"
             >
               <X aria-hidden="true" className="size-5" />
             </button>
           </div>
           <nav className="space-y-1" aria-label={`${section.label} mobile navigation`}>
-            {section.links.map((link) => (
-              <NavigationLink key={link.to} {...link} onNavigate={onDismiss} />
-            ))}
+            <NavigationGroups section={section} onNavigate={onDismiss} />
           </nav>
         </div>
       </dialog>

@@ -128,16 +128,16 @@ test('the desktop rail keeps a named active link and a focus-visible tooltip whe
   const lifecycle = { store, effects: [] }
   const expanded = await render('/student/dashboard', undefined, undefined, lifecycle)
   assert.match(expanded, /aria-label="Collapse sidebar"/)
-  assert.match(expanded, /md:grid-cols-\[15rem_minmax\(0,1fr\)\]/)
+  assert.match(expanded, /md:grid-cols-\[15\.5rem_minmax\(0,1fr\)\]/)
 
   store.dispatch(sidebarCollapseChanged(true))
   const collapsed = await render('/student/dashboard', undefined, undefined, lifecycle)
   const desktopNavigation = collapsed.match(/<nav id="portal-desktop-navigation"[\s\S]*?<\/nav>/)?.[0]
   assert.ok(desktopNavigation)
   assert.match(collapsed, /aria-label="Expand sidebar"/)
-  assert.match(collapsed, /md:grid-cols-\[4rem_minmax\(0,1fr\)\]/)
+  assert.match(collapsed, /md:grid-cols-\[4\.25rem_minmax\(0,1fr\)\]/)
   assert.match(desktopNavigation, /aria-label="Dashboard"[^>]*aria-current="page"/)
-  assert.match(desktopNavigation, /group-focus-visible\/route:visible/)
+  assert.doesNotMatch(desktopNavigation, />Dashboard<\//)
   assert.match(collapsed, /<dialog id="portal-mobile-navigation"/)
   assert.match(collapsed, /aria-label="Close navigation"/)
 })
