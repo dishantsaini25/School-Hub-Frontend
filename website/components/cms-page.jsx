@@ -24,7 +24,11 @@ export async function CmsPage({ name }) {
           <ContentState>{result.kind === 'missing' ? 'The school has not published this information yet.' :
             'This information is temporarily unavailable. Please try again later.'}</ContentState>}
         <aside className="article-aside" aria-label="Continue exploring">
-          <Action href={page.action[0]} variant={name === 'admissions' ? 'gold' : 'secondary'}>{page.action[1]}</Action>
+          {name === 'admissions' ? <div className="form-actions">
+            <Action href="/admissions/apply" variant="gold">Apply Now</Action>
+            <Action href="/admissions/track" variant="secondary">Track Application</Action>
+            <Action href={page.action[0]} variant="secondary">{page.action[1]}</Action>
+          </div> : <Action href={page.action[0]} variant="secondary">{page.action[1]}</Action>}
         </aside>
       </section>
       {name !== 'admissions' && <ClosingCall />}
