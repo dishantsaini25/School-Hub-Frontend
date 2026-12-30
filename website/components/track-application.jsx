@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { ApplicantCheckout } from './applicant-checkout.jsx'
 import { Action } from './editorial.jsx'
 import {
   applicationIdFormat, applicationStatuses, applicationTokenFormat, readApplicationStatus,
@@ -9,7 +10,6 @@ import {
 const subscribe = () => () => {}
 const browserSnapshot = () => true
 const serverSnapshot = () => false
-const money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })
 const messages = {
   invalid: 'Check the highlighted fields.',
   denied: 'We could not find an application with those tracking details. Check both entries and try again.',
@@ -27,15 +27,20 @@ function Field({ name, label, error, ...attributes }) {
   </div>
 }
 
-export function TrackApplication() {
+export function TrackApplication({ checkoutAdapter } = {}) {
   const [state, setState] = useState({ kind: 'idle' })
   const request = useRef(null)
+  const authorization = useRef(null)
+  const attempts = useRef(new Set())
+  const checkoutKey = useRef(0)
   const interactive = useSyncExternalStore(subscribe, browserSnapshot, serverSnapshot)
   const pending = state.kind === 'loading'
 
   function cancelLookup() {
     request.current?.abort()
     request.current = null
+    authorization.current?.abort()
+    authorization.current = null
   }
 
   useEffect(() => cancelLookup, [])
@@ -56,13 +61,17 @@ export function TrackApplication() {
       form.elements[invalid].focus()
       return
     }
+    cancelLookup()
     const lookup = new AbortController()
     request.current = lookup
     setState({ kind: 'loading' })
     const result = await readApplicationStatus({ reference, statusToken }, { signal: lookup.signal })
     if (request.current !== lookup) return
     request.current = null
-    setState(result)
+    if (result.kind === 'ok') {
+      authorization.current = lookup
+      setState({ ...result, checkoutKey: ++checkoutKey.current, checkout: { credentials: { reference, statusToken }, signal: lookup.signal, attempts: attempts.current } })
+    } else setState(result)
   }
 
   return <div className="container section admissions-content">
@@ -85,10 +94,7 @@ export function TrackApplication() {
       <p role="status">{pending ? 'Checking application status…' : state.kind === 'ok'
         ? `Application status: ${applicationStatuses[state.data.status]}` : ''}</p>
       <p role="alert" className="form-error">{messages[state.kind]}</p>
-      {state.kind === 'ok' && state.data.invoice && <dl className="admissions-details">
-        <div><dt>Admission fee</dt><dd>{money.format(state.data.invoice.amountPaise / 100)}</dd></div>
-        <div><dt>Payment status</dt><dd>{state.data.invoice.paid ? 'Paid' : 'Unpaid'}</dd></div>
-      </dl>}
+      {state.kind === 'ok' && <ApplicantCheckout key={state.checkoutKey} snapshot={state.data} {...state.checkout} adapter={checkoutAdapter} />}
     </div>
     <div className="form-actions">
       <Action href="/contact#enquiry" variant="secondary">Contact the School</Action>

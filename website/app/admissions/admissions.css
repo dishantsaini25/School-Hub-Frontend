@@ -24,3 +24,16 @@
 .admissions-content .admissions-details dd {
   overflow-wrap: anywhere;
 }
+
+.applicant-checkout {
+  display: grid;
+  gap: .65rem;
+  margin-block: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--color-silver-linen);
+  border-radius: .55rem;
+  background: var(--color-porcelain);
+}
+
+.applicant-checkout h3 { font-size: 1.15rem; }
+.applicant-checkout .admissions-details { margin-block: .25rem; }
