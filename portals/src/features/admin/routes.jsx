@@ -1,3 +1,4 @@
+import { lazy } from 'react'
 import { Link, Route, Routes } from 'react-router-dom'
 import AdminLayout from '../../layouts/AdminLayout.jsx'
 import NotFoundPage from '../../shared/components/common/NotFoundPage.jsx'
@@ -9,6 +10,9 @@ import CmsAdminPage from './cms/CmsAdminPage.jsx'
 import AuditLogPage from './cms/AuditLogPage.jsx'
 import OperationalRecordsPage from './workflows/OperationalRecordsPage.jsx'
 import EnquiriesPage from './enquiries/EnquiriesPage.jsx'
+
+const AnnouncementsPage = lazy(() => import('./announcements/AnnouncementsPage.jsx'))
+const KnowledgePage = lazy(() => import('./knowledge/KnowledgePage.jsx'))
 
 function AdminDashboard() {
   return <>
@@ -30,6 +34,8 @@ export default function AdminRoutes() {
         <Route path="users" element={<AccountsPage />} />
         <Route path="parent-links" element={<ParentLinksPage />} />
         <Route path="enquiries" element={<EnquiriesPage />} />
+        <Route path="announcements" element={<AnnouncementsPage />} />
+        <Route path="knowledge" element={<KnowledgePage />} />
         <Route path="cms/:kind" element={<CmsAdminPage />} />
         <Route path="audit-logs" element={<AuditLogPage />} />
         <Route path="workflows/:kind" element={<OperationalRecordsPage />} />

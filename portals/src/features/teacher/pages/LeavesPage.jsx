@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { Button, Input, Modal } from '../../../shared/components/ui/index.js'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
@@ -15,6 +15,7 @@ function LeaveRequests({ actorId }) {
   const [decision, setDecision] = useState(null)
   const [note, setNote] = useState('')
   const [invalid, setInvalid] = useState(false)
+  const remarksInput = useRef(null)
   const ready = leaves.status === 'ready'
   const currentLeaves = ready ? leaves.data : null
   const readIdentities = useCallback((signal) => readLeaveStudentIdentities(currentLeaves, signal), [currentLeaves])
@@ -39,9 +40,11 @@ function LeaveRequests({ actorId }) {
     setNote('')
   }
 
-  return <section className="space-y-4">
-    <h1 className="text-3xl font-semibold">Leave Requests</h1>
-    <p>Pending requests for students in your current class-teacher sections.</p>
+  return <section className="min-w-0 max-w-5xl space-y-4">
+    <header className="space-y-2">
+      <h1 className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Leave Requests</h1>
+      <p className="text-sm text-accessible-muted">Pending requests for students in your current class-teacher sections.</p>
+    </header>
     {leaves.status === 'loading' && <LoadingState label="Loading leave requests…" />}
     {leaves.status === 'error' && <WorkflowReadError resource="leave requests" read={leaves} />}
     {ready && !rows.length && <EmptyState title="No pending leave requests" description="Eligible pending requests will appear here." />}
@@ -52,12 +55,12 @@ function LeaveRequests({ actorId }) {
     </p>)}
     {ready && (rows.length > 0 || Object.values(action.outcomes).some(({ kind }) => kind === 'uncertain')) &&
       <Button variant="outline" disabled={Boolean(action.pending)} onClick={leaves.retry}>Refresh leave requests</Button>}
-    <ul className="space-y-3">
+    <ul aria-label="Pending leave requests" className="space-y-3">
       {rows.map((row) => {
         const unresolved = action.outcomes[row._id]?.kind === 'uncertain'
         const student = identities.status === 'ready' ? identities.data.get(row.sectionId + '/' + row.studentId) : undefined
-        return <li key={row._id} className="rounded-card border border-silver-linen bg-porcelain p-4">
-          <dl className="space-y-1">
+        return <li key={row._id} className="min-w-0 rounded-card border border-silver-linen bg-porcelain p-4 [overflow-wrap:anywhere]">
+          <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-[7rem_minmax(0,1fr)]">
             <dt className="font-semibold">{student ? 'Student' : 'Student ID'}</dt>
             <dd className="break-words">{student ? student.name : row.studentId}
               {student?.code && <span> · {student.code}</span>}
@@ -66,7 +69,7 @@ function LeaveRequests({ actorId }) {
             <dt className="font-semibold">Reason</dt><dd className="whitespace-pre-wrap break-words">{row.reason}</dd>
             <dt className="font-semibold">Status</dt><dd>Pending</dd>
           </dl>
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div className="mt-4 flex flex-wrap gap-2 border-t border-silver-linen pt-4">
             {unresolved ? <Button variant="outline" disabled={Boolean(action.pending)}
               onClick={() => action.forget(row._id)}>Acknowledge uncertainty and allow a new decision</Button> : <>
               <Button disabled={Boolean(action.pending)} onClick={() => begin(row._id, 'approved')}>Approve</Button>
@@ -76,10 +79,10 @@ function LeaveRequests({ actorId }) {
         </li>
       })}
     </ul>
-    {selected && <Modal open onClose={() => setDecision(null)}
+    {selected && <Modal open onClose={() => setDecision(null)} initialFocusRef={remarksInput}
       title={decision.status === 'approved' ? 'Approve leave request?' : 'Reject leave request?'}>
       <form className="space-y-4" noValidate onSubmit={confirm}>
-        <Input label="Decision remarks" value={note} required maxLength={180}
+        <Input ref={remarksInput} label="Decision remarks" value={note} required maxLength={180}
           error={invalid ? 'Enter remarks using 1 to 180 characters.' : undefined}
           onChange={(event) => { setNote(event.target.value); setInvalid(false) }} />
         <Button type="submit" disabled={Boolean(action.pending)}>Confirm decision</Button>

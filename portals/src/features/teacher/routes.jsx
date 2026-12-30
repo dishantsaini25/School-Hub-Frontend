@@ -1,3 +1,4 @@
+import { lazy } from 'react'
 import { Route, Routes } from 'react-router-dom'
 import TeacherLayout from '../../layouts/TeacherLayout.jsx'
 import NotFoundPage from '../../shared/components/common/NotFoundPage.jsx'
@@ -15,6 +16,8 @@ import LeavesPage from './pages/LeavesPage.jsx'
 import CommunicationPage from './pages/CommunicationPage.jsx'
 import NotificationsPage from './pages/NotificationsPage.jsx'
 
+const ResourcesPage = lazy(() => import('./resources/ResourcesPage.jsx'))
+
 export default function TeacherRoutes() {
   return (
     <Routes>
@@ -28,6 +31,7 @@ export default function TeacherRoutes() {
         <Route path="assignments/:id" element={<AssignmentDetailsPage />} />
         <Route path="exams" element={<ExamsPage />} />
         <Route path="leaves" element={<LeavesPage />} />
+        <Route path="resources" element={<ResourcesPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="communication" element={<CommunicationPage />} />
       </Route>

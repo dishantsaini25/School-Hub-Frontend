@@ -225,7 +225,7 @@ export default function AttendanceMarking({ scope, submission, onAuthorityLost, 
           <DataTable caption="Student attendance marking" columns={columns} rows={roster.data} getRowId={(row) => row._id} />
           {occupied.size === roster.data.length && <p role="status" className="text-sm text-accessible-muted">All eligible students have recorded attendance.</p>}
           {entries.length > 100 && <p role="alert" className="text-sm text-error">Select no more than 100 students per submission.</p>}
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
             <Button type="submit" loading={saving} disabled={!canSubmit}>Save attendance</Button>
             <p className="text-sm text-accessible-muted">{entries.length} selected</p>
           </div>

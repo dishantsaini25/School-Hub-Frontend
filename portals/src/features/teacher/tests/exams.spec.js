@@ -21,6 +21,13 @@ test('loads only authorized exams and the matching active roster', async ({ page
   await selectExam(page)
   await expect(page.getByRole('heading', { name: f.students[1].name, exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Synthetic science exam', exact: true })).toBeVisible()
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    const marks = page.getByLabel(`Marks for ${f.students[0].name}`)
+    await marks.focus()
+    await expect(marks).toBeFocused()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+  }
   expect(workflow.calls.filter(({ key, method }) => key === 'roster' && method === 'GET').map(({ path, query }) => ({ path, query })))
     .toEqual([{ path: `/teacher/classes/${f.classId}/students`, query: { sectionId: f.cedar._id, subjectId: f.science._id } }])
   const exams = workflow.calls.filter(({ key, method }) => key === 'exams' && method === 'GET')

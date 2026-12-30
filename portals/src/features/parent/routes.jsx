@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { Route, Routes } from 'react-router-dom'
 import { selectParentSession } from './childSlice.js'
@@ -19,7 +19,10 @@ import TimetablePage from './pages/TimetablePage.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
 import CommunicationPage from './pages/CommunicationPage.jsx'
 
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'))
+
 const parentPages = {
+  notifications: <NotificationsPage />,
   children: <ChildrenPage />,
   attendance: <AttendancePage />,
   timetable: <TimetablePage />,

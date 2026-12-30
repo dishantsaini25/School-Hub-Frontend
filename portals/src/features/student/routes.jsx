@@ -1,3 +1,4 @@
+import { lazy } from 'react'
 import { Route, Routes } from 'react-router-dom'
 import StudentLayout from '../../layouts/StudentLayout.jsx'
 import NotFoundPage from '../../shared/components/common/NotFoundPage.jsx'
@@ -10,7 +11,10 @@ import AssignmentsPage from './pages/AssignmentsPage.jsx'
 import AcademicsPage from './pages/AcademicsPage.jsx'
 import CommunicationPage from './pages/CommunicationPage.jsx'
 
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'))
+
 const pages = {
+  notifications: <NotificationsPage />,
   profile: <ProfilePage />,
   communication: <CommunicationPage />,
   assignments: <AssignmentsPage />,

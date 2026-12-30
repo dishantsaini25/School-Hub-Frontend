@@ -47,6 +47,11 @@ for (const [button, status] of [['Approve', 'approved'], ['Reject', 'rejected']]
     await expect(page.getByText(leave.fromDate + ' to ' + leave.toDate)).toBeVisible()
     await page.getByRole('button', { name: button, exact: true }).click()
     await expect(page.getByRole('dialog')).toBeVisible()
+    for (const width of [320, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect(page.getByLabel('Decision remarks')).toBeFocused()
+      expect(await page.getByRole('dialog').evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)).toBe(true)
+    }
     expect(writes(workflow, 'leave')).toHaveLength(0)
     await page.getByLabel('Decision remarks').fill('   ')
     await page.getByRole('button', { name: 'Confirm decision' }).click()
@@ -114,6 +119,13 @@ test('notifications use server pagination and mark one notification read once', 
   workflow.replies.notification = held.reply
   await open(page, 'notifications')
   await expect(page.getByText('Unread', { exact: true })).toBeVisible()
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    const mark = page.getByRole('button', { name: 'Mark as read' })
+    await mark.focus()
+    await expect(mark).toBeFocused()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+  }
   await page.getByRole('button', { name: 'Next page' }).click()
   await expect(page.getByText(older.text)).toBeVisible()
   await expect(page.getByText('Read', { exact: true })).toBeVisible()

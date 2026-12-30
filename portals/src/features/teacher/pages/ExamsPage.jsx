@@ -347,7 +347,7 @@ function ExamMarks({ actorId }) {
   return (
     <section aria-labelledby="teacher-exams-heading" className="min-w-0 max-w-6xl space-y-6">
       <header>
-        <h1 id="teacher-exams-heading" className="text-3xl font-semibold">Examinations and Marks</h1>
+        <h1 id="teacher-exams-heading" className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Examinations and Marks</h1>
         <p className="mt-2 text-sm text-accessible-muted">Review authorized exams and enter or correct student marks.</p>
       </header>
       {examsRead.status === 'loading' || allocationsRead.status === 'loading' || marksRead.status === 'loading' ?
@@ -364,16 +364,18 @@ function ExamMarks({ actorId }) {
       {([examsRead, allocationsRead, marksRead, roster].some((read) => read.error?.status === 403) ||
         selectedExamId && allReadsReady && (!freshSelectedExam || !allocation)) &&
         <Button variant="outline" type="button" onClick={refresh}>Recheck marks access</Button>}
-      {showWorkspace && <div hidden={!protectedDataVisible} aria-hidden={!protectedDataVisible}>
+      {showWorkspace && <div hidden={!protectedDataVisible} aria-hidden={!protectedDataVisible} className="min-w-0 space-y-6">
         {options.length === 0 ? <EmptyState title="No authorized exams" description="No active exams are available in your current teacher allocations." /> : (
           <>
-            <Select label="Authorized exam" options={options} value={selectedExamId} placeholder="Select an exam"
-              onChange={(event) => {
-                const nextId = event.target.value
-                setSelectedExamId(nextId)
-                setSelectedExamSnapshot(examsRead.status === 'ready' ? examsRead.data.find((row) => row._id === nextId) ?? null : selectedExamSnapshot)
-              }} disabled={hasUnresolvedBatch || examsRead.status !== 'ready'} />
-            {exam && <section aria-labelledby="selected-exam-heading" className="space-y-2 rounded-card border border-silver-linen bg-porcelain p-4">
+            <div className="max-w-lg rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
+              <Select label="Authorized exam" options={options} value={selectedExamId} placeholder="Select an exam"
+                onChange={(event) => {
+                  const nextId = event.target.value
+                  setSelectedExamId(nextId)
+                  setSelectedExamSnapshot(examsRead.status === 'ready' ? examsRead.data.find((row) => row._id === nextId) ?? null : selectedExamSnapshot)
+                }} disabled={hasUnresolvedBatch || examsRead.status !== 'ready'} />
+            </div>
+            {exam && <section aria-labelledby="selected-exam-heading" className="space-y-2 rounded-card border border-silver-linen bg-porcelain p-4 [overflow-wrap:anywhere]">
               <h2 id="selected-exam-heading" className="text-xl font-semibold">{exam.name}</h2>
               <p>{exam.date} · Maximum marks {exam.maxMarks} · {exam.published ? 'Published' : 'Unpublished'}</p>
             </section>}

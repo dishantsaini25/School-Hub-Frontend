@@ -792,7 +792,7 @@ test('a pending write settling after navigation cannot update a newly selected r
   } finally { hold.release() }
 })
 
-for (const width of [375, 1440]) {
+for (const width of [320, 768, 1440]) {
   test(`attendance has a focusable contained roster at ${width}px`, async ({ page, workflow }) => {
     await page.setViewportSize({ width, height: 900 })
     await openRoster(page, workflow)
@@ -801,7 +801,7 @@ for (const width of [375, 1440]) {
     await region.focus()
     await expect(region).toBeFocused()
     await expectNoPageOverflow(page)
-    if (width === 375) {
+    if (width === 320) {
       await region.getByRole('table').evaluate((table) => { table.style.minWidth = '44rem' })
       expect(await region.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
       await page.keyboard.press('ArrowRight')

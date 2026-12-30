@@ -45,15 +45,15 @@ export default function DashboardPage() {
   const { id, name } = useSelector((state) => state.auth.user)
   return (
     <section aria-labelledby="teacher-dashboard-heading" className="min-w-0 max-w-6xl space-y-8">
-      <header className="space-y-2 break-words">
-        <h1 id="teacher-dashboard-heading" className="text-3xl font-semibold">Teacher dashboard</h1>
-        <h2 className="text-xl font-medium">Welcome, {name}.</h2>
+      <header className="space-y-2 [overflow-wrap:anywhere]">
+        <h1 id="teacher-dashboard-heading" className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Teacher dashboard</h1>
+        <h2 className="text-lg font-medium text-accessible-muted">Welcome, {name}.</h2>
       </header>
       <DashboardCounts key={id} />
       <section aria-labelledby="teacher-allocations-heading" className="min-w-0 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="teacher-allocations-heading" className="text-xl font-semibold">Assigned sections and subjects</h2>
-          <Link to="/teacher/classes" className="inline-flex min-h-11 items-center text-sm font-medium text-scholar-teal underline">
+          <Link to="/teacher/classes" className="inline-flex min-h-11 items-center rounded-control border border-control-border bg-porcelain px-3 text-sm font-semibold text-scholar-teal hover:bg-ivory-mist">
             Open My Classes
           </Link>
         </div>

@@ -151,8 +151,8 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
     })
   }
 
-  return <section className="min-w-0 space-y-4">
-    {role !== 'parent' && <h1 className="text-3xl font-semibold">Communication</h1>}
+  return <section className="min-w-0 max-w-6xl space-y-5">
+    {role !== 'parent' && <h1 className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Communication</h1>}
     {directory && <>
       {directory.status === 'loading' && <LoadingState label="Loading available teachers…" />}
       {directory.status === 'error' && <ReadError resource="available teachers" read={directory} />}
@@ -167,19 +167,21 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
     {rows && <>
       {!rows.length && <EmptyState title="No conversations" description="Authorized conversations will appear here." />}
       {role !== 'teacher' && <Button variant="outline" onClick={refresh}>Refresh conversations</Button>}
-      <nav aria-label="Conversations" className="flex flex-wrap gap-2">
+      <nav aria-label="Conversations" className="flex min-w-0 flex-wrap gap-2">
         {rows.filter((row) => row._id !== selectedId || ready).map((row) => <Button key={row._id}
-          className="h-auto max-w-full whitespace-normal break-all text-left" aria-pressed={row._id === selectedId}
-          variant="outline" onClick={() => select(row._id)}>
+          className="h-auto max-w-full whitespace-normal text-left [overflow-wrap:anywhere]" aria-pressed={row._id === selectedId}
+          variant={row._id === selectedId ? 'primary' : 'outline'} onClick={() => select(row._id)}>
           {role === 'teacher'
             ? (row.otherId === row.studentId ? 'Student ' : 'Parent ') + row.otherId
             : teachers?.find(({ id }) => id === row.teacherId)?.name ?? 'Teacher ' + row.teacherId}
         </Button>)}
       </nav>
     </>}
-    {selectedId && <section className="space-y-3" aria-labelledby="conversation-messages-heading">
-      <h2 id="conversation-messages-heading" className="text-xl font-semibold">Messages</h2>
-      <Button variant="outline" onClick={() => select(null)}>Back to conversations</Button>
+    {selectedId && <section className="min-w-0 space-y-4" aria-labelledby="conversation-messages-heading">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="conversation-messages-heading" className="text-xl font-semibold text-royal-midnight">Messages</h2>
+        <Button variant="outline" onClick={() => select(null)}>Back to conversations</Button>
+      </header>
       {rows && !selected &&
         <p role="alert">This conversation is no longer in your authorized list.</p>}
       {selected && history.status === 'loading' && <LoadingState label="Loading message history…" />}
@@ -199,15 +201,17 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
       </p>}
       {readOutcome && <p role="status">{outcomeMessage(readOutcome.kind)}</p>}
       {ready && <>
-        <p className="break-all">Student ID {selected.studentId} · Participant ID {role === 'teacher' ? selected.otherId : selected.teacherId}</p>
+        <p className="text-sm text-accessible-muted [overflow-wrap:anywhere]">Student ID {selected.studentId} · Participant ID {role === 'teacher' ? selected.otherId : selected.teacherId}</p>
         <Button variant="outline" disabled={Boolean(action.pending)} onClick={history.retry}>Refresh message history</Button>
         {!messages.length && <EmptyState title="No messages on this page" description="Messages are listed newest first." />}
-        <ol aria-label="Message history, newest first" className="space-y-2">
-          {messages.map((message) => <li key={message._id} className="space-y-1 rounded-card border border-silver-linen bg-porcelain p-3">
-            <p className="font-semibold">{message.senderId === actorId ? 'You' : 'Other participant'}</p>
-            <p className="whitespace-pre-wrap break-words">{message.text}</p>
-            <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time>
-            {message.senderId !== actorId && <p>{message.read ? 'Read' : 'Unread'}</p>}
+        <ol aria-label="Message history, newest first" className="min-w-0 space-y-3">
+          {messages.map((message) => <li key={message._id} className={`min-w-0 space-y-2 rounded-card border border-silver-linen p-3 sm:p-4 ${message.senderId === actorId ? 'bg-ivory-mist' : 'bg-porcelain'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold">{message.senderId === actorId ? 'You' : 'Other participant'}</p>
+              <time className="text-sm text-accessible-muted" dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time>
+            </div>
+            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>
+            {message.senderId !== actorId && <p className="text-sm text-accessible-muted">{message.read ? 'Read' : 'Unread'}</p>}
           </li>)}
         </ol>
         <WorkflowPagination label="Message pages" page={page} pagination={history.data.pagination}
@@ -229,13 +233,13 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
         {marker && !cleanup && (matched ? <Button disabled={Boolean(action.pending)}
           onClick={() => acknowledge({ marker, kind: 'delivered' })}>Acknowledge history result</Button> : canRetry &&
           <Button disabled={Boolean(action.pending)} onClick={() => send(true)}>Retry with the same message ID</Button>)}
-        {(canCompose || action.pending === sendKey) && <form className="space-y-2" noValidate onSubmit={(event) => { event.preventDefault(); send() }}>
-          <label htmlFor="teacher-message">Message</label>
-          <textarea id="teacher-message" className="block w-full rounded-control border border-silver-linen p-2"
+        {(canCompose || action.pending === sendKey) && <form className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4" noValidate onSubmit={(event) => { event.preventDefault(); send() }}>
+          <label htmlFor="teacher-message" className="block text-sm font-semibold text-royal-midnight">Message</label>
+          <textarea id="teacher-message" className="portal-field min-h-28 w-full"
             value={draft} maxLength={2000} disabled={Boolean(action.pending)} required
             aria-invalid={invalidId === selectedId} aria-describedby={invalidId === selectedId ? 'teacher-message-error' : undefined}
             onChange={(event) => { changeDraft(event.target.value); setInvalidId(null) }} />
-          {invalidId === selectedId && <p id="teacher-message-error" role="alert">Enter a message using 1 to 2000 characters.</p>}
+          {invalidId === selectedId && <p id="teacher-message-error" className="text-sm text-error" role="alert">Enter a message using 1 to 2000 characters.</p>}
           <Button type="submit" disabled={Boolean(action.pending)}>Send message</Button>
         </form>}
       </>}

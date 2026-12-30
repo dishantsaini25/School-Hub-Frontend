@@ -279,7 +279,7 @@ test('cancels a pending teacher read when another tab takes over', async ({ cont
   }
 })
 
-for (const [label, width, columns] of [['phone', 375, 1], ['tablet', 820, 2], ['desktop', 1440, 3]]) {
+for (const [label, width, columns] of [['phone', 320, 1], ['tablet', 768, 2], ['desktop', 1440, 3]]) {
   test('lays out dashboard cards and the focusable table at ' + label + ' width', async ({ page, teacher }) => {
     await page.setViewportSize({ width, height: 900 })
     await signIn(page)
@@ -310,5 +310,15 @@ for (const [label, width, columns] of [['phone', 375, 1], ['tablet', 820, 2], ['
       return root.scrollWidth <= root.clientWidth
     })
     expect(fits).toBe(true)
+
+    await page.getByRole('link', { name: 'Open My Classes' }).click()
+    const classWorkflows = page.getByRole('navigation', { name: 'Class workflows' })
+    await expect(classWorkflows.getByRole('link', { name: 'My Classes' })).toHaveAttribute('aria-current', 'page')
+    await classWorkflows.getByRole('link', { name: 'Mark attendance' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(classWorkflows.getByRole('link', { name: 'View timetable' })).toBeFocused()
+    await page.goto('/teacher/profile')
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
   })
 }

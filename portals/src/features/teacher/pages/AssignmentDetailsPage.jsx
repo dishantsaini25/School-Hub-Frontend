@@ -162,9 +162,9 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
   const gradeMatches = graded && submission.marks === write.payload?.marks && submission.feedback === write.payload?.feedback
   if (!scopeReady) return null
   return (
-    <article className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4">
+    <article className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4 [overflow-wrap:anywhere]">
       <h3 className="break-words text-lg font-semibold">{submission.studentId.name}</h3>
-      <p className="text-sm">{submission.isLate ? 'Submitted late' : 'Submitted on time'}</p>
+      <p className="inline-flex rounded-control bg-ivory-mist px-2 py-1 text-sm font-medium text-royal-midnight">{submission.isLate ? 'Submitted late' : 'Submitted on time'}</p>
       <p className="whitespace-pre-wrap break-words">{submission.text}</p>
       {graded ? (
         <div className="space-y-1">
@@ -233,6 +233,8 @@ function AssignmentDetails({ id, actorId }) {
   const submissions = useTeacherRead(submissionRead)
   const [publishOpen, setPublishOpen] = useState(false)
   const [archiveOpen, setArchiveOpen] = useState(false)
+  const publishCancel = useRef(null)
+  const archiveReasonInput = useRef(null)
   const [reason, setReason] = useState('')
   const [reasonError, setReasonError] = useState('')
   const [write, setWrite] = useState({ status: 'idle' })
@@ -372,10 +374,10 @@ function AssignmentDetails({ id, actorId }) {
       {record && !authorizationRecheck && <>
         <header className="space-y-2">
           <Link className="text-sm font-medium text-scholar-teal underline" to="/teacher/assignments">Back to assignments</Link>
-          <h1 id="teacher-assignment-detail-heading" className="break-words text-3xl font-semibold">{record.title}</h1>
+          <h1 id="teacher-assignment-detail-heading" className="text-2xl font-semibold text-royal-midnight [overflow-wrap:anywhere] sm:text-3xl">{record.title}</h1>
           <p className="text-sm text-accessible-muted">{record.status === 'published' ? 'Published' : 'Draft'} · Due {record.dueDate} · Maximum marks {record.maxMarks}</p>
         </header>
-        <p className="whitespace-pre-wrap break-words rounded-card border border-silver-linen bg-porcelain p-4">{record.description}</p>
+        <p className="whitespace-pre-wrap rounded-card border border-silver-linen bg-porcelain p-4 [overflow-wrap:anywhere] sm:p-6">{record.description}</p>
       </>}
       {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
       {write.status === 'uncertain' && <p role="alert" className="text-sm text-error">{write.message}</p>}
@@ -422,11 +424,11 @@ function AssignmentDetails({ id, actorId }) {
         </div>
       </section>
 
-      <Modal open={publishOpen && scopeReady} onClose={() => setPublishOpen(false)} title="Publish assignment?"
+      <Modal open={publishOpen && scopeReady} onClose={() => setPublishOpen(false)} title="Publish assignment?" initialFocusRef={publishCancel}
         description="Eligible students in this section will be notified. This assignment cannot be returned to Draft after submissions exist."
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>
-          <Button variant="outline" disabled={write.status === 'pending'} onClick={() => setPublishOpen(false)}>Cancel</Button>
+          <Button ref={publishCancel} variant="outline" disabled={write.status === 'pending'} onClick={() => setPublishOpen(false)}>Cancel</Button>
           <Button loading={write.status === 'pending'} disabled={blocked} onClick={() => void mutate(() => updateAssignment(id, { status: 'published' }, record, actorId), () => {
             setPublishOpen(false); assignment.retry(); submissions.retry()
           })}>Confirm publish</Button>
@@ -434,14 +436,14 @@ function AssignmentDetails({ id, actorId }) {
         <p className="text-sm">The server sends the publication notification when the status changes.</p>
       </Modal>
 
-      <Modal open={archiveOpen && scopeReady} onClose={() => setArchiveOpen(false)} title="Archive assignment?"
+      <Modal open={archiveOpen && scopeReady} onClose={() => setArchiveOpen(false)} title="Archive assignment?" initialFocusRef={archiveReasonInput}
         description="This removes the assignment from active assignment lists. Archival cannot be undone here."
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>
           <Button variant="outline" disabled={write.status === 'pending'} onClick={() => setArchiveOpen(false)}>Cancel</Button>
           <Button variant="destructive" loading={write.status === 'pending'} disabled={blocked} onClick={() => void confirmArchive()}>Confirm archive</Button>
         </>}>
-        <Input label="Archive reason" value={reason} onChange={(event) => { setReason(event.target.value); setReasonError('') }}
+        <Input ref={archiveReasonInput} label="Archive reason" value={reason} onChange={(event) => { setReason(event.target.value); setReasonError('') }}
           maxLength={180} required disabled={write.status === 'pending'} error={reasonError} />
       </Modal>
     </section>

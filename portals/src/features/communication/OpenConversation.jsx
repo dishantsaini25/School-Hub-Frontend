@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Button, Select } from '../../shared/components/ui/index.js'
+import { Button, SearchableSelect } from '../../shared/components/ui/index.js'
 import { exactConversation } from './data.js'
 import { openConversation } from './api.js'
 import { clearCreation, creationKey, ownsCreation, readCreation, startCreation } from './creation-recovery.js'
@@ -9,6 +9,7 @@ const pendingCreations = new Set()
 
 export default function OpenConversation({ actorId, role, studentId, teachers, rows, refresh, select, refreshTeachers, writePending }) {
   const [teacherId, setTeacherId] = useState('')
+  const [search, setSearch] = useState('')
   const [recovery, setRecovery] = useState(() => readCreation(actorId, studentId))
   const [cleanup, setCleanup] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -24,6 +25,8 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
   const key = creationKey(actorId, studentId)
   const creationPending = busy || pendingCreations.has(key)
   const eligible = teachers?.some(({ id }) => id === teacherId)
+  const teacherOptions = (teachers ?? []).map(({ id, name }) => ({ value: id, label: name }))
+  const matchingTeachers = teacherOptions.filter(({ label }) => label.toLowerCase().includes(search.trim().toLowerCase()))
   const canRetry = !creationPending && !writePending && rows && marker?.actorId === actorId && marker.studentId === studentId &&
     !match && teachers?.some(({ id }) => id === marker.teacherId)
 
@@ -101,8 +104,8 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
     }
   }
 
-  return <section aria-labelledby="open-conversation-heading" className="min-w-0 space-y-3">
-    <h2 id="open-conversation-heading" className="text-xl font-semibold">Start a conversation</h2>
+  return <section aria-labelledby="open-conversation-heading" className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4 sm:p-5">
+    <h2 id="open-conversation-heading" className="text-xl font-semibold text-royal-midnight">Start a conversation</h2>
     {notice && <p role="status">{notice}</p>}
     {cleanup ? <>
       <p role="status">The request no longer needs to be retried. Verify browser recovery storage before starting another conversation.</p>
@@ -119,10 +122,12 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
       </Button>}
       {canRetry && <Button variant="outline" onClick={retryOriginal}>Retry original conversation</Button>}
     </> : <form onSubmit={initiate} className="flex flex-wrap items-end gap-3">
-      <div className="w-full max-w-sm">
-        <Select label="Teacher" value={eligible ? teacherId : ''} placeholder="Select a teacher"
-          disabled={!teachers?.length || !rows || creationPending || writePending} options={(teachers ?? []).map(({ id, name }) => ({ value: id, label: name }))}
-          onChange={(event) => setTeacherId(event.target.value)} />
+      <div className="min-w-0 w-full max-w-sm">
+        <SearchableSelect label="Teacher" value={eligible ? teacherId : ''} search={search} options={matchingTeachers}
+          selectedOption={teacherOptions.find(({ value }) => value === teacherId)}
+          disabled={!teachers?.length || !rows || creationPending || writePending}
+          onSearchChange={(value) => { setSearch(value); setTeacherId('') }}
+          onChange={(value) => { setTeacherId(value); setSearch('') }} />
       </div>
       <Button type="submit" disabled={!eligible || !rows || creationPending || writePending}>Open conversation</Button>
     </form>}

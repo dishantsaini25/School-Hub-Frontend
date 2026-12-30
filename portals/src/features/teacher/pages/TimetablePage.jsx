@@ -31,8 +31,8 @@ function TimetableContent() {
       {(allocations.status === 'loading' || classNames.status === 'loading') && <LoadingState label="Loading academic labels…" />}
       <div className="min-w-0 space-y-4">
         {days.map(({ day, label, entries }) => (
-          <section key={day} aria-labelledby={`timetable-day-${day}`} className="min-w-0 space-y-2 rounded-card border border-silver-linen bg-porcelain p-4">
-            <h2 id={`timetable-day-${day}`} className="text-lg font-semibold">{label}</h2>
+          <section key={day} aria-labelledby={`timetable-day-${day}`} className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
+            <h2 id={`timetable-day-${day}`} className="text-lg font-semibold text-royal-midnight">{label}</h2>
             <DataTable caption={`${label} timetable`} columns={columns} rows={entries} getRowId={(entry) => entry._id}
               emptyTitle="No scheduled periods" emptyDescription="There are no teaching periods for this day." />
           </section>
@@ -47,7 +47,7 @@ export default function TimetablePage() {
   return (
     <section aria-labelledby="teacher-timetable-heading" className="min-w-0 max-w-6xl space-y-6">
       <header className="space-y-2">
-        <h1 id="teacher-timetable-heading" className="text-3xl font-semibold">Timetable</h1>
+        <h1 id="teacher-timetable-heading" className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Timetable</h1>
         <p className="text-sm text-accessible-muted">Your weekly teaching schedule for the current academic session.</p>
       </header>
       <TimetableContent key={teacherId} />

@@ -4,14 +4,14 @@ export default function ProfilePage() {
   const { name, role } = useSelector((state) => state.auth.user)
 
   return (
-    <section aria-labelledby="teacher-profile-heading" className="max-w-xl space-y-6">
-      <h1 id="teacher-profile-heading" className="text-3xl font-semibold">Profile</h1>
-      <dl className="space-y-5 rounded-card border border-silver-linen bg-porcelain p-5">
-        <div>
+    <section aria-labelledby="teacher-profile-heading" className="min-w-0 max-w-xl space-y-6">
+      <h1 id="teacher-profile-heading" className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Profile</h1>
+      <dl className="divide-y divide-silver-linen rounded-card border border-silver-linen bg-porcelain px-4 sm:px-6">
+        <div className="grid gap-1 py-4 sm:grid-cols-[6rem_minmax(0,1fr)]">
           <dt className="text-sm text-accessible-muted">Name</dt>
-          <dd className="break-words font-medium">{name}</dd>
+          <dd className="font-medium [overflow-wrap:anywhere]">{name}</dd>
         </div>
-        <div>
+        <div className="grid gap-1 py-4 sm:grid-cols-[6rem_minmax(0,1fr)]">
           <dt className="text-sm text-accessible-muted">Role</dt>
           <dd className="font-medium capitalize">{role}</dd>
         </div>
