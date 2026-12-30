@@ -1,9 +1,8 @@
-import { useState } from 'react'
+import { Copy, Eye } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
-import { Button } from '../../../shared/components/ui/Button.jsx'
-import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
-import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
+import { Button, DataTable, Modal, Pagination, RowActions } from '../../../shared/components/ui/index.js'
 import { useAdminList } from '../cms/api.js'
 import { listEnquiries, maxEnquiryPage } from './api.js'
 
@@ -13,7 +12,7 @@ const columns = [
     render: ({ name }) => <span className="wrap-anywhere">{name}</span> },
   { key: 'email', header: 'Email', render: ({ email }) => <span className="wrap-anywhere">{email}</span> },
   { key: 'message', header: 'Message',
-    render: ({ message }) => <p className="min-w-40 whitespace-pre-wrap wrap-anywhere">{message}</p> },
+    render: ({ message }) => <p className="line-clamp-2 min-w-40 whitespace-pre-wrap wrap-anywhere">{message}</p> },
   { key: 'createdAt', header: 'Submitted',
     render: ({ createdAt }) => <time dateTime={createdAt}>{dateTime.format(new Date(createdAt))}</time> },
   { key: 'archived', header: 'Archive status', render: ({ archived, archiveReason }) => <>
@@ -22,6 +21,39 @@ const columns = [
   </> },
 ]
 
+function EnquiryDetails({ entry, close }) {
+  const [copy, setCopy] = useState('idle')
+  async function copyReference() {
+    setCopy('pending')
+    try {
+      await globalThis.navigator.clipboard.writeText(entry._id)
+      setCopy('copied')
+    } catch {
+      setCopy('failed')
+    }
+  }
+
+  return <Modal open title="Enquiry details" onClose={close}>
+    <div className="rounded-card border border-silver-linen bg-ivory-mist p-3">
+      <p className="text-sm font-semibold">Visitor reference</p>
+      <code className="block select-all wrap-anywhere text-sm">{entry._id}</code>
+      <Button variant="outline" size="sm" className="mt-2" leadingIcon={<Copy className="size-4" />}
+        loading={copy === 'pending'} onClick={copyReference}>Copy reference</Button>
+      {copy === 'copied' && <p role="status" className="mt-1 text-sm">Reference copied.</p>}
+      {copy === 'failed' && <p role="alert" className="mt-1 text-sm text-error">Copy failed. Select and copy the reference manually.</p>}
+    </div>
+    <dl className="grid gap-3 wrap-anywhere sm:grid-cols-2">
+      <div><dt className="font-semibold">Sender</dt><dd>{entry.name}</dd></div>
+      <div><dt className="font-semibold">Email</dt><dd>{entry.email}</dd></div>
+      <div><dt className="font-semibold">Submitted</dt>
+        <dd><time dateTime={entry.createdAt}>{dateTime.format(new Date(entry.createdAt))}</time></dd></div>
+      <div><dt className="font-semibold">Archive status</dt><dd>{entry.archived ? 'Archived' : 'Active'}</dd></div>
+      {entry.archiveReason && <div><dt className="font-semibold">Archive reason</dt><dd>{entry.archiveReason}</dd></div>}
+    </dl>
+    <div><h3 className="font-semibold">Message</h3><p className="whitespace-pre-wrap wrap-anywhere">{entry.message}</p></div>
+  </Modal>
+}
+
 export default function EnquiriesPage() {
   const owner = useSelector((state) => state.auth.user?.id)
   return <Inbox key={owner} />
@@ -29,6 +61,11 @@ export default function EnquiriesPage() {
 
 function Inbox() {
   const [query, setQuery] = useState({ page: 1, limit: 25 })
+  const [entry, setEntry] = useState(null)
+  const opener = useRef(null)
+  useEffect(() => {
+    if (!entry) opener.current?.focus()
+  }, [entry])
   const [version, setVersion] = useState(0)
   const result = useAdminList(listEnquiries, 'enquiries', query, version)
   const goToPage = (page) => setQuery((current) => ({ ...current, page }))
@@ -37,16 +74,19 @@ function Inbox() {
   const outside = pagination && result.rows.length === 0 && query.page > Math.max(1, lastPage)
 
   return <section className="min-w-0 space-y-4">
-    <h1 className="text-3xl font-semibold">Enquiries</h1>
+    <h1 className="text-2xl font-semibold sm:text-3xl">Enquiries</h1>
     {result.status === 'error' ? <ErrorState title="Enquiries unavailable" message={result.error.message}
       onRetry={() => setVersion((current) => current + 1)} /> : <>
       <DataTable caption="Enquiries" rows={result.rows} columns={columns} getRowId={(row) => row._id}
         loading={result.status === 'loading'} emptyTitle={outside ? 'Page unavailable' : 'No enquiries'}
+        renderActions={(row) => <RowActions subject={row.name} primary={[{
+          label: 'View enquiry', icon: Eye, onAction: (trigger) => { opener.current = trigger; setEntry(row) },
+        }]} />}
         emptyDescription={outside ? 'This page no longer has any enquiries.' : 'There are no enquiries to display.'} />
-      {outside ? <Button onClick={() => goToPage(1)}>Return to first page</Button> : pagination && <>
-        {pagination.totalPages > maxEnquiryPage && <p>Only the first 10,000 pages are available.</p>}
-        <Pagination pagination={{ ...pagination, totalPages: lastPage }} onPageChange={goToPage} />
-      </>}
+      {outside ? <Button onClick={() => goToPage(1)}>Return to first page</Button> : pagination &&
+        <Pagination pagination={pagination} pageSizes={[10, 25, 50, 100]} onPageChange={goToPage}
+          onPageSizeChange={(limit) => setQuery({ page: 1, limit })} showPageJump />}
     </>}
+    {entry && <EnquiryDetails entry={entry} close={() => setEntry(null)} />}
   </section>
 }

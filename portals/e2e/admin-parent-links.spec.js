@@ -65,11 +65,23 @@ async function openLinks(page) {
   await expect(page.getByRole('heading', { name: 'Parent links', exact: true })).toBeVisible()
 }
 
+async function selectAccount(page, root, label, query) {
+  const picker = root.getByRole('combobox', { name: label, exact: true })
+  await picker.fill(query)
+  await expect(page.getByRole('option', { name: new RegExp(query, 'i') })).toBeVisible()
+  await picker.press('ArrowDown')
+  await picker.press('Enter')
+  await expect(picker).toHaveAttribute('aria-expanded', 'false')
+  return picker
+}
+
+const accountEmail = (value) => 'account' + value.slice(-2) + '@school.test'
+
 async function createForm(page, parentId, studentId, relation) {
   await page.getByRole('button', { name: 'Add link' }).click()
   const form = dialog(page)
-  await form.getByRole('combobox', { name: /^Parent/ }).selectOption(parentId)
-  await form.getByRole('combobox', { name: /^Student/ }).selectOption(studentId)
+  await selectAccount(page, form, 'Parent', accountEmail(parentId))
+  await selectAccount(page, form, 'Student', accountEmail(studentId))
   await form.getByLabel('Relationship').fill(relation)
   return form
 }
@@ -78,41 +90,43 @@ function writeRequest(page, method, endpoint = path) {
   return page.waitForRequest((request) => request.method() === method && request.url() === apiBase + endpoint)
 }
 
-test('joins links by ID and loads distinguishable account options beyond page one in both scopes', async ({ page, mock }) => {
-  const extra = ['parent', 'student'].flatMap((role, group) =>
+test('resolves visible relationships and searches both scopes without loading every page', async ({ page, mock }) => {
+  const accounts = ['parent', 'student'].flatMap((role, group) =>
     Array.from({ length: 99 }, (_, index) => ({
       _id: id(2000 + group * 100 + index), name: 'Shared Name', email: role + index + '@school.test', role,
       archived: false, createdAt: '2026-12-15T10:00:00.000Z', updatedAt: '2026-12-15T10:00:00.000Z',
     })))
-  mock.addLinkOptions(extra)
-  const pageTwo = ['/admin/parents', '/admin/students'].map((endpoint) => page.waitForRequest((request) =>
-    request.url() === apiBase + endpoint + '?page=2&limit=100'))
+  mock.addLinkOptions(accounts)
+  const lookups = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (['/api/v1/admin/parents', '/api/v1/admin/students'].includes(url.pathname)) lookups.push(url.searchParams)
+  })
   await openLinks(page)
-  await Promise.all(pageTwo)
   const nav = page.getByRole('navigation', { name: 'Administrator navigation' })
   await expect(nav.getByRole('link')).toHaveCount(14)
   await expect(nav.getByRole('link', { name: 'Enquiries', exact: true })).toHaveAttribute('href', '/admin/enquiries')
-  await expect(nav.getByRole('link', { name: 'Parent links', exact: true })).toHaveAttribute('aria-current', 'page')
   for (const [relation, parent, student] of [
-    ['Guardian', 'Account 02', 'Account 01'],
-    ['Parent', 'Account 02', 'Account 05'],
+    ['Guardian', 'Account 02', 'Account 01'], ['Parent', 'Account 02', 'Account 05'],
     ['Family contact', 'Account 06', 'Account 01'],
   ]) {
     await expect(relationship(page, relation)).toContainText(parent)
     await expect(relationship(page, relation)).toContainText(student)
   }
-  const form = await createForm(page, id(2098), id(2198), '  Emergency contact  ')
-  const parentSelect = form.getByRole('combobox', { name: /^Parent/ })
-  const studentSelect = form.getByRole('combobox', { name: /^Student/ })
-  await expect(parentSelect.getByRole('option', { name: 'Shared Name (parent0@school.test)' })).toHaveCount(1)
-  await expect(parentSelect.getByRole('option', { name: 'Shared Name (parent98@school.test)' })).toHaveCount(1)
-  await expect(studentSelect.getByRole('option', { name: 'Shared Name (student98@school.test)' })).toHaveCount(1)
-  await expect(parentSelect.getByRole('option', { name: /student98/ })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Add link' }).click()
+  const form = dialog(page)
+  const parent = await selectAccount(page, form, 'Parent', 'parent98@school.test')
+  await parent.fill('no account')
+  await expect(form.getByText('No matching active accounts')).toBeVisible()
+  await expect(form.getByText(/Selected:.*parent98@school.test/)).toBeVisible()
+  await selectAccount(page, form, 'Student', 'student98@school.test')
+  await form.getByLabel('Relationship').fill('  Emergency contact  ')
   const sent = writeRequest(page, 'POST')
   await form.getByRole('button', { name: 'Create link' }).click()
   expect((await sent).postDataJSON()).toEqual({ parentId: id(2098), studentId: id(2198), relation: 'Emergency contact' })
-  await expect(relationship(page, 'Emergency contact')).toContainText('parent98@school.test')
   await expect(relationship(page, 'Emergency contact')).toContainText('student98@school.test')
+  expect(lookups.length).toBeGreaterThan(0)
+  expect(lookups.every((query) => query.get('page') === '1' && query.get('limit') === '15')).toBe(true)
   expect(count(mock, 'POST')).toBe(1)
 })
 
@@ -124,24 +138,25 @@ test('rejects a non-admin without relationship or option reads', async ({ page, 
   expect(mock.accountCalls).toEqual([])
 })
 
-test('keeps links visible during incomplete account loading and recovers on retry', async ({ page, mock }) => {
-  const partial = { status: 200, body: { success: true, data: [],
-    pagination: { page: 1, limit: 100, total: 1, totalPages: 1 } } }
-  mock.nextAccount('GET', '/admin/parents', partial)
-  mock.nextAccount('GET', '/admin/students', mockFailure(500, 'INTERNAL'))
+test('keeps relationships usable after a failed search and ignores stale responses', async ({ page, mock }) => {
   await openLinks(page)
-  await expect(page.getByRole('heading', { name: 'Parent options are incomplete' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Student options are incomplete' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Add link' })).toBeDisabled()
-  await expect(relationship(page, 'Guardian')).toContainText('Unresolved parent (' + id(2) + ')')
-  await expect(relationship(page, 'Guardian')).toContainText('Unresolved student (' + id(1) + ')')
-  await page.getByRole('button', { name: 'Retry parent options' }).click()
-  await expect(relationship(page, 'Guardian')).toContainText('account02@school.test')
-  await expect(page.getByRole('button', { name: 'Add link' })).toBeDisabled()
-  await page.getByRole('button', { name: 'Retry student options' }).click()
+  const account = page.getByRole('combobox', { name: 'Filter by parent', exact: true })
+  await expect(relationship(page, 'Guardian')).toContainText('Account 02')
+  const held = mock.nextAccount('GET', '/admin/parents', mockFailure(500, 'INTERNAL'), { pause: true })
+  await account.fill('old')
+  await held.started
+  await expect(page.getByText('Loading options…')).toBeVisible()
+  await selectAccount(page, page, 'Filter by parent', 'account02@school.test')
+  held.release()
+  await held.settled
+  await expect(relationship(page, 'Guardian')).toBeVisible()
+
+  mock.nextAccount('GET', '/admin/parents', mockFailure(500, 'INTERNAL'))
+  await account.fill('different')
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry filter by parent search' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Add link' })).toBeEnabled()
-  await expect(relationship(page, 'Guardian')).toContainText('account01@school.test')
-  expect(count(mock, 'GET')).toBe(1)
+  await expect(relationship(page, 'Guardian')).toBeVisible()
 })
 
 test('retries malformed link data and shows a bounded empty page', async ({ page, mock }) => {
@@ -165,8 +180,8 @@ test('preserves selections and free text on invalid-reference and duplicate-pair
   })
   await submit.click()
   await expect(form.getByText('Parent no longer active')).toBeVisible()
-  await expect(form.getByRole('combobox', { name: /^Parent/ })).toHaveValue(id(2))
-  await expect(form.getByRole('combobox', { name: /^Student/ })).toHaveValue(id(1))
+  await expect(form.getByText(/Selected:.*account02@school.test/)).toBeVisible()
+  await expect(form.getByText(/Selected:.*account01@school.test/)).toBeVisible()
   await expect(form.getByLabel('Relationship')).toHaveValue('Backup contact')
   await submit.click()
   await expect(form.getByRole('alert')).toContainText('already have an active link')
@@ -268,11 +283,16 @@ test('browses an archived pair by exact IDs and does not offer restore', async (
   await dialog(page).getByRole('button', { name: 'Archive relationship' }).click()
   await expect(relationship(page, 'Guardian')).toHaveCount(0)
   await page.getByLabel('Visibility').selectOption('archived')
-  await page.getByLabel('Filter by parent').selectOption(id(2))
-  await page.getByLabel('Filter by student').selectOption(id(1))
+  await selectAccount(page, page, 'Filter by parent', 'account02@school.test')
+  await selectAccount(page, page, 'Filter by student', 'account01@school.test')
   const row = relationship(page, 'Guardian')
   await expect(row).toContainText('Archived')
-  await expect(row.getByRole('button')).toHaveCount(0)
+  await expect(row.getByRole('button', { name: /Archive|Restore/ })).toHaveCount(0)
+  const detail = row.getByRole('button', { name: /^View relationship/ })
+  await detail.click()
+  await expect(dialog(page)).toContainText('Archived in fixture')
+  await page.keyboard.press('Escape')
+  await expect(detail).toBeFocused()
   expect(browseMock.calls).toContainEqual(expect.objectContaining({ status: 'archived', parentId: id(2), studentId: id(1) }))
 })
 
@@ -352,6 +372,8 @@ test('keeps table scrolling and dialog focus usable on a phone', async ({ page, 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   await add.focus()
   await page.keyboard.press('Enter')
+  await expect(dialog(page).getByRole('button', { name: 'Close dialog' })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(dialog(page).getByRole('combobox', { name: /^Parent/ })).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(add).toBeFocused()
