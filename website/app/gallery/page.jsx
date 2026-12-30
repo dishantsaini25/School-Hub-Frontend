@@ -13,7 +13,7 @@ export default async function Gallery() {
       {result.data?.length ? <div className="gallery-grid">
         {result.data.map(item => <figure key={item._id}>
           <Media src={mediaUrl(item.imageId)} alt={item.title} className="gallery-media"
-            sizes="(max-width: 630px) 92vw, (max-width: 1000px) 46vw, 32vw" />
+            sizes="(max-width: 630px) 92vw, (max-width: 1020px) 46vw, 32vw" />
           <figcaption><h2>{item.title}</h2><Text>{item.body}</Text></figcaption>
         </figure>)}
       </div> : <ContentState>{result.kind === 'ok' ? 'No photographs have been published yet.' : 'The gallery is temporarily unavailable.'}</ContentState>}

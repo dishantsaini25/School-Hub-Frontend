@@ -7,7 +7,9 @@ import { campusLinks, contactLink, primaryLinks } from '../lib/navigation.js'
 import { Brand } from './brand.jsx'
 
 function NavLink({ link, pathname, ...props }) {
-  return <Link href={link.href} aria-current={link.href === pathname ? 'page' : undefined} {...props}>{link.label}</Link>
+  const current = link.href === pathname ? 'page' :
+    link.href === '/admissions' && pathname?.startsWith('/admissions/') ? 'location' : undefined
+  return <Link href={link.href} aria-current={current} {...props}>{link.label}</Link>
 }
 
 function PortalLink({ href }) {
@@ -17,6 +19,7 @@ function PortalLink({ href }) {
 function MobileMenu({ pathname, portal }) {
   const dialog = useRef(null)
   const opener = useRef(null)
+  const [open, setOpen] = useState(false)
 
   useEffect(() => {
     const desktop = window.matchMedia('(min-width: 1021px)')
@@ -33,12 +36,14 @@ function MobileMenu({ pathname, portal }) {
 
   return (
     <div className="mobile-menu">
+      <PortalLink href={portal} />
       <button ref={opener} type="button" className="menu-button" aria-haspopup="dialog" aria-controls="mobile-navigation"
-        onClick={() => dialog.current.showModal()}>
+        aria-expanded={open} onClick={() => { dialog.current.showModal(); setOpen(true) }}>
         <span className="menu-bars" aria-hidden="true" /> Menu
       </button>
       <dialog ref={dialog} id="mobile-navigation" aria-labelledby="mobile-title"
         onClose={() => {
+          setOpen(false)
           if (opener.current?.offsetWidth) opener.current.focus()
         }}
         onClick={event => {
@@ -109,7 +114,7 @@ export function Header({ portal, children }) {
                   campusToggle.current.focus()
                 }
               }}>
-              <summary ref={campusToggle}>Campus life <span aria-hidden="true">⌄</span></summary>
+              <summary ref={campusToggle}>Campus life <span className="nav-chevron" aria-hidden="true" /></summary>
               <div className="campus-panel">
                 {campusLinks.map(link => <NavLink key={link.href} link={link} pathname={pathname}
                   onClick={() => { campus.current.open = false }} />)}
