@@ -336,6 +336,142 @@ test('exact record ID validates, resets pagination and preserves the visibility 
   expect(calls.at(-1)).not.toHaveProperty('id')
 })
 
+function recoveryRows() {
+  const timestamp = '2026-01-01T00:00:00.000Z'
+  return Array.from({ length: 26 }, (_, index) => ({
+    _id: id(1100 + index), parentId: id(2), studentId: id(2000 + index),
+    relation: 'Recovery link ' + (index + 1), archived: false, createdAt: timestamp, updatedAt: timestamp,
+  }))
+}
+
+async function mockRecoveryPages(page, rows, hold) {
+  const calls = []
+  await page.route(`${apiBase}${path}/browse**`, async (route) => {
+    const query = Object.fromEntries(new URL(route.request().url()).searchParams)
+    calls.push(query)
+    const pageNumber = Number(query.page)
+    const limit = 25
+    const visible = rows.filter((row) => row.archived === (query.status === 'archived'))
+    const attempt = hold?.(query)
+    try {
+      if (attempt) {
+        attempt.started.resolve()
+        await attempt.release.promise
+      }
+      await route.fulfill({ json: { success: true, data: visible.slice((pageNumber - 1) * limit, pageNumber * limit),
+        pagination: { page: pageNumber, limit, total: visible.length, totalPages: Math.ceil(visible.length / limit) } } })
+    } finally {
+      attempt?.settled.resolve()
+    }
+  })
+  return calls
+}
+
+async function archiveRecoveryRow(page, mock, row) {
+  const reason = 'Fixture archive'
+  const endpoint = path + '/' + row._id
+  mock.nextLink('DELETE', endpoint, mockSuccess({ ...row, archived: true, archiveReason: reason }))
+  row.archived = true
+  row.archiveReason = reason
+  await relationship(page, row.relation).getByRole('button', { name: /Archive link/ }).click()
+  const form = dialog(page)
+  await form.getByLabel('Archive reason').fill(reason)
+  await form.getByRole('button', { name: 'Archive relationship' }).click()
+  await expect(form).toHaveCount(0)
+}
+
+function expectRecoveryWrites(mock, ...rows) {
+  expect(mock.linkCalls.filter(({ method }) => method !== 'GET')).toEqual(
+    rows.map((row) => ({ method: 'DELETE', path: path + '/' + row._id })),
+  )
+}
+
+test('keeps page 1 controlled after archiving the only result on page 2', async ({ page, mock }) => {
+  const rows = recoveryRows()
+  const calls = await mockRecoveryPages(page, rows)
+  await openLinks(page)
+  const nav = page.getByRole('navigation', { name: 'Parent link pages' })
+  await nav.getByRole('button', { name: 'Next page' }).click()
+  await expect(nav).toContainText('26 items · Page 2 of 2')
+  await expect(nav.getByRole('button', { name: 'Previous page' })).toBeEnabled()
+  await expect(nav.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  await expect(relationship(page, rows[0].relation)).toHaveCount(0)
+
+  await archiveRecoveryRow(page, mock, rows[25])
+  await expect(nav).toContainText('25 items · Page 1 of 1')
+  await expect(nav.getByRole('button', { name: 'Page 1', exact: true })).toHaveAttribute('aria-current', 'page')
+  for (const name of ['First page', 'Previous page', 'Next page', 'Last page']) {
+    await expect(nav.getByRole('button', { name, exact: true })).toBeDisabled()
+  }
+  await expect(relationship(page, rows[0].relation)).toBeVisible()
+  await expect(relationship(page, rows[25].relation)).toHaveCount(0)
+  expect(calls.map(({ page }) => page)).toEqual(['1', '2', '2', '1'])
+
+  await archiveRecoveryRow(page, mock, rows[0])
+  await expect(nav).toContainText('24 items · Page 1 of 1')
+  await expect(relationship(page, rows[1].relation)).toBeVisible()
+  await expect(relationship(page, rows[0].relation)).toHaveCount(0)
+  expect(calls.map(({ page }) => page)).toEqual(['1', '2', '2', '1', '1'])
+  expectRecoveryWrites(mock, rows[25], rows[0])
+})
+
+test('recovers from page 2 when archival leaves zero active matches', async ({ page, mock }) => {
+  const rows = recoveryRows()
+  const calls = await mockRecoveryPages(page, rows)
+  await openLinks(page)
+  const nav = page.getByRole('navigation', { name: 'Parent link pages' })
+  await nav.getByRole('button', { name: 'Next page' }).click()
+  await expect(relationship(page, rows[25].relation)).toBeVisible()
+  for (const row of rows.slice(0, 25)) row.archived = true
+  await archiveRecoveryRow(page, mock, rows[25])
+  await expect(page.getByRole('heading', { name: 'No active parent links' })).toBeVisible()
+  await expect(nav).toHaveText('0 items')
+  await expect(nav.getByRole('button')).toHaveCount(0)
+  await expect(relationship(page, rows[25].relation)).toHaveCount(0)
+  expect(calls.map(({ page }) => page)).toEqual(['1', '2', '2', '1'])
+  expectRecoveryWrites(mock, rows[25])
+})
+
+for (const holdPage of ['2', '1']) {
+  test(`preserves newer filters when an obsolete page ${holdPage} recovery read settles`, async ({ page, mock }) => {
+    const rows = recoveryRows()
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const settled = Promise.withResolvers()
+    const calls = await mockRecoveryPages(page, rows, (query) =>
+      rows[25].archived && !query.status && query.page === holdPage ? { started, release, settled } : undefined)
+    const nav = page.getByRole('navigation', { name: 'Parent link pages' })
+    try {
+      await openLinks(page)
+      await nav.getByRole('button', { name: 'Next page' }).click()
+      await expect(relationship(page, rows[25].relation)).toBeVisible()
+      await archiveRecoveryRow(page, mock, rows[25])
+      await started.promise
+      const cancellation = page.waitForEvent('requestfailed', {
+        predicate: (request) => request.url() === `${apiBase}${path}/browse?page=${holdPage}`,
+      })
+      await page.getByLabel('Visibility').selectOption('archived')
+      await expect(nav).toContainText('1 item · Page 1 of 1')
+      await expect(relationship(page, rows[25].relation)).toContainText('Archived')
+      await cancellation
+      release.resolve()
+      await settled.promise
+      await expect(page.getByLabel('Visibility')).toHaveValue('archived')
+      await expect(nav).toContainText('1 item · Page 1 of 1')
+      await expect(relationship(page, rows[0].relation)).toHaveCount(0)
+      await expect(nav.getByRole('button', { name: 'Next page' })).toBeDisabled()
+      expect(calls).toEqual([
+        { page: '1' }, { page: '2' }, { page: '2' },
+        ...(holdPage === '1' ? [{ page: '1' }] : []),
+        { page: '1', status: 'archived' },
+      ])
+      expectRecoveryWrites(mock, rows[25])
+    } finally {
+      release.resolve()
+    }
+  })
+}
+
 test('cancels a pending write on tab takeover without exposing its response', async ({ page, context, mock }) => {
   await openLinks(page)
   const pending = mock.nextLink('POST', path, mockFailure(409, 'CONFLICT'), { pause: true })

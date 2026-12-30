@@ -261,8 +261,14 @@ function ParentLinksContent() {
   const [idError, setIdError] = useState('')
   const loadLinks = useCallback(async (signal) => {
     const result = await browseParentLinks(query, signal)
-    const last = Math.max(1, result.pagination.totalPages)
-    return query.page > last && !signal.aborted ? browseParentLinks({ ...query, page: last }, signal) : result
+    const lastPage = Math.max(1, result.pagination.totalPages)
+    if (query.page <= lastPage) return result
+
+    // Let the controlled query fetch the corrected page and preserve any newer filters.
+    if (!signal.aborted) {
+      setQuery((current) => current === query ? { ...current, page: lastPage } : current)
+    }
+    return null
   }, [query])
   const links = useLinkRead(loadLinks)
   const rows = links.data?.rows
