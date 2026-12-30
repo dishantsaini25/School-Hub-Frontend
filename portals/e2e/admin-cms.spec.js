@@ -652,7 +652,7 @@ test('archived editorial content restores to a draft and audit remains read-only
   await page.getByLabel('Visibility').selectOption('active')
   await expect(page.getByRole('cell', { name: 'Draft', exact: true })).toBeVisible()
   await page.goto('/admin/audit-logs')
-  await expect(page.getByRole('cell', { name: 'Synthetic administrator' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'Synthetic administrator' })).toBeVisible()
   await expect(page.getByRole('button', { name: /edit|archive|restore/i })).toHaveCount(0)
 })
 
@@ -734,6 +734,7 @@ test('audit details use the selected validated row and respect list authorizatio
   await expect(page.getByRole('navigation', { name: 'Pagination' })).toContainText('Page 2 of 2')
   denied = true
   await page.getByLabel('Sort').selectOption('oldest')
+  await page.getByRole('button', { name: 'Apply filters' }).click()
   await expect(page.getByRole('alert')).toContainText('Audit logs unavailable')
   await expect(detail).toHaveCount(0)
   await expect(page.getByText('Second action')).toHaveCount(0)
@@ -741,13 +742,27 @@ test('audit details use the selected validated row and respect list authorizatio
   denied = false
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('row', { name: /First action/ })).toBeVisible()
+  await page.getByLabel('Actor ID', { exact: true }).fill('invalid')
+  const lastRead = queries.length
+  await page.getByRole('button', { name: 'Apply filters' }).click()
+  await expect(page.getByLabel('Actor ID', { exact: true })).toHaveAttribute('aria-invalid', 'true')
+  expect(queries).toHaveLength(lastRead)
   await page.getByLabel('Actor ID', { exact: true }).fill(mediaId)
   await page.getByLabel('Exact action').fill('First action')
   await page.getByLabel('From UTC date').fill('2026-12-24')
+  await page.getByLabel('To UTC date').fill('2026-12-23')
+  await page.getByRole('button', { name: 'Apply filters' }).click()
+  await expect(page.getByLabel('To UTC date')).toHaveAttribute('aria-invalid', 'true')
+  expect(queries).toHaveLength(lastRead)
   await page.getByLabel('To UTC date').fill('2026-12-25')
+  await page.getByRole('button', { name: 'Apply filters' }).click()
   await expect.poll(() => queries.at(-1)).toEqual({
     page: '1', sort: 'oldest', actorId: mediaId, action: 'First action', dateFrom: '2026-12-24', dateTo: '2026-12-25',
   })
+  await expect(page.getByRole('status').filter({ hasText: 'Applied filters' })).toContainText('First action')
+  await page.getByRole('button', { name: 'Reset filters' }).click()
+  await expect.poll(() => queries.at(-1)).toEqual({ page: '1' })
+  await expect(page.getByLabel('Actor ID', { exact: true })).toHaveValue('')
 })
 
 const editorial = { _id: recordId, title: 'Fixture page', body: 'Page body', slug: 'fixture', status: 'draft', archived: false }
@@ -1127,7 +1142,7 @@ for (const [kind, endpoint, row] of [['pages', 'cms/pages', editorial], ['media'
     const before = queries.length
     await input.fill(row._id + '0')
     await apply.click()
-    await expect(page.getByRole('alert')).toHaveText('Use a 24-character hexadecimal ID.')
+    await expect(page.getByLabel('Record ID', { exact: true })).toHaveAccessibleDescription('Use a 24-character hexadecimal ID.')
     await expect(page.getByText('26 items · Page 2 of 2')).toBeVisible()
     expect(queries).toHaveLength(before)
     await input.fill(' ' + row._id + ' ')

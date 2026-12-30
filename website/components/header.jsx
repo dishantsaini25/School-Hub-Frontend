@@ -110,6 +110,7 @@ export function Header({ portal, children }) {
               }}
               onKeyDown={event => {
                 if (event.key === 'Escape' && campus.current.open) {
+                  event.preventDefault()
                   campus.current.open = false
                   campusToggle.current.focus()
                 }

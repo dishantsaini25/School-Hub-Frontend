@@ -7,6 +7,8 @@ import { useAdminList } from '../cms/api.js'
 import { listEnquiries, maxEnquiryPage } from './api.js'
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const Visibility = ({ archived }) => <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${archived
+  ? 'bg-ivory-mist text-accessible-muted' : 'bg-scholar-teal/10 text-scholar-teal'}`}>{archived ? 'Archived' : 'Active'}</span>
 const columns = [
   { key: 'name', header: 'Sender', rowHeader: true,
     render: ({ name }) => <span className="wrap-anywhere">{name}</span> },
@@ -16,7 +18,7 @@ const columns = [
   { key: 'createdAt', header: 'Submitted',
     render: ({ createdAt }) => <time dateTime={createdAt}>{dateTime.format(new Date(createdAt))}</time> },
   { key: 'archived', header: 'Archive status', render: ({ archived, archiveReason }) => <>
-    {archived ? 'Archived' : 'Active'}
+    <Visibility archived={archived} />
     {archived && archiveReason && <p className="wrap-anywhere">{archiveReason}</p>}
   </> },
 ]
@@ -47,7 +49,7 @@ function EnquiryDetails({ entry, close }) {
       <div><dt className="font-semibold">Email</dt><dd>{entry.email}</dd></div>
       <div><dt className="font-semibold">Submitted</dt>
         <dd><time dateTime={entry.createdAt}>{dateTime.format(new Date(entry.createdAt))}</time></dd></div>
-      <div><dt className="font-semibold">Archive status</dt><dd>{entry.archived ? 'Archived' : 'Active'}</dd></div>
+      <div><dt className="font-semibold">Archive status</dt><dd><Visibility archived={entry.archived} /></dd></div>
       {entry.archiveReason && <div><dt className="font-semibold">Archive reason</dt><dd>{entry.archiveReason}</dd></div>}
     </dl>
     <div><h3 className="font-semibold">Message</h3><p className="whitespace-pre-wrap wrap-anywhere">{entry.message}</p></div>
@@ -74,7 +76,10 @@ function Inbox() {
   const outside = pagination && result.rows.length === 0 && query.page > Math.max(1, lastPage)
 
   return <section className="min-w-0 space-y-4">
-    <h1 className="text-2xl font-semibold sm:text-3xl">Enquiries</h1>
+    <header className="space-y-1">
+      <h1 className="text-2xl font-semibold sm:text-3xl">Enquiries</h1>
+      <p className="text-sm text-accessible-muted">Review messages submitted through the school website.</p>
+    </header>
     {result.status === 'error' ? <ErrorState title="Enquiries unavailable" message={result.error.message}
       onRetry={() => setVersion((current) => current + 1)} /> : <>
       <DataTable caption="Enquiries" rows={result.rows} columns={columns} getRowId={(row) => row._id}

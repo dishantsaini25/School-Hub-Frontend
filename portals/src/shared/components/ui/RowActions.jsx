@@ -2,11 +2,11 @@ import { Ellipsis, LoaderCircle } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 
 function Action({ action, subject, iconOnly, describedBy, onSelect }) {
-  const { label, ariaLabel = `${label} for ${subject}`, icon: Icon, disabled, pending } = action
+  const { label, ariaLabel = `${label} for ${subject}`, icon: Icon, disabled, pending, destructive } = action
   return (
     <button type="button" aria-label={ariaLabel} aria-describedby={describedBy} aria-busy={pending || undefined}
       disabled={disabled || pending} onClick={onSelect}
-      className={iconOnly ? 'portal-icon-action' : 'portal-disclosure-action'}>
+      className={`${iconOnly ? 'portal-icon-action' : 'portal-disclosure-action'}${destructive ? ' text-error' : ''}`}>
       {pending ? <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> :
         Icon && <Icon aria-hidden="true" className="size-4" />}
       {!iconOnly && label}

@@ -58,9 +58,13 @@ export function ApplicantCheckout({ snapshot, credentials, signal, attempts, ada
 
   const hasAttempt = attempts.has(initial.invoice._id)
   const ready = checkoutAvailable(adapter)
+  const paymentLabel = payment.kind === 'paid' ? 'Paid' : hasAttempt ? 'Awaiting confirmation' : 'Unpaid'
   return <section className="applicant-checkout" aria-labelledby="applicant-fee-heading">
     <h3 id="applicant-fee-heading">Admission fee</h3>
-    <p>{formatAdmissionPaise(payment.invoice.amountPaise)} · {payment.kind === 'paid' ? 'Paid' : 'Unpaid'}</p>
+    <p className="applicant-fee-summary">
+      <strong>{formatAdmissionPaise(payment.invoice.amountPaise)}</strong>
+      <span className="applicant-payment-state" data-paid={payment.kind === 'paid'}>{paymentLabel}</span>
+    </p>
     {phase && <p role="status">{{
       ordering: 'Preparing checkout…', checkout: 'Checkout is open…', verifying: 'Verifying payment…',
       checking: 'Checking payment status…', receipt: 'Loading receipt…',

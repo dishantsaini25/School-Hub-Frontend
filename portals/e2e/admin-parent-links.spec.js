@@ -321,7 +321,7 @@ test('exact record ID validates, resets pagination and preserves the visibility 
   const before = calls.length
   await input.fill(recordId + '0')
   await apply.click()
-  await expect(page.getByRole('alert')).toHaveText('Use a 24-character hexadecimal ID.')
+  await expect(page.getByLabel('Record ID', { exact: true })).toHaveAccessibleDescription('Use a 24-character hexadecimal ID.')
   await expect(page.getByText('26 items · Page 2 of 2')).toBeVisible()
   expect(calls).toHaveLength(before)
   await input.fill(' ' + recordId + ' ')

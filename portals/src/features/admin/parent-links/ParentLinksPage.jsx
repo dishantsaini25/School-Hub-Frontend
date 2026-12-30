@@ -61,9 +61,12 @@ function AccountPicker({ scope, label, selected, onSelect, error, disabled, filt
       search={search} onSearchChange={setSearch} options={options} disabled={disabled}
       loading={!oversized && !disabled && !result.error && !result.data}
       error={oversized ? 'Enter at most 180 characters.' : result.error?.message}
+      validationError={error}
       emptyMessage="No matching active accounts"
-      onChange={(_, option) => onSelect(option.value ? option : null)} />
-    {error && <p role="alert" className="text-sm text-error">{error}</p>}
+      onChange={(_, option) => {
+        setSearch('')
+        onSelect(option.value ? option : null)
+      }} />
     {result.error && <Button variant="ghost" size="sm" onClick={result.retry}>Retry {label.toLowerCase()} search</Button>}
   </div>
 }
@@ -256,7 +259,11 @@ function ParentLinksContent() {
   const [query, setQuery] = useState({ page: 1 })
   const [recordId, setRecordId] = useState('')
   const [idError, setIdError] = useState('')
-  const loadLinks = useCallback((signal) => browseParentLinks(query, signal), [query])
+  const loadLinks = useCallback(async (signal) => {
+    const result = await browseParentLinks(query, signal)
+    const last = Math.max(1, result.pagination.totalPages)
+    return query.page > last && !signal.aborted ? browseParentLinks({ ...query, page: last }, signal) : result
+  }, [query])
   const links = useLinkRead(loadLinks)
   const rows = links.data?.rows
   const loadNames = useCallback((signal) => readLinkedAccounts(rows, signal), [rows])
@@ -316,11 +323,11 @@ function ParentLinksContent() {
         setIdError('')
         filter('id', id)
       }}>
-        <Input label="Record ID" value={recordId} onChange={(event) => setRecordId(event.target.value)} />
+        <Input label="Record ID" type="search" value={recordId} error={idError}
+          onChange={(event) => { setRecordId(event.target.value); setIdError('') }} />
         <Button type="submit" variant="outline">Apply ID filter</Button>
       </form>
-      {idError && <p role="alert">{idError}</p>}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid items-start gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-2 lg:grid-cols-4">
         <Select label="Visibility" value={query.status ?? 'active'} onChange={(event) => filter('status', event.target.value)}
           options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} />
         <Select label="Sort" value={query.sort ?? 'newest'} onChange={(event) => filter('sort', event.target.value)}
@@ -341,7 +348,7 @@ function ParentLinksContent() {
             return <RowActions subject={subject}
               primary={[
                 { label: 'View relationship', icon: Eye, onAction: (trigger) => open(trigger, { detail: link }) },
-                ...(!link.archived ? [{ label: 'Archive', ariaLabel: 'Archive link for ' + subject, icon: Archive,
+                ...(!link.archived ? [{ label: 'Archive', ariaLabel: 'Archive link for ' + subject, icon: Archive, destructive: true,
                   onAction: (trigger) => open(trigger, { link }) }] : []),
               ]} />
           }} />

@@ -14,6 +14,16 @@ import MediaPreview from './MediaPreview.jsx'
 
 const labels = { pages: 'Pages', heroes: 'Heroes', gallery: 'Gallery', notices: 'Notices', events: 'Events',
   faqs: 'FAQs', settings: 'Settings', media: 'Media' }
+const descriptions = {
+  pages: 'Manage page content for the school website.',
+  heroes: 'Manage featured images and text on the home page.',
+  gallery: 'Manage photos and captions shown in the public gallery.',
+  notices: 'Manage announcements published on the school website.',
+  events: 'Manage event dates and descriptions.',
+  faqs: 'Manage answers to frequently asked questions.',
+  settings: 'Manage shared school information used on the website.',
+  media: 'Upload, preview, and archive website images.',
+}
 const kinds = [...editorialKinds, 'media']
 const collectionLinks = kinds.map((kind) => ({ to: '/admin/cms/' + kind, label: labels[kind] }))
 const choices = (...values) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
@@ -90,6 +100,8 @@ function Collection({ owner, kind }) {
   const detail = selection?.query === query && selection.version === version
     ? result.rows.find((row) => row._id === selection.id) : null
   const isMedia = kind === 'media'
+  const mode = dialog?.mode
+  const needsMedia = imageKind(kind) && (mode === 'create' || mode === 'edit')
   const currentMedia = mediaResult?.version === version ? mediaResult : null
   const media = currentMedia?.rows
   const reload = () => setVersion((current) => current + 1)
@@ -105,14 +117,14 @@ function Collection({ owner, kind }) {
     }
   }, [])
   useEffect(() => {
-    if (!imageKind(kind)) return undefined
+    if (!needsMedia || currentMedia) return
     const controller = new AbortController()
     loadActiveMedia(controller.signal).then(
       (rows) => { if (!controller.signal.aborted) setMediaResult({ version, rows }) },
       () => { if (!controller.signal.aborted) setMediaResult({ version, failed: true }) },
     )
     return () => controller.abort()
-  }, [kind, version])
+  }, [needsMedia, version, currentMedia])
 
   useEffect(() => {
     if (dialog || detail || detailId || !opener.current) return
@@ -314,11 +326,9 @@ function Collection({ owner, kind }) {
   const mutationsBlocked = busy || storageUnavailable || Boolean(recovery)
   const resolved = recovery?.resolution && recovery.resolution !== 'failed'
   const canReloadSetting = editableResolutions.includes(recovery?.resolution)
-  const mode = dialog?.mode
   const settingsEdit = kind === 'settings' && mode === 'edit'
   const unchanged = settingsEdit && settingFields.every((key) => values[key]?.trim() === dialog.record[key])
   const lifecycle = mode === 'archive' || mode === 'restore'
-  const needsMedia = imageKind(kind) && dialog && !lifecycle
   const selectedImage = media?.find(({ _id }) => _id === values.imageId)
   const imageOption = ({ _id, url }) => ({ value: _id, label: _id + ' / ' + url })
   const imageOptions = (media ?? []).filter(({ _id, url }) =>
@@ -336,8 +346,9 @@ function Collection({ owner, kind }) {
     ] : []),
     { key: isMedia ? 'url' : 'title', header: isMedia ? 'Image URL' : 'Title',
       render: (row) => <span className="break-all">{row[isMedia ? 'url' : 'title']}</span> },
-    { key: 'archived', header: 'Visibility', render: (row) => row.archived ? 'Archived' : 'Active' },
-    ...(!isMedia ? [{ key: 'status', header: 'Publication', render: (row) => row.status === 'published' ? 'Published' : 'Draft' }] : []),
+    { key: 'archived', header: 'Visibility', render: (row) => <span className="whitespace-nowrap">{row.archived ? 'Archived' : 'Active'}</span> },
+    ...(!isMedia ? [{ key: 'status', header: 'Publication', render: (row) => <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${row.status === 'published'
+      ? 'bg-scholar-teal/10 text-scholar-teal' : 'bg-ivory-mist text-accessible-muted'}`}>{row.status === 'published' ? 'Published' : 'Draft'}</span> }] : []),
     ...(kind === 'pages' ? [{ key: 'slug', header: 'Slug' }] : []),
     ...(kind === 'events' ? [{ key: 'date', header: 'Date' }] : []),
     ...(isMedia ? [
@@ -347,15 +358,17 @@ function Collection({ owner, kind }) {
     ] : []),
   ]
   return <section className="min-w-0 space-y-4">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h1 className="text-2xl font-semibold sm:text-3xl">{labels[kind]}</h1>
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold sm:text-3xl">{labels[kind]}</h1>
+        <p className="text-sm text-accessible-muted">{descriptions[kind]}</p>
+      </div>
       <Button ref={addButton} onClick={(event) => { opener.current = event.currentTarget; open('create') }}
-        disabled={mutationsBlocked || (imageKind(kind) && !media)}>
+        disabled={mutationsBlocked}>
         {isMedia ? 'Upload image' : 'Add content'}
       </Button>
-    </div>
+    </header>
     <RoutePills label="CMS collections" links={collectionLinks} />
-    {!needsMedia && mediaFeedback}
     {notice && <p role="status">{notice}</p>}
     {previous && !recovery && !storageUnavailable && <p role="status">{previous.pending ? 'Change pending.' : previous.finding}</p>}
     {previous === storageBlocked && <ErrorState title="Settings changes are locked"
@@ -399,17 +412,17 @@ function Collection({ owner, kind }) {
       setIdError('')
       filter('id', id)
     }}>
-      <Input label="Record ID" value={recordId} onChange={(event) => setRecordId(event.target.value)} />
+      <Input label="Record ID" type="search" error={idError} value={recordId}
+        onChange={(event) => { setRecordId(event.target.value); setIdError('') }} />
       <Button type="submit" variant="outline">Apply ID filter</Button>
     </form>
-    {idError && <p role="alert">{idError}</p>}
     <div className="grid gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-2 xl:grid-cols-4">
       <Select label="Visibility" value={query.status ?? 'active'} options={choices('active', 'archived', 'all')} onChange={(event) => filter('status', event.target.value)} />
       <Select label="Sort" value={query.sort ?? 'newest'}
         options={[...choices('newest', 'oldest'), ...(!isMedia ? [{ value: 'titleAsc', label: 'Title' }] : []),
           ...(kind === 'events' ? [{ value: 'dateAsc', label: 'Date' }] : [])]} onChange={(event) => filter('sort', event.target.value)} />
       {!isMedia && <>
-        <Input label={kind === 'pages' ? 'Search title or slug' : 'Search title'} maxLength={180} value={search}
+        <Input label={kind === 'pages' ? 'Search title or slug' : 'Search title'} type="search" maxLength={180} value={search}
           onChange={(event) => setSearch(event.target.value)} />
         <Select label="Publication filter" value={query.publication ?? ''} options={[{ value: '', label: 'Any' }, ...choices('draft', 'published')]}
           onChange={(event) => filter('publication', event.target.value)} />
@@ -424,7 +437,8 @@ function Collection({ owner, kind }) {
         loading={result.status === 'loading'} renderActions={(row) => {
           const subject = isMedia ? 'image ' + row._id : row.title + ' (' + row._id + ')'
           const action = (label, icon, callback, disabled) => ({
-            label, icon, disabled, onAction: (trigger) => { opener.current = trigger; callback() },
+            label, icon, disabled, destructive: label === 'Archive',
+            onAction: (trigger) => { opener.current = trigger; callback() },
           })
           const primary = []
           if (!isMedia) primary.push(action('View details', Eye, () => setSelection({ id: row._id, query, version })))
@@ -434,7 +448,7 @@ function Collection({ owner, kind }) {
             if (!isMedia) primary.push(action('Edit', Pencil, () => {
               if (isSettings) void editSetting(row._id)
               else open('edit', row)
-            }, mutationsBlocked || detailId === row._id || (imageKind(kind) && !media)))
+            }, mutationsBlocked || detailId === row._id))
             primary.push(action('Archive', Archive, () => open('archive', row), mutationsBlocked))
           }
           return <RowActions subject={subject} primary={primary} />

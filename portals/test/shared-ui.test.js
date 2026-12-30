@@ -109,9 +109,8 @@ test('pagination uses backend totals and correctly disables controls at both bou
   assert.match(last, /aria-label="Next page"[^>]*disabled=""/)
   assert.doesNotMatch(last, /aria-label="Previous page"[^>]*disabled=""/)
   const empty = pagination(1, 0, 0)
-  assert.match(empty, /0 items · Page 0 of 0/)
-  assert.match(empty, /aria-label="Previous page"[^>]*disabled=""/)
-  assert.match(empty, /aria-label="Next page"[^>]*disabled=""/)
+  assert.match(empty, />0 items</)
+  assert.doesNotMatch(empty, /<button|<select|Page 0/)
 })
 
 test('pagination retains server totals without exposing page numbers past the backend ceiling', () => {

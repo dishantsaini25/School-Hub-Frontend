@@ -216,11 +216,11 @@ body:has(#mobile-navigation[open]) { overflow: hidden; }
 .form-actions { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1rem; }
 
 .site-footer { background: var(--color-warm-ivory); color: var(--color-ink-slate); border-top: var(--hairline); }
-.footer-main { display: grid; grid-template-columns: 1.35fr repeat(3, minmax(0, 1fr)); gap: 2rem; padding-block: clamp(1.6rem, 3vw, 2.75rem); }
+.footer-main { display: grid; grid-template-columns: 1.15fr repeat(3, minmax(0, 1fr)); gap: clamp(.9rem, 3vw, 2rem); padding-block: clamp(1.25rem, 2.5vw, 2rem); }
 .site-footer .wordmark, .footer-main h2 { color: var(--color-royal-midnight); }
 .site-footer :focus-visible { outline-color: var(--color-scholar-teal); }
 .footer-main p { max-width: 24ch; margin-top: .75rem; font-size: .9rem; }
-.footer-main h2 { margin-bottom: .6rem; font-size: 1rem; letter-spacing: 0; }
+.footer-main h2 { margin-bottom: .35rem; font-size: 1rem; letter-spacing: 0; }
 .footer-main nav a { display: flex; align-items: center; min-height: 44px; width: fit-content; font-size: .9rem; }
 
 @keyframes rise-in { from { opacity: .72; transform: translateY(12px); } to { opacity: 1; transform: none; } }
@@ -237,6 +237,7 @@ body:has(#mobile-navigation[open]) { overflow: hidden; }
 @media (min-width: 1021px) {
   #mobile-navigation[open] { display: none; }
   body:has(#mobile-navigation[open]) { overflow: auto; }
+  .footer-main nav a { min-height: 36px; }
 }
 @media (max-width: 760px) {
   .intro-grid, .feature-grid, .article-grid, .contact-grid { grid-template-columns: minmax(0, 1fr); }
@@ -324,10 +325,12 @@ body:has(#mobile-navigation[open]) { overflow: hidden; }
 .desktop-nav { gap: clamp(.85rem, 1.6vw, 1.75rem); }
 .campus-panel { border-radius: .45rem; }
 .campus-panel a { border-radius: .3rem; }
+.utility .portal-link { padding-inline: .65rem; border-inline: 1px solid rgb(255 255 255 / .18); }
 .editorial-list { display: grid; gap: .7rem; border-top: 0; }
 .editorial-list > li {
   padding: clamp(.9rem, 2vw, 1.3rem); border: var(--hairline); border-radius: .55rem; background: var(--color-porcelain);
 }
+.notice-date { display: block; font-variant-numeric: tabular-nums; }
 .event-list > li > time { align-self: start; border-radius: .3rem; white-space: nowrap; }
 .gallery-grid { gap: clamp(.9rem, 2.5vw, 1.6rem); }
 .gallery-grid figure { min-width: 0; border: var(--hairline); border-radius: .55rem; overflow: hidden; }
