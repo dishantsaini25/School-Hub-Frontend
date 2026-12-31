@@ -12,7 +12,11 @@ async function openExams(page) {
 }
 
 async function selectExam(page) {
-  await page.getByRole('combobox', { name: 'Authorized exam' }).selectOption(f.examId)
+  const exam = page.getByRole('combobox', { name: 'Authorized exam' })
+  await exam.fill('Synthetic science exam')
+  await expect(page.getByRole('option', { name: /Synthetic science exam/ })).toHaveCount(1)
+  await exam.press('ArrowDown')
+  await exam.press('Enter')
   await expect(page.getByRole('heading', { name: f.students[0].name, exact: true })).toBeVisible()
 }
 
@@ -41,6 +45,8 @@ test('validates and submits a marks batch including absent zero, then confirms i
   await page.getByLabel(`Marks for ${f.students[0].name}`).fill('100')
   await page.getByLabel(`Marks for ${f.students[1].name}`).fill('0')
   await page.getByRole('checkbox', { name: 'Absent (0 marks)' }).nth(1).check()
+  await page.getByRole('searchbox', { name: 'Find a student' }).fill(f.students[1].code)
+  await expect(page.getByLabel(`Marks for ${f.students[0].name}`)).toBeHidden()
   await page.getByRole('button', { name: 'Save exam marks' }).click()
   await expect(page.getByText('All marks in the earlier batch are confirmed in the refreshed records.')).toBeVisible()
   const calls = workflow.calls.filter(({ key, method }) => key === 'marksBulk' && method === 'POST')

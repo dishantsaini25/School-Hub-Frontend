@@ -13,6 +13,12 @@ function isHttps(value) {
   }
 }
 
+export function safeResourceLink(value) {
+  if (!isHttps(value)) return null
+  const url = new URL(value)
+  return url.username || url.password ? null : value
+}
+
 export function resourcePairs(allocations, classNames) {
   const options = new Map()
   for (const { sectionId, subjectId } of validAllocationPairs(allocations)) {
@@ -32,7 +38,7 @@ export function prepareResource(mode, fields, pair, original) {
   const { title, description, url } = fields
   if (!textWithin(title, 180)) errors.title = 'Enter a title of 1 to 180 characters.'
   if (!textWithin(description, 2000)) errors.description = 'Enter a description of 1 to 2000 characters.'
-  if (url.trim() && !isHttps(url.trim())) errors.url = 'Enter a valid HTTPS URL.'
+  if (url.trim() && !safeResourceLink(url.trim())) errors.url = 'Enter a valid HTTPS URL.'
   if (mode === 'create' && !pair) errors.scope = 'Select an allocated section and subject.'
 
   const values = { title: title.trim(), description: description.trim(), ...(url.trim() && { url: url.trim() }) }

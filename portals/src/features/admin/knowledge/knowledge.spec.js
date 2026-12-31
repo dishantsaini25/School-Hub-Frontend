@@ -143,7 +143,9 @@ test('rejects invalid fields and unsupported option text, and requires approval 
   await dialog(page).getByRole('button', { name: 'Review ingestion' }).click()
   await expect(dialog(page).getByText('Select a supported category.')).toBeVisible()
   await expect(dialog(page).getByText('Select a supported audience.')).toBeVisible()
-  await expect(dialog(page).getByRole('textbox', { name: 'Policy text' })).toHaveAccessibleDescription('Enter document text of 10 to 12000 characters.')
+  await expect(dialog(page).getByRole('group', { name: 'Category selection' })).toHaveAccessibleDescription('Select a supported category.')
+  await expect(dialog(page).getByRole('group', { name: 'Audience selection' })).toHaveAccessibleDescription('Select a supported audience.')
+  await expect(dialog(page).getByRole('textbox', { name: 'Policy text' })).toHaveAccessibleDescription('Use 10 to 12,000 characters. Enter document text of 10 to 12000 characters.')
   await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toHaveAttribute('aria-invalid', 'true')
   await dialog(page).getByRole('button', { name: 'Cancel' }).click()
   await fill(page, 'Synthetic policy', { approve: false })
@@ -164,6 +166,9 @@ test('archives only after confirmation with a valid reason and refreshes the act
   const state = await intercept(page, mock, [sample(1)])
   await open(page)
   await page.getByRole('button', { name: 'Archive for Policy document 1' }).click()
+  await expect(dialog(page).getByText('FAQ', { exact: true })).toBeVisible()
+  await expect(dialog(page).getByText('Teachers', { exact: true })).toBeVisible()
+  await expect(dialog(page).getByRole('textbox', { name: 'Archive reason' })).toBeFocused()
   await dialog(page).getByRole('button', { name: 'Cancel' }).click()
   expect(writes(state)).toHaveLength(0)
   await page.getByRole('button', { name: 'Archive for Policy document 1' }).click()
@@ -324,23 +329,87 @@ test('switching accounts discards the previous draft and suppresses obsolete wri
   expect(writes(state)).toHaveLength(1)
 })
 
-test('keeps the metadata table and confirmation usable at mobile, tablet and desktop widths', async ({ page, mock }) => {
+test('searches authorized metadata locally and keeps archive actions tied to the matching document', async ({ page, mock }) => {
+  const state = await intercept(page, mock, [sample(1), sample(2, { title: 'Term dates', category: 'calendar', audience: 'parent' })])
+  await open(page)
+  const search = page.getByRole('searchbox', { name: 'Search documents' })
+  await search.fill('  PARENTS ')
+  await expect(page.getByRole('rowheader', { name: 'Term dates' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'Policy document 1' })).toHaveCount(0)
+  await expect(page.getByText('Showing 1 of 2 active documents')).toBeVisible()
+  await page.getByRole('button', { name: 'Archive for Term dates' }).press('Enter')
+  await expect(dialog(page).getByText('Calendar', { exact: true })).toBeVisible()
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByRole('button', { name: 'Archive for Term dates' })).toBeFocused()
+  await search.fill('No such policy')
+  await expect(page.getByRole('heading', { name: 'No matching documents' })).toBeVisible()
+  await search.fill('document 1')
+  await expect(page.getByRole('rowheader', { name: 'Policy document 1' })).toBeVisible()
+  expect(state.calls.map(({ method }) => method)).toEqual(['GET'])
+})
+
+test('distinguishes loading, read failure and confirmed empty states at all supported widths', async ({ page, mock }, testInfo) => {
+  const state = await intercept(page, mock)
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  state.intercept = async () => {
+    started.resolve()
+    await release.promise
+    return mockFailure(500, 'INTERNAL')
+  }
+  const capture = async (label, target) => {
+    for (const width of [320, 768, 1440]) {
+      await page.setViewportSize({ width, height: 900 })
+      await expect(target).toBeVisible()
+      await expect(page.getByRole('table', { name: 'Knowledge documents' })).toHaveCount(0)
+      if (label === 'empty') await expect(add(page)).toBeEnabled()
+      else await expect(add(page)).toBeDisabled()
+      expect(await page.evaluate(() => {
+        const root = globalThis.document.documentElement
+        return root.scrollWidth <= root.clientWidth
+      })).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath(`${label}-${width}.png`) })
+    }
+  }
+  try {
+    await open(page)
+    await started.promise
+    await capture('loading', page.getByText('Loading knowledge documents…', { exact: true }))
+    release.resolve()
+    await capture('error', page.getByRole('heading', { name: 'Unable to load knowledge' }))
+    state.intercept = undefined
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await capture('empty', page.getByRole('heading', { name: 'No active knowledge documents' }))
+    await expect(add(page)).toBeEnabled()
+    expect(state.calls.map(({ method }) => method)).toEqual(['GET', 'GET'])
+  } finally {
+    release.resolve()
+  }
+})
+
+test('keeps the metadata table and confirmation usable at mobile, tablet and desktop widths', async ({ page, mock }, testInfo) => {
   const state = await intercept(page, mock, [sample(1, { title: 'x'.repeat(180) })])
   await open(page)
   const table = page.getByRole('region', { name: 'Knowledge documents' })
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     await expect(table).toBeVisible()
+    const scrollRegion = table.and(page.locator('[tabindex="0"]'))
+    await scrollRegion.focus()
+    await expect(scrollRegion).toBeFocused()
     expect(await page.evaluate(() => {
       const root = globalThis.document.documentElement
       return root.scrollWidth <= root.clientWidth
     })).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`populated-${width}.png`) })
   }
   await fill(page, 'x'.repeat(180))
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     await expect(confirm(page)).toBeVisible()
     expect(await dialog(page).evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await expect(dialog(page).getByRole('button', { name: 'Back to form' })).toBeFocused()
+    await page.screenshot({ path: testInfo.outputPath(`confirmation-${width}.png`) })
   }
   await page.keyboard.press('Escape')
   await expect(dialog(page)).toHaveCount(0)

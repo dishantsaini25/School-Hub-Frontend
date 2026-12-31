@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseResourcePage, prepareResource, resourcePairs, validateResourceWrite } from './data.js'
+import { parseResourcePage, prepareResource, resourcePairs, safeResourceLink, validateResourceWrite } from './data.js'
 import { beginRecovery, clearRecovery, readRecovery } from './recovery.js'
 
 const id = (n) => n.toString(16).padStart(24, '0')
@@ -33,6 +33,17 @@ test('resource edits omit immutable scope and leave a blank URL unchanged', () =
   const original = { ...row, url: 'https://example.invalid' }
   assert.deepEqual(prepareResource('edit', { ...fields, title: ' Revised ' }, pair, original), { errors: {}, payload: { title: 'Revised' } })
   assert.ok(prepareResource('edit', fields, pair, original).errors.form)
+})
+
+test('only opens credential-free HTTPS URLs and preserves a saved link when an edit omits it', () => {
+  const safeUrl = 'https://example.invalid/guide#section'
+  assert.equal(safeResourceLink(safeUrl), safeUrl)
+  for (const url of ['https://synthetic@example.invalid', 'http://example.invalid', 'javascript:alert(1)', '']) {
+    assert.equal(safeResourceLink(url), null)
+  }
+  const saved = { ...row, url: 'https://synthetic@example.invalid' }
+  assert.ok(prepareResource('create', { ...fields, url: saved.url }, pair).errors.url)
+  assert.deepEqual(prepareResource('edit', { ...fields, title: 'Revised' }, pair, saved).payload, { title: 'Revised' })
 })
 
 test('list validation rejects another teacher, duplicates, archived rows and a mismatched page', () => {

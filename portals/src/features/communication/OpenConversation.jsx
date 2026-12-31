@@ -25,8 +25,11 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
   const key = creationKey(actorId, studentId)
   const creationPending = busy || pendingCreations.has(key)
   const eligible = teachers?.some(({ id }) => id === teacherId)
-  const teacherOptions = (teachers ?? []).map(({ id, name }) => ({ value: id, label: name }))
-  const matchingTeachers = teacherOptions.filter(({ label }) => label.toLowerCase().includes(search.trim().toLowerCase()))
+  const teacherOptions = (teachers ?? []).map(({ id, name, subjects }) => ({ value: id, label: name, subjects }))
+  const searching = search.trim().toLowerCase()
+  const matchingTeachers = teacherOptions.filter(({ label, subjects }) =>
+    [label, ...subjects].some((value) => value.toLowerCase().includes(searching)))
+  const teacherOption = eligible ? teacherOptions.find(({ value }) => value === teacherId) : undefined
   const canRetry = !creationPending && !writePending && rows && marker?.actorId === actorId && marker.studentId === studentId &&
     !match && teachers?.some(({ id }) => id === marker.teacherId)
 
@@ -106,7 +109,7 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
 
   return <section aria-labelledby="open-conversation-heading" className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4 sm:p-5">
     <h2 id="open-conversation-heading" className="text-xl font-semibold text-royal-midnight">Start a conversation</h2>
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p role="status" className="rounded-control bg-ivory-mist p-3 text-sm [overflow-wrap:anywhere]">{notice}</p>}
     {cleanup ? <>
       <p role="status">The request no longer needs to be retried. Verify browser recovery storage before starting another conversation.</p>
       <Button variant="outline" disabled={busy || !rows} onClick={() => finish(cleanup)}>Retry conversation cleanup</Button>
@@ -121,15 +124,16 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
         {match ? 'Open available conversation' : 'Check for conversation'}
       </Button>}
       {canRetry && <Button variant="outline" onClick={retryOriginal}>Retry original conversation</Button>}
-    </> : <form onSubmit={initiate} className="flex flex-wrap items-end gap-3">
-      <div className="min-w-0 w-full max-w-sm">
+    </> : <form onSubmit={initiate} className="space-y-3">
+      <div className="min-w-0">
         <SearchableSelect label="Teacher" value={eligible ? teacherId : ''} search={search} options={matchingTeachers}
-          selectedOption={teacherOptions.find(({ value }) => value === teacherId)}
+          emptyMessage="No available teachers match your search" selectedOption={teacherOption}
           disabled={!teachers?.length || !rows || creationPending || writePending}
           onSearchChange={(value) => { setSearch(value); setTeacherId('') }}
           onChange={(value) => { setTeacherId(value); setSearch('') }} />
       </div>
-      <Button type="submit" disabled={!eligible || !rows || creationPending || writePending}>Open conversation</Button>
+      {teacherOption && <p className="text-sm text-accessible-muted [overflow-wrap:anywhere]">Subjects: {teacherOption.subjects.join(', ')}</p>}
+      <Button type="submit" loading={creationPending} disabled={!eligible || !rows || creationPending || writePending}>Open conversation</Button>
     </form>}
   </section>
 }

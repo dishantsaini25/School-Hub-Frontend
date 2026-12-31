@@ -86,12 +86,16 @@ test('validates the audience and message and cancelling confirmation sends nothi
   const calls = await intercept(page, mock, sent(1))
   await open(page)
   await review(page).click()
-  await expect(page.getByRole('combobox', { name: 'Audience' })).toHaveAccessibleDescription('Select an audience.')
+  const audience = page.getByRole('combobox', { name: 'Audience' })
+  await expect(audience).toHaveAccessibleDescription('Choose the role that should receive this message. Select an audience.')
+  await expect(audience).toBeFocused()
   await expect(message(page)).toHaveAttribute('aria-invalid', 'true')
   await expect(message(page)).toHaveAccessibleDescription(/Enter an announcement of 1 to 2000 characters/)
   await page.getByRole('combobox', { name: 'Audience' }).selectOption('student')
   await message(page).fill('a'.repeat(2001))
   await review(page).click()
+  await expect(message(page)).toBeFocused()
+  await expect(page.getByText('2001 / 2000 characters', { exact: true })).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await prepare(page, 'student', 'Notice pending approval')
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
@@ -201,18 +205,51 @@ test('a late response cannot expose the earlier admin draft or resolve that admi
   expect(calls).toHaveLength(1)
 })
 
-test('long confirmation text fits mobile, tablet and desktop and supports Escape', async ({ page, mock }) => {
+test('a definitive rejection preserves the draft and requires a new confirmation', async ({ page, mock }) => {
+  let response = mockFailure(400, 'INVALID')
+  const calls = await intercept(page, mock, () => response)
+  await open(page)
+  await prepare(page, 'student')
+  await confirm(page).click()
+  await expect(page.getByRole('alert')).toContainText('The server rejected the announcement.')
+  await expect(message(page)).toHaveValue('Synthetic school notice')
+  await expect(page.getByRole('combobox', { name: 'Audience' })).toHaveValue('student')
+  await expect(page.getByRole('region', { name: 'Announcement recovery' })).toHaveCount(0)
+  expect(calls).toHaveLength(1)
+  response = sent(1)
+  await review(page).press('Enter')
+  expect(calls).toHaveLength(1)
+  await confirm(page).click()
+  await expect(page.getByText('Announcement sent to 1 recipient.')).toBeVisible()
+  expect(calls).toEqual(Array.from({ length: 2 }, () => ({
+    actorId: firstId, body: { role: 'student', text: 'Synthetic school notice' },
+  })))
+})
+
+test('long confirmation text fits mobile, tablet and desktop and supports Escape', async ({ page, mock }, testInfo) => {
   const calls = await intercept(page, mock, sent(1))
   await open(page)
+  await page.getByRole('combobox', { name: 'Audience' }).selectOption('student')
+  await message(page).fill('a'.repeat(2000))
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(page.getByText('2000 / 2000 characters', { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath(`compose-${width}.png`), fullPage: true })
+  }
   await prepare(page, 'student', 'a'.repeat(2000))
   const dialog = page.getByRole('dialog')
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     await expect(confirm(page)).toBeVisible()
+    const preview = dialog.getByRole('region', { name: 'Message preview' })
+    await preview.focus()
+    await expect(preview).toBeFocused()
     expect(await dialog.evaluate((node) => {
       const root = globalThis.document.documentElement
       return node.scrollWidth <= node.clientWidth && root.scrollWidth <= root.clientWidth
     })).toBe(true)
+    expect(await preview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await page.screenshot({ path: testInfo.outputPath(`confirmation-${width}.png`) })
   }
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)

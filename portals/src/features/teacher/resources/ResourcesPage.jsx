@@ -8,7 +8,7 @@ import { readClasses, readClassNames } from '../api.js'
 import { isId } from '../dashboard-data.js'
 import { useTeacherRead } from '../useTeacherRead.js'
 import { readResource, readResourceRecovery, readResources, writeResource } from './api.js'
-import { accessDenied, resourcePairs } from './data.js'
+import { accessDenied, resourcePairs, safeResourceLink } from './data.js'
 import { beginRecovery, clearRecovery, readRecovery } from './recovery.js'
 import ResourceForm from './ResourceForm.jsx'
 
@@ -25,14 +25,18 @@ function ReadError({ error, onRetry, title }) {
 }
 
 function ResourceDetails({ resource, scopeLabel, showContent }) {
+  const link = safeResourceLink(resource.url)
   return (
     <dl className={`space-y-3 ${wrap}`}>
       <div><dt className="font-semibold">Title</dt><dd>{resource.title}</dd></div>
-      <div><dt className="font-semibold">Allocated section and subject</dt><dd>{scopeLabel(resource)}</dd></div>
+      <div><dt className="font-semibold">Class, section and subject</dt><dd>{scopeLabel(resource)}</dd></div>
       {showContent && <>
         <div><dt className="font-semibold">Description</dt><dd className="whitespace-pre-wrap">{resource.description}</dd></div>
         {resource.url && <div><dt className="font-semibold">Resource link</dt><dd>
-          <a className="text-scholar-teal underline" href={resource.url} target="_blank" rel="noopener noreferrer">Open resource link</a>
+          {link ? <>
+            <a className="text-scholar-teal underline" href={link} target="_blank" rel="noopener noreferrer">Open resource link</a>
+            <span className="block text-sm text-accessible-muted">{new URL(link).hostname}</span>
+          </> : 'The saved link is unavailable for safe opening.'}
         </dd></div>}
       </>}
     </dl>
@@ -149,7 +153,7 @@ function ResourcesContent({ actorId }) {
 
   const columns = [
     { key: 'title', header: 'Title', rowHeader: true, render: ({ title }) => <span className={`block min-w-40 ${wrap}`}>{title}</span> },
-    { key: 'scope', header: 'Section and subject', render: (row) => <span className={`block min-w-36 ${wrap}`}>{scopeLabel(row)}</span> },
+    { key: 'scope', header: 'Class, section and subject', render: (row) => <span className={`block min-w-36 ${wrap}`}>{scopeLabel(row)}</span> },
   ]
 
   const resource = resourceId && detail.status === 'ready' ? detail.data : null
@@ -203,6 +207,7 @@ function ResourcesContent({ actorId }) {
         {resourceId && detail.status === 'loading' && <LoadingState label="Loading resource details" />}
         {detailError && <ReadError error={detail.error} title="Unable to load resource details" onRetry={suppressList ? undefined : detail.retry} />}
         {resource && <ResourceDetails resource={resource} scopeLabel={scopeLabel} showContent={dialog.mode === 'details'} />}
+        {pending && <p role="status" className="my-2 text-sm text-accessible-muted">Saving resource change…</p>}
         {((dialog.mode === 'create' && allocations.status === 'ready' && options.length > 0) ||
           (dialog.mode !== 'details' && editScopeReady)) && (
           <ResourceForm mode={dialog.mode} resource={resource} options={options} onSave={save} onCancel={close} pending={pending} />

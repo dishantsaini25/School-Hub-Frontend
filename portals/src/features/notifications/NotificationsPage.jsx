@@ -7,8 +7,7 @@ import { Button, Pagination } from '../../shared/components/ui/index.js'
 import { isId } from '../communication/data.js'
 import { useConversationRead } from '../communication/useConversationRead.js'
 import { markNotificationRead, readNotifications } from './api.js'
-
-const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+import NotificationList from './NotificationList.jsx'
 const denied = (error) => [401, 403, 404].includes(error?.status) || ['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND'].includes(error?.code)
 
 function feedback(outcome, rows) {
@@ -92,27 +91,19 @@ function Inbox({ actorId, role }) {
         if (!lock.current) { setConfirmed(null); inbox.retry() }
       }}>Refresh notifications</Button>}
     </header>
-    {message && <p role="status">{message}</p>}
+    {message && <p role="status" className="rounded-control bg-ivory-mist p-3 text-sm">{message}</p>}
+    {pending && <p role="status" className="text-sm text-accessible-muted">Updating read status…</p>}
     {inbox.status === 'loading' && <LoadingState label="Loading notifications…" />}
     {inbox.status === 'error' && <ErrorState title={denied(inbox.error) ? 'Notification access denied' : 'Unable to load notifications'}
       message={denied(inbox.error) ? 'Refresh to check access to your inbox.' : 'Try a fresh read of your inbox.'}
       onRetry={inbox.retry} retryLabel="Refresh notifications" />}
     {ready && !rows.length && <EmptyState title="No notifications on this page" description="School notifications will appear here." />}
-    {rows.length > 0 && <ul aria-label="School notifications" className="space-y-3">
-      {rows.map((row) => <li key={row._id} className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-          <span className={`rounded-control px-2 py-1 font-semibold ${row.read ? 'bg-ivory-mist text-royal-midnight' : 'bg-scholar-teal text-porcelain'}`}>
-            {row.read ? 'Read' : 'Unread'}
-          </span>
-          <time className="text-accessible-muted" dateTime={row.createdAt}>{timestamp.format(new Date(row.createdAt))}</time>
-        </div>
-        <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{row.text}</p>
-        {!row.read && <Button variant={failed.has(row._id) ? 'outline' : 'primary'} size="sm"
+    <NotificationList rows={rows} renderAction={(row) => (
+        <Button variant={failed.has(row._id) ? 'outline' : 'primary'}
           loading={pending === row._id} disabled={Boolean(pending)} onClick={() => void acknowledge(row)}>
           {failed.has(row._id) ? 'Retry marking as read' : 'Mark as read'}
-        </Button>}
-      </li>)}
-    </ul>}
+        </Button>
+    )} />
     {ready && !recoverPage && <fieldset disabled={Boolean(pending)} className="min-w-0">
       <Pagination label="Notification pages" pagination={inbox.data.pagination} onPageChange={changePage} />
     </fieldset>}

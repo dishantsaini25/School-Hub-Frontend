@@ -29,12 +29,22 @@ function TimetableContent() {
       {allocations.status === 'error' && <div className="flex flex-wrap items-center gap-3"><p className="text-sm text-accessible-muted">Academic labels are unavailable.</p><Button variant="outline" onClick={allocations.retry}>Retry academic labels</Button></div>}
       {classNames.status === 'error' && <div className="flex flex-wrap items-center gap-3"><p className="text-sm text-accessible-muted">Class names are unavailable.</p><Button variant="outline" onClick={classNames.retry}>Retry class names</Button></div>}
       {(allocations.status === 'loading' || classNames.status === 'loading') && <LoadingState label="Loading academic labels…" />}
+      <nav aria-label="Jump to timetable day" className="flex flex-wrap gap-2">
+        {days.map(({ day, label }) => <a key={day} href={`#timetable-day-${day}`}
+          aria-label={`Jump to ${label}`}
+          className="inline-flex min-h-11 items-center rounded-control border border-control-border bg-porcelain px-3 text-sm font-semibold text-scholar-teal">
+          {label}
+        </a>)}
+      </nav>
       <div className="min-w-0 space-y-4">
         {days.map(({ day, label, entries }) => (
           <section key={day} aria-labelledby={`timetable-day-${day}`} className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
-            <h2 id={`timetable-day-${day}`} className="text-lg font-semibold text-royal-midnight">{label}</h2>
-            <DataTable caption={`${label} timetable`} columns={columns} rows={entries} getRowId={(entry) => entry._id}
-              emptyTitle="No scheduled periods" emptyDescription="There are no teaching periods for this day." />
+            <h2 id={`timetable-day-${day}`} tabIndex={-1} className="scroll-mt-4 text-lg font-semibold text-royal-midnight">{label}</h2>
+            {entries.length ? (
+              <DataTable caption={`${label} timetable`} columns={columns} rows={entries} getRowId={(entry) => entry._id} />
+            ) : (
+              <EmptyState title="No scheduled periods" description="There are no teaching periods for this day." />
+            )}
           </section>
         ))}
       </div>

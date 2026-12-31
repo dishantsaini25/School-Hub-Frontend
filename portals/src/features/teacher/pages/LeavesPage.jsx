@@ -22,6 +22,8 @@ function LeaveRequests({ actorId }) {
   const identities = useTeacherRead(readIdentities)
   const rows = ready ? leaves.data : []
   const selected = rows.find(({ _id }) => _id === decision?.id)
+  const selectedStudent = selected && identities.status === 'ready'
+    ? identities.data.get(selected.sectionId + '/' + selected.studentId) : undefined
 
   function begin(id, status) {
     setNote('')
@@ -67,7 +69,8 @@ function LeaveRequests({ actorId }) {
             </dd>
             <dt className="font-semibold">Dates</dt><dd>{row.fromDate} to {row.toDate}</dd>
             <dt className="font-semibold">Reason</dt><dd className="whitespace-pre-wrap break-words">{row.reason}</dd>
-            <dt className="font-semibold">Status</dt><dd>Pending</dd>
+            <dt className="font-semibold">Status</dt>
+            <dd><span className="inline-block rounded-control bg-ivory-mist px-2 py-1 text-sm font-semibold">Pending</span></dd>
           </dl>
           <div className="mt-4 flex flex-wrap gap-2 border-t border-silver-linen pt-4">
             {unresolved ? <Button variant="outline" disabled={Boolean(action.pending)}
@@ -81,11 +84,20 @@ function LeaveRequests({ actorId }) {
     </ul>
     {selected && <Modal open onClose={() => setDecision(null)} initialFocusRef={remarksInput}
       title={decision.status === 'approved' ? 'Approve leave request?' : 'Reject leave request?'}>
+      <dl className="mb-4 grid gap-2 rounded-card bg-ivory-mist p-3 text-sm [overflow-wrap:anywhere] sm:grid-cols-[5rem_minmax(0,1fr)]">
+        <dt className="font-semibold">{selectedStudent ? 'Student' : 'Student ID'}</dt>
+        <dd>{selectedStudent?.name ?? selected.studentId}{selectedStudent?.code && ` · ${selectedStudent.code}`}</dd>
+        <dt className="font-semibold">Dates</dt><dd>{selected.fromDate} to {selected.toDate}</dd>
+        <dt className="font-semibold">Reason</dt><dd className="whitespace-pre-wrap">{selected.reason}</dd>
+      </dl>
       <form className="space-y-4" noValidate onSubmit={confirm}>
         <Input ref={remarksInput} label="Decision remarks" value={note} required maxLength={180}
           error={invalid ? 'Enter remarks using 1 to 180 characters.' : undefined}
           onChange={(event) => { setNote(event.target.value); setInvalid(false) }} />
-        <Button type="submit" disabled={Boolean(action.pending)}>Confirm decision</Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" variant="outline" onClick={() => setDecision(null)}>Cancel</Button>
+          <Button type="submit" disabled={Boolean(action.pending)}>Confirm decision</Button>
+        </div>
       </form>
     </Modal>}
   </section>

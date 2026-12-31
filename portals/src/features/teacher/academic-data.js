@@ -44,6 +44,13 @@ export function validAllocationPairs(allocations) {
   )
 }
 
+export function matchesRosterSearch(student, search) {
+  const query = search.trim().toLocaleLowerCase()
+  return !query || [student.name, student.code, student.rollNo].some((value) =>
+    String(value ?? '').toLocaleLowerCase().includes(query),
+  )
+}
+
 export function academicOptions(allocations, selection, classNames) {
   const pairs = validAllocationPairs(allocations)
   const classIds = new Set(pairs.map(({ sectionId }) => sectionId.classId))

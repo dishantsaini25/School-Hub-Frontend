@@ -90,7 +90,9 @@ test('joins links by ID and loads distinguishable account options beyond page on
   await openLinks(page)
   await Promise.all(pageTwo)
   const nav = page.getByRole('navigation', { name: 'Administrator navigation' })
-  await expect(nav.getByRole('link')).toHaveCount(14)
+  await expect(nav.getByRole('link')).toHaveCount(16)
+  await expect(nav.getByRole('link', { name: 'Announcements', exact: true })).toHaveAttribute('href', '/admin/announcements')
+  await expect(nav.getByRole('link', { name: 'Knowledge Management', exact: true })).toHaveAttribute('href', '/admin/knowledge')
   await expect(nav.getByRole('link', { name: 'Enquiries', exact: true })).toHaveAttribute('href', '/admin/enquiries')
   await expect(nav.getByRole('link', { name: 'Parent links', exact: true })).toHaveAttribute('aria-current', 'page')
   for (const [relation, parent, student] of [

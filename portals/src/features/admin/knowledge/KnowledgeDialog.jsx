@@ -3,14 +3,15 @@ import { Button, Input, Modal, SearchableSelect } from '../../../shared/componen
 import { audiences, categories, prepareArchive, prepareIngestion } from './data.js'
 
 function SearchField({ label, options, value, onChange, error }) {
+  const errorId = useId()
   const [search, setSearch] = useState('')
   const visible = options.filter((option) => option.label.toLowerCase().includes(search.trim().toLowerCase()))
-  return <div className="space-y-1">
+  return <fieldset className="min-w-0 space-y-1" aria-label={`${label} selection`} aria-describedby={error ? errorId : undefined}>
     <SearchableSelect label={label} options={visible} value={value} selectedOption={options.find((option) => option.value === value)}
       search={search} onSearchChange={(next) => { setSearch(next); onChange('') }}
       onChange={(next) => { onChange(next); setSearch('') }} />
-    {error && <p className="text-sm text-error" role="alert">{error}</p>}
-  </div>
+    {error && <p id={errorId} className="text-sm text-error" role="alert">{error}</p>}
+  </fieldset>
 }
 
 export default function KnowledgeDialog({ row, blocked, pending, onClose, onSend }) {
@@ -23,6 +24,8 @@ export default function KnowledgeDialog({ row, blocked, pending, onClose, onSend
   const titleInput = useRef(null)
   const reasonInput = useRef(null)
   const cancelButton = useRef(null)
+  const titleLength = fields.title.trim().length
+  const textLength = fields.text.trim().length
 
   function change(field, value) {
     setFields((current) => field === 'approved' ? { ...current, approved: value }
@@ -54,8 +57,9 @@ export default function KnowledgeDialog({ row, blocked, pending, onClose, onSend
       <div><dt className="font-semibold">Title</dt><dd>{review.title}</dd></div>
       <div><dt className="font-semibold">Category</dt><dd>{categories.find(({ value }) => value === review.category).label}</dd></div>
       <div><dt className="font-semibold">Audience</dt><dd>{audiences.find(({ value }) => value === review.audience).label}</dd></div>
+      <div><dt className="font-semibold">Policy text length</dt><dd>{review.text.length} characters</dd></div>
     </dl>
-    {pending && <p role="status">Submitting approved document…</p>}
+    {pending && <p role="status" className="mt-3 rounded-control bg-ivory-mist p-3 text-sm">Submitting approved document…</p>}
   </Modal>
 
   return <Modal key="form" open title={row ? 'Archive knowledge document' : 'Add knowledge document'} onClose={onClose}
@@ -63,11 +67,17 @@ export default function KnowledgeDialog({ row, blocked, pending, onClose, onSend
     initialFocusRef={row ? reasonInput : titleInput} dismissOnBackdrop={!pending} dismissOnEscape={!pending}>
     <form noValidate onSubmit={submit} className="space-y-4">
       {row ? <>
-        <p className="font-semibold [overflow-wrap:anywhere]">{row.title}</p>
+        <dl className="grid gap-x-4 gap-y-2 rounded-control bg-ivory-mist p-3 text-sm [overflow-wrap:anywhere] sm:grid-cols-[6rem_minmax(0,1fr)]">
+          <dt className="font-semibold">Document</dt><dd>{row.title}</dd>
+          <dt className="font-semibold">Category</dt><dd>{categories.find(({ value }) => value === row.category).label}</dd>
+          <dt className="font-semibold">Audience</dt><dd>{audiences.find(({ value }) => value === row.audience).label}</dd>
+        </dl>
         <Input ref={reasonInput} label="Archive reason" required value={reason} error={errors.reason} disabled={pending}
+          helperText="Use 1 to 180 characters."
           onChange={(event) => { setReason(event.target.value); setErrors({}) }} />
       </> : <>
         <Input ref={titleInput} label="Title" required value={fields.title} error={errors.title}
+          helperText={`${titleLength} / 180 characters`}
           onChange={(event) => change('title', event.target.value)} />
         <div className="grid gap-4 sm:grid-cols-2">
           <SearchField label="Category" options={categories} value={fields.category} onChange={(value) => change('category', value)} error={errors.category} />
@@ -76,8 +86,12 @@ export default function KnowledgeDialog({ row, blocked, pending, onClose, onSend
         <div className="space-y-1">
           <label htmlFor={textId} className="block text-sm font-semibold">Policy text</label>
           <textarea id={textId} required value={fields.text} onChange={(event) => change('text', event.target.value)}
-            className="portal-field min-h-32 w-full" aria-invalid={Boolean(errors.text) || undefined}
-            aria-describedby={errors.text ? `${textId}-error` : undefined} />
+            className="portal-field min-h-32 w-full resize-y [overflow-wrap:anywhere]" aria-invalid={Boolean(errors.text) || undefined}
+            aria-describedby={`${textId}-help${errors.text ? ` ${textId}-error` : ''}`} />
+          <div className="flex flex-wrap justify-between gap-x-4 gap-y-1 text-sm">
+            <p id={`${textId}-help`} className="text-accessible-muted">Use 10 to 12,000 characters.</p>
+            <p className={textLength > 12000 ? 'font-medium text-error' : 'text-accessible-muted'}>{textLength} / 12,000 characters</p>
+          </div>
           {errors.text && <p id={`${textId}-error`} className="text-sm text-error" role="alert">{errors.text}</p>}
         </div>
         <label className="flex items-start gap-2">
@@ -88,7 +102,7 @@ export default function KnowledgeDialog({ row, blocked, pending, onClose, onSend
         </label>
         {errors.approved && <p id={`${approvalId}-error`} className="text-sm text-error" role="alert">{errors.approved}</p>}
       </>}
-      {pending && <p role="status">Archiving document…</p>}
+      {pending && <p role="status" className="rounded-control bg-ivory-mist p-3 text-sm">Archiving document…</p>}
       <div className="flex flex-wrap justify-end gap-2 border-t border-silver-linen pt-4">
         <Button variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
         <Button type="submit" variant={row ? 'destructive' : 'primary'} disabled={blocked} loading={pending}>

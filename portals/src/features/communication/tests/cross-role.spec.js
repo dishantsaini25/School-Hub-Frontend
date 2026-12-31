@@ -44,6 +44,52 @@ async function verifyComposerFit(page) {
   }
 }
 
+for (const width of [320, 768, 1440]) {
+  test(`conversation search and keyboard navigation at ${width}px`, async ({ browser }, testInfo) => {
+    const world = chatWorld()
+    const childConversation = world.conversation(student._id, teacher._id, parent._id)
+    const siblingConversation = world.conversation(sibling._id, otherTeacher._id, parent._id)
+    world.conversations.push(childConversation, siblingConversation)
+    const longMessage = 'Long-message-'.repeat(120)
+    world.message(childConversation._id, teacher._id, { text: longMessage, clientMsgId: 'long-fixture' })
+    const { page, context } = await openRole(browser, world, parent, { width })
+    try {
+      const nav = page.getByRole('navigation', { name: 'Conversations', exact: true })
+      const search = page.getByRole('searchbox', { name: 'Find a conversation' })
+      const teacherInput = teacherSelect(page)
+      await teacherInput.fill('Synthetic subject')
+      await expect(page.getByRole('option', { name: teacher.name, exact: true })).toBeVisible()
+      await teacherInput.press('ArrowDown')
+      await teacherInput.press('Enter')
+      await expect(page.getByText('Subjects: Synthetic subject', { exact: true })).toBeVisible()
+      await search.fill(otherTeacher.name)
+      await expect(nav.getByRole('button')).toHaveCount(0)
+      await expect(page.getByText('No conversations match your search.')).toBeVisible()
+      await search.fill('SCIENCE')
+      const result = nav.getByRole('button', { name: teacher.name, exact: true })
+      await expect(result).toBeVisible()
+      await page.screenshot({ path: testInfo.outputPath('conversation-list.png'), fullPage: true })
+      await result.press('Enter')
+      await expect(page.getByRole('heading', { name: 'Messages', exact: true })).toBeFocused()
+      await expect(page.getByText(longMessage, { exact: true })).toBeVisible()
+      if (width < 768) await expect(nav).toBeHidden()
+      else await expect(result).toHaveAttribute('aria-pressed', 'true')
+      const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+      await page.getByRole('button', { name: 'Jump to message composer' }).press('Enter')
+      await expect(composer).toBeFocused()
+      expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+      await page.screenshot({ path: testInfo.outputPath('message-history.png'), fullPage: true })
+      await page.getByRole('button', { name: 'Back to conversations' }).press('Enter')
+      await expect(page.getByRole('heading', { name: 'Conversations', exact: true })).toBeFocused()
+      await expect(search).toHaveValue('SCIENCE')
+      expect(world.calls.filter(({ path }) => path.includes(siblingConversation._id))).toHaveLength(0)
+      expect(world.calls.filter(({ method }) => method !== 'GET')).toHaveLength(0)
+    } finally {
+      await context.close()
+    }
+  })
+}
+
 for (const actor of [student, parent]) {
   test(`${actor.role} initiates, messages a teacher, and acknowledges the reply in a separate role context`, async ({ browser }) => {
     const world = chatWorld()
@@ -91,6 +137,19 @@ for (const actor of [student, parent]) {
     }
   })
 }
+
+test('a signed-in student cannot load Teacher Communication', async ({ browser }) => {
+  const world = chatWorld()
+  const { page, context } = await openRole(browser, world, student, { home: 'dashboard' })
+  try {
+    await page.goto('/teacher/communication')
+    await expect(page).toHaveURL(/\/forbidden$/)
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    expect(world.calls.filter(({ path }) => path.startsWith('/chat/'))).toHaveLength(0)
+  } finally {
+    await context.close()
+  }
+})
 
 test('Student discovers after missing enrollment and recovers from a stale teacher choice', async ({ browser }) => {
   const world = chatWorld()
@@ -168,7 +227,10 @@ test('Parent ignores obsolete child history and hides revoked links before anoth
     released.resolve()
     await settled.promise
     await expect(page.getByText('First child private fixture')).toHaveCount(0)
+    await page.setViewportSize({ width: 768, height: 900 })
     await expectTeacherOption(page, teacher.name, 0)
+    await expectTeacherOption(page, otherTeacher.name)
+    await page.setViewportSize({ width: 390, height: 900 })
 
     world.linked.delete(sibling._id)
     await page.getByRole('button', { name: 'Refresh message history' }).click()

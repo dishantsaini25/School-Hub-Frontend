@@ -46,7 +46,9 @@ for (const [button, status] of [['Approve', 'approved'], ['Reject', 'rejected']]
     await expect(page.getByText(leave.studentId)).toBeVisible()
     await expect(page.getByText(leave.fromDate + ' to ' + leave.toDate)).toBeVisible()
     await page.getByRole('button', { name: button, exact: true }).click()
-    await expect(page.getByRole('dialog')).toBeVisible()
+    const confirmation = page.getByRole('dialog')
+    await expect(confirmation.getByText(leave.reason, { exact: true })).toBeVisible()
+    await expect(confirmation.getByText(leave.fromDate + ' to ' + leave.toDate, { exact: true })).toBeVisible()
     for (const width of [320, 768, 1440]) {
       await page.setViewportSize({ width, height: 900 })
       await expect(page.getByLabel('Decision remarks')).toBeFocused()

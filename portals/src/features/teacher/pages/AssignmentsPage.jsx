@@ -36,6 +36,7 @@ function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated
   const [confirmPublish, setConfirmPublish] = useState(false)
   const [write, setWrite] = useState({ status: 'idle' })
   const pending = useRef(null)
+  const cancelPublish = useRef(null)
   useLayoutEffect(() => () => { pending.current = null }, [])
   const pairs = allocations.filter(({ sectionId, subjectId }) => isRecord(sectionId) && isRecord(subjectId) &&
     isId(sectionId._id) && isId(subjectId._id) && sectionId.classId === subjectId.classId)
@@ -118,7 +119,7 @@ function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated
 
   return (
     <section aria-labelledby="assignment-create-heading" className="space-y-4 rounded-card border border-silver-linen bg-porcelain p-4 sm:p-6">
-      <h2 id="assignment-create-heading" className="text-xl font-semibold">Create assignment</h2>
+      <h2 id="assignment-create-heading" tabIndex={-1} className="scroll-mt-4 text-xl font-semibold">Create assignment</h2>
       {options.length ? (
         <form onSubmit={prepare} className="space-y-4">
           <div className="grid min-w-0 gap-4 md:grid-cols-2">
@@ -148,11 +149,11 @@ function AssignmentCreateForm({ actorId, allocations, creationBlocked, onCreated
         </form>
       ) : <EmptyState title="No authorized subject allocations" description="An active section and subject allocation is required to create an assignment." />}
 
-      <Modal open={confirmPublish} onClose={() => setConfirmPublish(false)} title="Publish assignment?"
+      <Modal open={confirmPublish} onClose={() => setConfirmPublish(false)} title="Publish assignment?" initialFocusRef={cancelPublish}
         description="Eligible students in this section will be notified when the published assignment is created."
         dismissOnEscape={write.status !== 'pending'} dismissOnBackdrop={write.status !== 'pending'}
         footer={<>
-          <Button variant="outline" disabled={creationBlocked || write.status === 'pending'} onClick={() => setConfirmPublish(false)}>Cancel</Button>
+          <Button ref={cancelPublish} variant="outline" disabled={creationBlocked || write.status === 'pending'} onClick={() => setConfirmPublish(false)}>Cancel</Button>
           <Button loading={write.status === 'pending'} disabled={creationBlocked || write.status === 'pending'} onClick={() => void submit({ ...form })}>Confirm publish</Button>
         </>}>
         <p className="text-sm">This creates the assignment as published. The notification is sent by the server.</p>
@@ -206,6 +207,11 @@ function AssignmentList({ teacherId }) {
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div><h1 id="teacher-assignments-heading" className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Assignments</h1>
           <p className="mt-2 text-sm text-accessible-muted">Manage your assignments and review student submissions.</p></div>
+        {assignments.status === 'ready' && allocations.status === 'ready' && (
+          <a href="#assignment-create-heading" className="rounded-control bg-royal-midnight px-4 py-2 text-sm font-semibold text-porcelain">
+            New assignment
+          </a>
+        )}
       </header>
       {assignments.status === 'error' ? <TeacherReadError resource="assignments" error={assignments.error} onRetry={assignments.retry} /> :
         assignments.status === 'loading' ? <LoadingState label="Loading assignments…" /> : assignments.data.rows.length === 0 ?

@@ -1,11 +1,11 @@
 import { useId, useState } from 'react'
 import { Button, Input, SearchableSelect } from '../../../shared/components/ui/index.js'
-import { prepareResource } from './data.js'
+import { prepareResource, safeResourceLink } from './data.js'
 
 export default function ResourceForm({ mode, resource, options, onSave, onCancel, pending }) {
   const id = useId()
   const [fields, setFields] = useState(() => ({ title: resource?.title ?? '', description: resource?.description ?? '',
-    url: resource?.url ?? '', reason: '' }))
+    url: safeResourceLink(resource?.url) ?? '', reason: '' }))
   const [pairValue, setPairValue] = useState('')
   const [search, setSearch] = useState('')
   const [errors, setErrors] = useState({})
@@ -52,7 +52,9 @@ export default function ResourceForm({ mode, resource, options, onSave, onCancel
             {errors.description && <p id={`${id}-description-error`} className="text-sm text-error">{errors.description}</p>}
           </div>
           <Input label="HTTPS URL (optional)" name="url" type="url" value={fields.url} onChange={change} disabled={pending}
-            error={errors.url} helperText={mode === 'edit' && resource.url ? 'Leaving this blank keeps the saved link.' : undefined} />
+            error={errors.url} helperText={mode === 'edit' && resource.url
+              ? 'Leaving this blank keeps the saved link. Enter a new HTTPS link to replace it.'
+              : 'Use an HTTPS link without a username or password.'} />
         </>
       )}
       {errors.form && <p role="alert" className="text-sm text-error">{errors.form}</p>}

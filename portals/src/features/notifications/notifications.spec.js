@@ -119,6 +119,32 @@ test('parent notifications remain recipient-scoped after switching children', as
     .toEqual([{ actorId: primaryParent, notification: id(1), body: {} }])
 })
 
+test('the inbox distinguishes a pending read, failed read and confirmed empty page', async ({ page, mock }) => {
+  const state = await intercept(page, mock)
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  state.override = async ({ method }, respond) => {
+    if (method !== 'GET') return respond()
+    started.resolve()
+    await release.promise
+    return mockFailure(500, 'INTERNAL')
+  }
+  try {
+    await open(page)
+    await started.promise
+    await expect(page.getByText('Loading notifications…', { exact: true })).toBeVisible()
+    await expect(listing(page)).toHaveCount(0)
+    release.resolve()
+    await expect(page.getByRole('heading', { name: 'Unable to load notifications' })).toBeVisible()
+    state.override = undefined
+    await page.getByRole('button', { name: 'Refresh notifications' }).click()
+    await expect(page.getByRole('heading', { name: 'No notifications on this page' })).toBeVisible()
+    expect(state.calls.map(({ method }) => method)).toEqual(['GET', 'GET'])
+  } finally {
+    release.resolve()
+  }
+})
+
 test('duplicate clicks dispatch one acknowledgement and only a confirmed response changes read state', async ({ page, mock }) => {
   const state = await intercept(page, mock, [sample(1)])
   const started = Promise.withResolvers()
@@ -258,7 +284,7 @@ test('a delayed read cannot restore an old inbox after account switching', async
   expect(writes(state)).toHaveLength(0)
 })
 
-test('notification text stays plain and wraps at 320, 768 and 1440 pixels', async ({ page, mock }) => {
+test('notification text stays plain and wraps at 320, 768 and 1440 pixels', async ({ page, mock }, testInfo) => {
   const state = await intercept(page, mock, [sample(1, { text: `<b>${'x'.repeat(2000)}</b>` })])
   await open(page)
   for (const width of [320, 768, 1440]) {
@@ -269,7 +295,10 @@ test('notification text stays plain and wraps at 320, 768 and 1440 pixels', asyn
       const root = globalThis.document.documentElement
       return root.scrollWidth <= root.clientWidth
     })).toBe(true)
-    await expect(page.getByRole('button', { name: 'Mark as read' })).toBeVisible()
+    const read = page.getByRole('button', { name: 'Mark as read' })
+    await read.focus()
+    await expect(read).toBeFocused()
+    await page.screenshot({ path: testInfo.outputPath(`inbox-${width}.png`), fullPage: true })
   }
   expect(writes(state)).toHaveLength(0)
 })

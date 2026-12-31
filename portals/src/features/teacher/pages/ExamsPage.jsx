@@ -1,9 +1,11 @@
 import { useCallback, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
-import { Button, Input, Select } from '../../../shared/components/ui/index.js'
+import { Button, Input, SearchableSelect } from '../../../shared/components/ui/index.js'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
-import { correctMark, createMarks, readClasses, readExams, readMarks, readRoster } from '../api.js'
+import { correctMark, createMarks, readClasses, readClassNames, readExams, readMarks, readRoster } from '../api.js'
+import { matchesRosterSearch } from '../academic-data.js'
+import StudentRosterFilter from '../components/StudentRosterFilter.jsx'
 import TeacherReadError from '../components/TeacherReadError.jsx'
 import { useTeacherRead } from '../useTeacherRead.js'
 import { isDenial } from '../communication-data.js'
@@ -115,11 +117,13 @@ function MarkCorrection({ mark, student, exam, actorId, marksRead, onRefresh, on
 
 function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, examAttempt, marksStatus, examsStatus, exams, onUnresolvedChange, blocked, unresolvedCorrectionId, correctionScopeValid, scopeVisible }) {
   const [values, setValues] = useState({})
+  const [studentSearch, setStudentSearch] = useState('')
   const [error, setError] = useState('')
   const [write, setWrite] = useState({ status: 'idle' })
   const lock = useRef(false)
   const existing = new Map(marks.filter((mark) => mark.examId === exam._id).map((mark) => [mark.studentId, mark]))
   const allowedToWrite = scopeVisible && !exam.published && !blocked
+  const visibleCount = scopeVisible ? roster.filter((student) => matchesRosterSearch(student, studentSearch)).length : 0
 
   async function create(entries, previous = null) {
     if (lock.current || !scopeVisible || exam.published || blocked && !previous || write.status === 'awaiting' && !previous) return
@@ -204,6 +208,9 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
   return (
     <section aria-labelledby="exam-mark-entry-heading" className="space-y-4">
       <h3 id="exam-mark-entry-heading" className="text-xl font-semibold">Student marks</h3>
+      {scopeVisible && <p className="rounded-control bg-ivory-mist p-3 text-sm font-medium [overflow-wrap:anywhere]">
+        {exam.name} · Maximum marks {exam.maxMarks}
+      </p>}
       {unresolved && <div className="space-y-2 rounded-card border border-error/30 p-4">
         <p role="alert" className="text-sm text-error">
           {readsFailed ? 'Marks reconciliation failed. The earlier batch may have committed; refresh before any retry.' :
@@ -230,10 +237,14 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
       {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
       {exam.published && <p role="status" className="text-sm text-accessible-muted">This exam is published. New marks and corrections are locked.</p>}
       <form className="space-y-4" noValidate onSubmit={submit}>
+        {scopeVisible && <StudentRosterFilter value={studentSearch} onChange={setStudentSearch} visible={visibleCount} total={roster.length} />}
+        {scopeVisible && !visibleCount && <EmptyState title="No matching students" description="Try another name, code or roll number." />}
         <div className="divide-y divide-silver-linen rounded-card border border-silver-linen bg-porcelain">
           {roster.map((student) => {
             const mark = existing.get(student._id)
-            return <div key={student._id} className="grid min-w-0 gap-3 p-4 md:grid-cols-[minmax(0,1fr)_minmax(12rem,1fr)]">
+            const filteredOut = scopeVisible && !matchesRosterSearch(student, studentSearch)
+            return <div key={student._id} hidden={filteredOut}
+              className={`min-w-0 gap-3 p-4 md:grid-cols-[minmax(0,1fr)_minmax(12rem,1fr)] ${filteredOut ? 'hidden' : 'grid'}`}>
               <div className="min-w-0">
                 {scopeVisible && <>
                   <h4 className="break-words font-semibold">{student.name}</h4>
@@ -261,6 +272,7 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
         {error && <p role="alert" className="text-sm text-error">{error}</p>}
         {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
         {roster.length > 100 && <p className="text-sm text-accessible-muted">Each save accepts up to 100 students. Enter a subset, confirm it, then enter the remaining students in another batch.</p>}
+        {scopeVisible && studentSearch.trim() && <p className="text-sm text-accessible-muted">Saving includes entered marks hidden by the search.</p>}
         <Button type="submit" loading={write.status === 'pending'} disabled={!allowedToWrite || unresolved || write.status === 'awaiting' || write.status === 'pending' || roster.length === 0}>
           Save exam marks
         </Button>
@@ -272,7 +284,9 @@ function MarksEditor({ exam, roster, marks, actorId, onRefresh, marksAttempt, ex
 function ExamMarks({ actorId }) {
   const examsRead = useTeacherRead(readExams)
   const allocationsRead = useTeacherRead(readClasses)
+  const classNames = useTeacherRead(readClassNames)
   const [selectedExamId, setSelectedExamId] = useState('')
+  const [examSearch, setExamSearch] = useState('')
   const [selectedExamSnapshot, setSelectedExamSnapshot] = useState(null)
   const [hasUnresolvedBatch, setHasUnresolvedBatch] = useState(false)
   const [unresolvedCorrection, setUnresolvedCorrection] = useState(null)
@@ -298,7 +312,8 @@ function ExamMarks({ actorId }) {
   const options = examsRead.status === 'ready' ? examsRead.data.map((row) => {
     const pair = allocationsRead.status === 'ready' ? allocationsRead.data.find(({ sectionId, subjectId }) =>
       sectionId?._id === row.sectionId && subjectId?._id === row.subjectId && sectionId.classId === subjectId.classId) : null
-    return { value: row._id, label: `${row.name} · ${row.date}${pair ? ` · ${pair.sectionId.name} · ${pair.subjectId.name}` : ''}` }
+    const className = pair && (classNames.data?.get(pair.sectionId.classId) ?? `Class ID: ${pair.sectionId.classId}`)
+    return { value: row._id, label: `${row.name} · ${row.date}${pair ? ` · ${className} · ${pair.sectionId.name} · ${pair.subjectId.name}` : ''}` }
   }) : []
   // Keep the unresolved editor mounted while its protected workspace is hidden during reconciliation.
   if (hasUnresolvedBatch && selectedExamSnapshot && !options.some(({ value }) => value === selectedExamSnapshot._id)) {
@@ -368,15 +383,18 @@ function ExamMarks({ actorId }) {
         {options.length === 0 ? <EmptyState title="No authorized exams" description="No active exams are available in your current teacher allocations." /> : (
           <>
             <div className="max-w-lg rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
-              <Select label="Authorized exam" options={options} value={selectedExamId} placeholder="Select an exam"
-                onChange={(event) => {
-                  const nextId = event.target.value
+              <SearchableSelect label="Authorized exam" value={selectedExamId} search={examSearch} onSearchChange={setExamSearch}
+                options={options.filter(({ label }) => label.toLowerCase().includes(examSearch.trim().toLowerCase()))}
+                selectedOption={options.find(({ value }) => value === selectedExamId)}
+                onChange={(nextId) => {
+                  setExamSearch('')
                   setSelectedExamId(nextId)
                   setSelectedExamSnapshot(examsRead.status === 'ready' ? examsRead.data.find((row) => row._id === nextId) ?? null : selectedExamSnapshot)
                 }} disabled={hasUnresolvedBatch || examsRead.status !== 'ready'} />
             </div>
             {exam && <section aria-labelledby="selected-exam-heading" className="space-y-2 rounded-card border border-silver-linen bg-porcelain p-4 [overflow-wrap:anywhere]">
               <h2 id="selected-exam-heading" className="text-xl font-semibold">{exam.name}</h2>
+              {allocation && <p className="text-sm text-accessible-muted">{allocation.sectionId.name} · {allocation.subjectId.name}</p>}
               <p>{exam.date} · Maximum marks {exam.maxMarks} · {exam.published ? 'Published' : 'Unpublished'}</p>
             </section>}
             {exam && !allocation && <p role="alert" className="text-sm text-error">{hasUnresolvedBatch ?

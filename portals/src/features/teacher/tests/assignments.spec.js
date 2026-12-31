@@ -182,6 +182,8 @@ test('lists assignments with pagination and opens the selected details page', as
   }))
   await openAssignments(page)
   const table = page.getByRole('region', { name: 'Teacher assignments' })
+  await page.getByRole('link', { name: 'New assignment' }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'Create assignment' })).toBeFocused()
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     await expect(table.getByRole('rowheader', { name: 'Synthetic assignment 1', exact: true })).toBeVisible()
@@ -592,6 +594,14 @@ test('grades a submission with zero marks and reconciles the saved result withou
   await openAssignments(page)
   await page.goto(`/teacher/assignments/${f.assignmentId}`)
   await expect(page.getByRole('heading', { name: f.students[0].name, exact: true })).toBeVisible()
+  await expect(page.getByText(`· ${f.classNames[0].name} · ${f.cedar.name} · ${f.science.name}`, { exact: true })).toBeVisible()
+  const gradeFeedback = page.getByLabel(`Feedback for ${f.students[0].name}`)
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await gradeFeedback.focus()
+    await expect(gradeFeedback).toBeFocused()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+  }
   await page.getByLabel(`Marks for ${f.students[0].name}`).fill('0')
   await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Keep practising this topic.')
   await page.getByRole('button', { name: 'Save grade' }).click()

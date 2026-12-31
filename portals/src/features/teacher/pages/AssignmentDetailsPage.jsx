@@ -4,7 +4,8 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Button, Input, Modal } from '../../../shared/components/ui/index.js'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
-import { archiveAssignment, gradeSubmission, readAssignment, readAssignmentSubmissions, updateAssignment } from '../api.js'
+import { archiveAssignment, gradeSubmission, readAssignment, readAssignmentSubmissions, readClasses, readClassNames, updateAssignment } from '../api.js'
+import { validAllocationPairs } from '../academic-data.js'
 import { changedAssignmentFields, validateAssignmentFields, validateGradingFields } from '../assignment-data.js'
 import { isDenial } from '../communication-data.js'
 import TeacherReadError from '../components/TeacherReadError.jsx'
@@ -181,11 +182,13 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
           <h4 className="font-semibold">Grade submission · maximum {maxMarks}</h4>
           <Input label={`Marks for ${submission.studentId.name}`} type="number" min="0" max={maxMarks} step="1"
             value={marks} onChange={(event) => { setMarks(event.target.value); setValidationError('') }}
-            disabled={!scopeReady || write.status === 'pending' || write.status === 'awaiting'} error={validationError} required />
+            disabled={!scopeReady || write.status === 'pending' || write.status === 'awaiting'}
+            aria-invalid={Boolean(validationError)} aria-describedby={validationError ? `grade-error-${submission._id}` : undefined} required />
           <label htmlFor={`grade-feedback-${submission._id}`} className="block space-y-2 text-sm font-semibold">
             <span>Feedback for {submission.studentId.name}</span>
             <textarea id={`grade-feedback-${submission._id}`} className="portal-field min-h-24 w-full" maxLength={2000}
               value={feedback} onChange={(event) => { setFeedback(event.target.value); setValidationError('') }}
+              aria-invalid={Boolean(validationError)} aria-describedby={validationError ? `grade-error-${submission._id}` : undefined}
               disabled={!scopeReady || write.status === 'pending' || write.status === 'awaiting'} required />
           </label>
           {write.status === 'error' && <p role="alert" className="text-sm text-error">{write.message}</p>}
@@ -202,7 +205,7 @@ function SubmissionGrade({ submission, maxMarks, submissionsRead, onRefresh, onU
             </Button>}
             {write.acknowledged && <p role="status">Retry risk acknowledged. Select Retry grading to deliberately retry the same values.</p>}
           </div>}
-          {validationError && <p role="alert" className="text-sm text-error">{validationError}</p>}
+          {validationError && <p id={`grade-error-${submission._id}`} role="alert" className="text-sm text-error">{validationError}</p>}
           <Button type="submit" loading={write.status === 'pending'} disabled={!scopeReady || write.status === 'pending' ||
             write.status === 'awaiting' && (!write.acknowledged || graded)}>
             {write.status === 'awaiting' ? 'Retry grading' : 'Save grade'}
@@ -231,6 +234,8 @@ function AssignmentDetails({ id, actorId }) {
   }, [id])
   const assignment = useTeacherRead(assignmentRead)
   const submissions = useTeacherRead(submissionRead)
+  const allocations = useTeacherRead(readClasses)
+  const classNames = useTeacherRead(readClassNames)
   const [publishOpen, setPublishOpen] = useState(false)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const publishCancel = useRef(null)
@@ -258,6 +263,8 @@ function AssignmentDetails({ id, actorId }) {
   // Once denied, only a ready result from the current submissions read can show the editor.
   const awaitingSubmissionAccess = submissionsAccessWasDenied && !submissionsKnown
   const scopeReady = Boolean(record) && submissionsKnown && !authorizationRecheck
+  const allocation = scopeReady && allocations.status === 'ready' ? validAllocationPairs(allocations.data).find(({ sectionId, subjectId }) =>
+    record.sectionId === sectionId._id && record.subjectId === subjectId._id) : null
   const blocked = !scopeReady || write.status === 'pending' || write.status === 'uncertain' || Boolean(reconciliation)
   const updateUnresolvedGrade = useCallback((submissionId, studentName, pending) => {
     setUnresolvedGrades((current) => {
@@ -412,6 +419,12 @@ function AssignmentDetails({ id, actorId }) {
         {!authorizationRecheck && submissions.error?.status === 403 && <Button variant="outline" type="button"
           onClick={retryRead(submissions)}>Recheck submission access</Button>}
         <div hidden={!scopeReady} aria-hidden={!scopeReady}>
+          {scopeReady && <p className="mb-3 text-sm [overflow-wrap:anywhere]">
+            <span className="font-semibold">{record.title}</span>
+            {allocation && <span className="text-accessible-muted"> · {[
+              classNames.data?.get(allocation.sectionId.classId), allocation.sectionId.name, allocation.subjectId.name,
+            ].filter(Boolean).join(' · ')}</span>}
+          </p>}
           {rows.length === 0 && scopeReady ?
             <EmptyState title="No active submissions" description="No active submissions are visible. Archived historical submissions may still restrict maximum marks; the server enforces that rule." /> : rows.length > 0 ?
               <div className="grid min-w-0 gap-4">

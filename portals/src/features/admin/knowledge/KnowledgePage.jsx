@@ -2,7 +2,9 @@ import { Archive } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
-import { Button, DataTable, RowActions } from '../../../shared/components/ui/index.js'
+import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
+import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
+import { Button, DataTable, Input, RowActions } from '../../../shared/components/ui/index.js'
 import { archiveKnowledge, ingestKnowledge } from './api.js'
 import { audiences, categories, permissionDenied } from './data.js'
 import KnowledgeDialog from './KnowledgeDialog.jsx'
@@ -13,9 +15,9 @@ const formatDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const label = (options, value) => options.find((option) => option.value === value).label
 const columns = [
   { key: 'title', header: 'Title', rowHeader: true, render: ({ title }) => <span className="block min-w-36 [overflow-wrap:anywhere]">{title}</span> },
-  { key: 'category', header: 'Category', render: ({ category }) => label(categories, category) },
+  { key: 'category', header: 'Category', render: ({ category }) => <span className="rounded-control bg-ivory-mist px-2 py-1 font-medium">{label(categories, category)}</span> },
   { key: 'audience', header: 'Audience', render: ({ audience }) => label(audiences, audience) },
-  { key: 'createdAt', header: 'Added', render: ({ createdAt }) => <time dateTime={createdAt}>{formatDate.format(new Date(createdAt))}</time> },
+  { key: 'createdAt', header: 'Added', render: ({ createdAt }) => <time className="whitespace-nowrap text-accessible-muted" dateTime={createdAt}>{formatDate.format(new Date(createdAt))}</time> },
 ]
 
 function writeError(error, archive) {
@@ -33,6 +35,7 @@ function writeError(error, archive) {
 function KnowledgeContent({ actorId }) {
   const list = useKnowledgeRead(actorId)
   const [dialog, setDialog] = useState(null)
+  const [search, setSearch] = useState('')
   const [pending, setPending] = useState(false)
   const [feedback, setFeedback] = useState(null)
   const [recovery, setRecovery] = useState(() => readRecovery(actorId))
@@ -45,6 +48,10 @@ function KnowledgeContent({ actorId }) {
   const restoreFocus = useRef(false)
   const canWrite = list.status === 'ready' && !recovery && !pending
   const reviewed = list.status === 'ready' && list.reviewedAttempt === recovery?.attempt
+  const query = search.trim().toLowerCase()
+  const rows = list.status === 'ready' ? list.rows : []
+  const visibleRows = rows.filter((row) => [row.title, label(categories, row.category), label(audiences, row.audience)]
+    .some((value) => value.toLowerCase().includes(query)))
 
   useLayoutEffect(() => {
     active.current = true
@@ -147,19 +154,23 @@ function KnowledgeContent({ actorId }) {
 
   return <section className="min-w-0 max-w-7xl space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold sm:text-3xl">Knowledge management</h1>
+      <div className="space-y-2">
+        <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold sm:text-3xl">Knowledge management</h1>
+        <p className="text-sm text-accessible-muted">Manage approved policy text available for retrieval.</p>
+      </div>
       <div className="flex flex-wrap gap-2">
         {!recovery && <Button variant="outline" disabled={pending || list.status === 'loading'} onClick={() => list.refresh()}>Refresh documents</Button>}
         <Button disabled={!canWrite} onClick={(event) => open(event.currentTarget)}>Add document</Button>
       </div>
     </header>
-    {feedback?.result && <p role="status" className="[overflow-wrap:anywhere]">
+    {feedback?.result && <p role="status" className="rounded-control border border-success/30 bg-porcelain p-3 text-success [overflow-wrap:anywhere]">
       Document {feedback.result.docId} ingested. {feedback.result.chunkCount} {feedback.result.chunkCount === 1 ? 'chunk' : 'chunks'} created.
     </p>}
-    {feedback?.archived && <p role="status">Document archived.</p>}
-    {feedback?.notice && <p role="status">{feedback.notice}</p>}
-    {feedback?.error && <p role="alert" className="text-error">{feedback.error}</p>}
+    {feedback?.archived && <p role="status" className="rounded-control border border-success/30 bg-porcelain p-3 text-success">Document archived.</p>}
+    {feedback?.notice && <p role="status" className="rounded-control bg-ivory-mist p-3">{feedback.notice}</p>}
+    {feedback?.error && <p role="alert" className="rounded-control border border-error/30 bg-porcelain p-3 text-error">{feedback.error}</p>}
     {recovery && <section aria-label="Knowledge write recovery" className="space-y-3 rounded-card border border-silver-linen bg-porcelain p-4">
+      <h2 className="text-lg font-semibold">Review previous change</h2>
       {cleanup || recovery.unavailable ? <>
         <p role="alert">{cleanup ? 'The server outcome is known. The recovery marker could not be cleared.'
           : 'Recovery storage is unavailable or invalid. Changes are blocked until it can be checked.'}</p>
@@ -177,11 +188,20 @@ function KnowledgeContent({ actorId }) {
         </>}
       </>}
     </section>}
-    {list.status === 'error' ? <ErrorState title={permissionDenied(list.error) ? 'Knowledge access denied' : 'Unable to load knowledge'}
+    {rows.length > 0 && <div className="grid items-end gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-[minmax(0,24rem)_1fr]">
+      <Input label="Search documents" type="search" value={search} autoComplete="off" placeholder="Title, category or audience"
+        onChange={(event) => setSearch(event.target.value)} />
+      <p role="status" className="pb-1 text-sm text-accessible-muted">Showing {visibleRows.length} of {rows.length} active documents</p>
+    </div>}
+    {list.status === 'loading' && <LoadingState label="Loading knowledge documents…" />}
+    {list.status === 'error' && <ErrorState title={permissionDenied(list.error) ? 'Knowledge access denied' : 'Unable to load knowledge'}
       message={recovery ? 'An authorized read must succeed before another change can be made.' : 'Refresh the list to check your current access.'}
-      onRetry={() => list.refresh(list.reviewedAttempt)} /> : <DataTable columns={columns} caption="Knowledge documents"
-      rows={list.rows ?? []} getRowId={(row) => row._id} loading={list.status === 'loading'}
-      emptyTitle="No active knowledge documents" renderActions={canWrite ? (row) => <RowActions subject={row.title} primary={[
+      onRetry={() => list.refresh(list.reviewedAttempt)} />}
+    {list.status === 'ready' && !visibleRows.length && <EmptyState
+      title={rows.length > 0 ? 'No matching documents' : 'No active knowledge documents'}
+      description={rows.length > 0 ? 'Search by title, category or audience.' : 'Add approved policy text to make it available for retrieval.'} />}
+    {visibleRows.length > 0 && <DataTable columns={columns} caption="Knowledge documents"
+      rows={visibleRows} getRowId={(row) => row._id} renderActions={canWrite ? (row) => <RowActions subject={row.title} primary={[
         { label: 'Archive', icon: Archive, onAction: (trigger) => open(trigger, row) },
       ]} /> : undefined} />}
     {dialog && <KnowledgeDialog row={dialog.row} blocked={!canWrite} pending={pending} onClose={close} onSend={save} />}

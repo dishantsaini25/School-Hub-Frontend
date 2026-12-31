@@ -3,10 +3,12 @@ import { Button, DataTable, Input, Modal, Select } from '../../../shared/compone
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { readRoster } from '../api.js'
+import { matchesRosterSearch } from '../academic-data.js'
 import { attendanceStatuses, buildAttendancePayload, correctionPayload, isAttendanceRevision, occupiedAttendanceSlots, recordedStudents, sameAttendanceScope } from '../attendance-data.js'
 import { correctionBlocksWrites, hasUnresolvedAttendance } from '../useAttendanceSubmission.js'
 import { useTeacherRead } from '../useTeacherRead.js'
 import TeacherReadError from './TeacherReadError.jsx'
+import StudentRosterFilter from './StudentRosterFilter.jsx'
 
 const statusLabel = (value) => value[0].toUpperCase() + value.slice(1)
 const statusOptions = [{ value: '', label: 'Unmarked' }, ...attendanceStatuses.map((value) => ({ value, label: statusLabel(value) }))]
@@ -99,6 +101,7 @@ export default function AttendanceMarking({ scope, submission, onAuthorityLost, 
   const roster = useTeacherRead(rosterReader)
   const attendance = useTeacherRead(submission.readRecords)
   const [draft, setDraft] = useState({})
+  const [search, setSearch] = useState('')
   const [outcome, setOutcome] = useState(null)
   const [editing, setEditing] = useState(null)
   const lifetime = useRef(null)
@@ -110,6 +113,7 @@ export default function AttendanceMarking({ scope, submission, onAuthorityLost, 
   }, [])
 
   const ready = roster.status === 'ready' && attendance.status === 'ready'
+  const visibleStudents = ready ? roster.data.filter((student) => matchesRosterSearch(student, search)) : []
   const { batch, correction } = submission
   const unresolved = hasUnresolvedAttendance(batch)
   const related = batch && sameAttendanceScope(batch.scope, scope)
@@ -186,7 +190,7 @@ export default function AttendanceMarking({ scope, submission, onAuthorityLost, 
       const existing = recorded.get(row._id)
       if (existing) return (
         <div className="space-y-1">
-          <p className="font-medium">{statusLabel(existing.status)} (recorded)</p>
+          <p className="inline-block rounded-control bg-ivory-mist px-2 py-1 text-sm font-medium text-royal-midnight">{statusLabel(existing.status)} (recorded)</p>
           {isAttendanceRevision(existing.revision) && !unresolved && !correctionBlocked && (
             <Button variant="outline" size="sm" aria-label={`Correct attendance for ${row.name}, roll ${row.rollNo}`}
               onClick={() => setEditing({ student: row, record: existing })}>Correct</Button>
@@ -207,6 +211,9 @@ export default function AttendanceMarking({ scope, submission, onAuthorityLost, 
   return (
     <section aria-labelledby="attendance-roster-heading" className="min-w-0 space-y-4">
       <h2 id="attendance-roster-heading" className="text-xl font-semibold">Eligible student roster</h2>
+      <p className="rounded-control bg-ivory-mist p-3 text-sm font-medium [overflow-wrap:anywhere]">
+        {context} · <time dateTime={scope.date}>{scope.date}</time>
+      </p>
       {notice()}
       {related && <BatchNotice batch={batch} ready={ready} retryEligible={retryEligible}
         readFailed={roster.status === 'error' || attendance.status === 'error'}
@@ -222,12 +229,16 @@ export default function AttendanceMarking({ scope, submission, onAuthorityLost, 
       ) : (
         <form onSubmit={submit} className="min-w-0 space-y-4">
           <p className="text-sm text-accessible-muted">{occupied.size} recorded · {roster.data.length - occupied.size} unmarked</p>
-          <DataTable caption="Student attendance marking" columns={columns} rows={roster.data} getRowId={(row) => row._id} />
+          <StudentRosterFilter value={search} onChange={setSearch} visible={visibleStudents.length} total={roster.data.length} />
+          <DataTable caption="Student attendance marking" columns={columns} rows={visibleStudents} getRowId={(row) => row._id}
+            emptyTitle="No matching students" emptyDescription="Try another name, code or roll number." />
           {occupied.size === roster.data.length && <p role="status" className="text-sm text-accessible-muted">All eligible students have recorded attendance.</p>}
           {entries.length > 100 && <p role="alert" className="text-sm text-error">Select no more than 100 students per submission.</p>}
           <div className="flex flex-wrap items-center gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
             <Button type="submit" loading={saving} disabled={!canSubmit}>Save attendance</Button>
             <p className="text-sm text-accessible-muted">{entries.length} selected</p>
+            {search.trim() && entries.some(({ studentId }) => !visibleStudents.some(({ _id }) => _id === studentId)) &&
+              <p className="text-sm text-accessible-muted">The batch includes selected entries hidden by the search.</p>}
           </div>
         </form>
       ))}
