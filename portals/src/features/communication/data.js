@@ -76,10 +76,12 @@ export function parseTeacherChoices(data) {
     requireResponse(isId(row.teacherId?._id) && nonempty(row.teacherId.name) &&
       isId(row.subjectId?._id) && nonempty(row.subjectId.name))
     const teacher = row.teacherId
-    requireResponse(!teachers.has(teacher._id) || teachers.get(teacher._id).name === teacher.name)
-    teachers.set(teacher._id, { id: teacher._id, name: teacher.name })
+    const choice = teachers.get(teacher._id) ?? { id: teacher._id, name: teacher.name, subjects: new Set() }
+    requireResponse(choice.name === teacher.name)
+    choice.subjects.add(row.subjectId.name)
+    teachers.set(teacher._id, choice)
   }
-  return [...teachers.values()]
+  return [...teachers.values()].map(({ subjects, ...choice }) => ({ ...choice, subjects: [...subjects] }))
 }
 
 export function exactConversation(rows, { actorId, studentId, teacherId }) {

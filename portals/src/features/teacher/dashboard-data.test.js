@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseAllocations, parseDashboardCounts } from './dashboard-data.js'
+import { parseAllocations, parseDashboardCounts, upcomingExams } from './dashboard-data.js'
 import { classesResponses, dashboardResponses } from './tests/response-fixtures.js'
 
 test('reads exactly the three server counts and preserves zero', () => {
@@ -58,4 +58,16 @@ test('accepts an empty allocation list and rejects malformed payloads and row id
   ]) {
     assert.throws(() => parseAllocations(payload), { code: 'INVALID_RESPONSE' })
   }
+})
+test('dashboard exam preview includes today, sorts by date and ID, and limits the result without rewriting the source', () => {
+  const exams = [
+    { _id: 'd', date: '2026-12-22' },
+    { _id: 'p', date: '2026-12-18' },
+    { _id: 'b', date: '2026-12-19' },
+    { _id: 'a', date: '2026-12-19' },
+    { _id: 'c', date: '2026-12-21' },
+  ]
+  assert.deepEqual(upcomingExams(exams, '2026-12-19').map(({ _id }) => _id), ['a', 'b', 'c'])
+  assert.deepEqual(exams.map(({ _id }) => _id), ['d', 'p', 'b', 'a', 'c'])
+  assert.deepEqual(upcomingExams(exams, '2026-12-23'), [])
 })

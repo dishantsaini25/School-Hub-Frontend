@@ -11,11 +11,15 @@ const columns = [
   },
 ]
 
-export default function AllocationTable({ rows, loading }) {
+export default function AllocationTable({ rows, loading, classNames }) {
+  const displayColumns = classNames ? [{
+    key: 'class', header: 'Class',
+    render: ({ sectionId }) => classNames.get(sectionId?.classId) ?? (sectionId ? `Class ID: ${sectionId.classId}` : 'Class unavailable'),
+  }, ...columns] : columns
   return (
     <DataTable
       caption="Assigned sections and subjects"
-      columns={columns}
+      columns={displayColumns}
       rows={rows}
       getRowId={(row) => row._id}
       loading={loading}

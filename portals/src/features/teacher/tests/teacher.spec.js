@@ -1,6 +1,17 @@
 import { expect, mockPassword, test as authTest } from '../../../../e2e/fixtures/mock-api.js'
-import { apiBase, dashboardHeading, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
-import { classesResponses, dashboardResponses, workflowSuccess } from './response-fixtures.js'
+import { apiBase, dashboardHeading, logIn, portalOrigin, signOut } from '../../../../e2e/helpers/portal.js'
+import { todayIST } from '../attendance-data.js'
+import { classesResponses, dashboardResponses, workflowFixtures as f, workflowSuccess } from './response-fixtures.js'
+
+function assignmentPreview(rows) {
+  const response = workflowSuccess(rows)
+  return { ...response, body: { ...response.body, pagination: { page: 1, limit: 3, total: rows.length, totalPages: Math.ceil(rows.length / 3) } } }
+}
+
+function setDashboardActors(teacher) {
+  teacher.auth.parent.users['teacher@school.test'] = { _id: f.teacherId, name: 'Mock teacher', role: 'teacher' }
+  teacher.auth.parent.users['teacher2@school.test'] = { _id: f.otherTeacherId, name: 'Mock other teacher', role: 'teacher' }
+}
 
 const headers = {
   'Access-Control-Allow-Origin': portalOrigin,
@@ -11,8 +22,10 @@ const headers = {
 const test = authTest.extend({
   teacher: async ({ page, mock }, use) => {
     const replies = { dashboard: dashboardResponses.nonzero, classes: classesResponses.assigned,
-      exams: workflowSuccess([]), marks: workflowSuccess([]) }
+      exams: workflowSuccess([]), marks: workflowSuccess([]), assignments: assignmentPreview([]),
+      'class-teacher-sections': workflowSuccess([]) }
     const calls = { dashboard: 0, classes: 0, exams: 0, marks: 0 }
+    const additional = { assignments: 0, 'class-teacher-sections': 0 }
     const authResponses = [apiBase + '/auth/login', apiBase + '/auth/refresh']
 
     // Page routes handle these two reads. The existing context fixture owns auth and all other traffic.
@@ -25,7 +38,7 @@ const test = authTest.extend({
       })
 
       for (const resource of Object.keys(replies)) {
-        await tab.route(apiBase + '/teacher/' + resource, async (route) => {
+        await tab.route((url) => url.origin + url.pathname === apiBase + '/teacher/' + resource, async (route) => {
           const request = route.request()
           if (request.method() === 'OPTIONS') {
             await route.fulfill({ status: 204, headers })
@@ -36,9 +49,13 @@ const test = authTest.extend({
           const token = await issuedToken
           const bearer = await request.headerValue('authorization')
           expect(Boolean(token) && bearer === `Bearer ${token}`, 'Teacher read uses the bearer issued to this tab').toBe(true)
-          calls[resource] += 1
+          const counters = Object.hasOwn(calls, resource) ? calls : additional
+          counters[resource] += 1
+          if (resource === 'assignments') {
+            expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({ page: '1', limit: '3' })
+          }
           const selected = replies[resource]
-          const response = typeof selected === 'function' ? await selected(calls[resource]) : selected
+          const response = typeof selected === 'function' ? await selected(counters[resource]) : selected
           if (request.failure()) return
 
           if (response === 'network-failure') {
@@ -51,7 +68,7 @@ const test = authTest.extend({
     }
 
     await attach(page)
-    await use({ replies, calls, attach, auth: mock })
+    await use({ replies, calls, additional, attach, auth: mock })
   },
 })
 
@@ -115,6 +132,96 @@ test('renders successful zero counts and an empty allocation list', async ({ pag
     await expect(card(page, title).getByText('0', { exact: true })).toBeVisible()
   }
   await expect(page.getByText('No subject allocations', { exact: true })).toBeVisible()
+})
+
+test('opens authorized teaching previews and navigates by keyboard using supported workflows', async ({ page, teacher }) => {
+  setDashboardActors(teacher)
+  teacher.replies.assignments = assignmentPreview([f.assignment()])
+  teacher.replies['class-teacher-sections'] = workflowSuccess([{
+    ...f.cedar, sessionId: f.sessionId, classId: f.classNames[0],
+  }])
+  teacher.replies.exams = workflowSuccess([
+    f.exam({ name: 'Scheduled science exam', date: todayIST() }),
+    f.exam({ _id: f.markId, name: 'Earlier science exam', date: todayIST(Date.now() - 86400000) }),
+  ])
+  await signIn(page)
+  await expect(page.getByRole('rowheader', { name: 'Section Maple' })).toBeVisible()
+  expect(teacher.additional).toEqual({ assignments: 0, 'class-teacher-sections': 0 })
+  expect(teacher.calls.exams).toBe(0)
+  const attendance = page.getByRole('button', { name: 'Show class-teacher sections' })
+  await attendance.press('Enter')
+  await expect(page.getByText('Example Grade A · Section Cedar')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Hide class-teacher sections' })).toHaveAttribute('aria-expanded', 'true')
+  await page.getByRole('button', { name: 'Show recent assignments' }).click()
+  await expect(page.getByRole('link', { name: 'Example science task' })).toHaveAttribute('href', '/teacher/assignments/' + f.assignmentId)
+  await expect(page.getByRole('region', { name: 'Recent assignments' }).getByText('Section Cedar · Science')).toBeVisible()
+  await page.getByRole('button', { name: 'Show upcoming examinations' }).click()
+  await expect(page.getByText('Scheduled science exam')).toBeVisible()
+  await expect(page.getByText('Earlier science exam')).toHaveCount(0)
+  expect(teacher.additional).toEqual({ assignments: 1, 'class-teacher-sections': 1 })
+  const shortcuts = page.getByRole('navigation', { name: 'Teaching workflows' })
+  await expect(shortcuts.getByRole('link', { name: 'Mark attendance' })).toHaveAttribute('href', '/teacher/attendance')
+  await expect(shortcuts.getByRole('link', { name: 'Assignments list' })).toHaveAttribute('href', '/teacher/assignments')
+  await shortcuts.getByRole('link', { name: 'Exam marks' }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'Examinations and Marks' })).toBeVisible()
+})
+
+test('preview errors, denial and empty results stay independent from the dashboard counts', async ({ page, teacher }) => {
+  setDashboardActors(teacher)
+  teacher.replies['class-teacher-sections'] = dashboardResponses.forbidden
+  teacher.replies.assignments = dashboardResponses.serverFailure
+  await signIn(page)
+  await page.getByRole('button', { name: 'Show class-teacher sections' }).click()
+  await expect(page.getByRole('region', { name: 'Daily attendance' }).getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  await page.getByRole('button', { name: 'Show recent assignments' }).click()
+  await expect(page.getByRole('heading', { name: 'Unable to load recent assignments' })).toBeVisible()
+  const retry = page.getByRole('region', { name: 'Recent assignments' }).getByRole('button', { name: 'Try again' })
+  teacher.replies.assignments = assignmentPreview([f.assignment({ teacherId: f.otherTeacherId, title: 'Wrong owner task' })])
+  await retry.click()
+  await expect(page.getByText('The service returned unexpected data. Try again.')).toBeVisible()
+  await expect(page.getByText('Wrong owner task')).toHaveCount(0)
+  teacher.replies.assignments = assignmentPreview([])
+  await retry.click()
+  await expect(page.getByRole('heading', { name: 'No assignments in your current allocations' })).toBeVisible()
+  await expect(card(page, 'Active assignments').getByText('7', { exact: true })).toBeVisible()
+  expect(teacher.calls.dashboard).toBe(1)
+  expect(teacher.calls.classes).toBe(1)
+})
+
+test('cancels an open preview at logout and does not show its delayed result to the next teacher', async ({ page, teacher }) => {
+  setDashboardActors(teacher)
+  const started = Promise.withResolvers()
+  const released = Promise.withResolvers()
+  const settled = Promise.withResolvers()
+  teacher.replies.assignments = async (attempt) => {
+    if (attempt > 1) return assignmentPreview([f.assignment({ teacherId: f.otherTeacherId, title: 'Second teacher task' })])
+    started.resolve()
+    await released.promise
+    settled.resolve()
+    return assignmentPreview([f.assignment({ title: 'Old teacher task' })])
+  }
+  try {
+    await signIn(page)
+    await page.getByRole('button', { name: 'Show recent assignments' }).click()
+    await started.promise
+    await expect(page.getByText('Loading recent assignments…')).toBeVisible()
+    await Promise.all([
+      page.waitForEvent('requestfailed', { predicate: (request) => request.method() === 'GET' && request.url().startsWith(apiBase + '/teacher/assignments?') }),
+      page.waitForResponse((response) => response.request().method() === 'POST' && response.url() === apiBase + '/auth/logout' && response.ok()),
+      page.waitForURL(/\/login$/),
+      signOut(page),
+    ])
+    await logIn(page, 'teacher2@school.test', mockPassword)
+    await expect(page.getByRole('heading', { name: 'Welcome, Mock other teacher.' })).toBeVisible()
+    await page.getByRole('button', { name: 'Show recent assignments' }).click()
+    await expect(page.getByRole('link', { name: 'Second teacher task' })).toBeVisible()
+    released.resolve()
+    await settled.promise
+    await expect(page.getByRole('link', { name: 'Old teacher task' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Second teacher task' })).toBeVisible()
+  } finally {
+    released.resolve()
+  }
 })
 
 test('retries a failed dashboard read without reloading successful allocations', async ({ page, teacher }) => {
@@ -279,7 +386,7 @@ test('cancels a pending teacher read when another tab takes over', async ({ cont
   }
 })
 
-for (const [label, width, columns] of [['phone', 375, 1], ['tablet', 820, 2], ['desktop', 1440, 3]]) {
+for (const [label, width, columns] of [['phone', 320, 1], ['tablet', 768, 2], ['desktop', 1440, 3]]) {
   test('lays out dashboard cards and the focusable table at ' + label + ' width', async ({ page, teacher }) => {
     await page.setViewportSize({ width, height: 900 })
     await signIn(page)
@@ -310,5 +417,21 @@ for (const [label, width, columns] of [['phone', 375, 1], ['tablet', 820, 2], ['
       return root.scrollWidth <= root.clientWidth
     })
     expect(fits).toBe(true)
+
+    const preview = page.getByRole('button', { name: 'Show upcoming examinations' })
+    await preview.press('Enter')
+    await expect(page.getByRole('heading', { name: 'No upcoming examinations in your allocations' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Hide upcoming examinations' })).toBeFocused()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+
+    await page.getByRole('link', { name: 'Open My Classes' }).click()
+    const classWorkflows = page.getByRole('navigation', { name: 'Class workflows' })
+    await expect(classWorkflows.getByRole('link', { name: 'My Classes' })).toHaveAttribute('aria-current', 'page')
+    await classWorkflows.getByRole('link', { name: 'Mark attendance' }).focus()
+    await page.keyboard.press('Tab')
+    await expect(classWorkflows.getByRole('link', { name: 'View timetable' })).toBeFocused()
+    await page.goto('/teacher/profile')
+    await expect(page.getByRole('heading', { name: 'Profile' })).toBeVisible()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
   })
 }

@@ -1,5 +1,5 @@
 import { expect, test as base } from '@playwright/test'
-import { classesResponses, dashboardResponses } from '../../src/features/teacher/tests/response-fixtures.js'
+import { classesResponses, dashboardResponses, workflowFixtures as teacherFixtures } from '../../src/features/teacher/tests/response-fixtures.js'
 import { parentFixtures, studentDashboard } from './dashboard-data.js'
 import { apiBase, portalOrigin, roles } from '../helpers/portal.js'
 
@@ -51,6 +51,7 @@ const readRoles = new Map([
   ['/student/dashboard', 'student'],
   ['/teacher/dashboard', 'teacher'],
   ['/teacher/classes', 'teacher'],
+  ['/public/classes', 'teacher'],
   ['/parent/children', 'parent'],
 ])
 const childDashboard = /^\/parent\/children\/([a-f0-9]{24})\/dashboard$/
@@ -344,6 +345,7 @@ export const test = base.extend({
           '/student/dashboard': () => mockSuccess(studentDashboard),
           '/teacher/dashboard': () => dashboardResponses.nonzero,
           '/teacher/classes': () => classesResponses.assigned,
+          '/public/classes': () => mockSuccess(teacherFixtures.classNames),
           '/parent/children': () => mockSuccess(parent.children(user)),
         }
         if (accountMatch) accountCalls.push({ method, path: endpoint })

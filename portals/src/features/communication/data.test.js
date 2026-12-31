@@ -34,7 +34,9 @@ test('directory choices deduplicate populated teachers and discard missing refer
   const allocation = { _id: id(12), sectionId: id(13), archived: false,
     teacherId: { _id: id(2), name: 'Example teacher' }, subjectId: { _id: id(14), name: 'Science' } }
   assert.deepEqual(parseTeacherChoices([allocation, { ...allocation, _id: id(15) },
-    { ...allocation, _id: id(16), teacherId: null }]), [{ id: id(2), name: 'Example teacher' }])
+    { ...allocation, _id: id(16), teacherId: null },
+    { ...allocation, _id: id(17), subjectId: { _id: id(19), name: 'History' } },
+  ]), [{ id: id(2), name: 'Example teacher', subjects: ['Science', 'History'] }])
   assert.throws(() => parseTeacherChoices([{ ...allocation, teacherId: { name: 'Unverified' } }]), invalidResponse)
 })
 

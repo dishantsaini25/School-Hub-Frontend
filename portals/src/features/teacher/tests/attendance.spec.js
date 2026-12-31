@@ -63,6 +63,23 @@ test('selects only authorized dependent options and uses exact roster query', as
 
 const dailyScope = { ...fixtureScope, subjectId: undefined, period: 0 }
 
+test('filters the attendance roster without dropping marked students from the batch', async ({ page, workflow }) => {
+  await openRoster(page, workflow)
+  await status(page, 0).selectOption('present')
+  const search = page.getByRole('searchbox', { name: 'Find a student' })
+  await search.fill(f.students[1].code)
+  await expect(student(page, 0)).toHaveCount(0)
+  await status(page, 1).selectOption('late')
+  await expect(page.getByText('The batch includes selected entries hidden by the search.')).toBeVisible()
+  await save(page).click()
+  await expect(student(page, 1)).toContainText('Late (recorded)')
+  await search.clear()
+  await expect(student(page, 0)).toContainText('Present (recorded)')
+  expect(workflow.calls.filter(({ key }) => key === 'bulk').map(({ body }) => body.entries)).toEqual([[
+    { studentId: f.students[0]._id, status: 'present' }, { studentId: f.students[1]._id, status: 'late' },
+  ]])
+})
+
 async function selectDaily(page) {
   await label(page, 'Attendance mode').selectOption('daily')
   await label(page, 'Class').selectOption(dailyScope.classId)
@@ -792,7 +809,7 @@ test('a pending write settling after navigation cannot update a newly selected r
   } finally { hold.release() }
 })
 
-for (const width of [375, 1440]) {
+for (const width of [320, 768, 1440]) {
   test(`attendance has a focusable contained roster at ${width}px`, async ({ page, workflow }) => {
     await page.setViewportSize({ width, height: 900 })
     await openRoster(page, workflow)
@@ -801,7 +818,7 @@ for (const width of [375, 1440]) {
     await region.focus()
     await expect(region).toBeFocused()
     await expectNoPageOverflow(page)
-    if (width === 375) {
+    if (width === 320) {
       await region.getByRole('table').evaluate((table) => { table.style.minWidth = '44rem' })
       expect(await region.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
       await page.keyboard.press('ArrowRight')

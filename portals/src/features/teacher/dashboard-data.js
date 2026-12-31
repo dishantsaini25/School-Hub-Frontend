@@ -37,3 +37,9 @@ export function parseAllocations(data) {
     }
   })
 }
+
+export function upcomingExams(exams, today) {
+  return exams.filter(({ date }) => date >= today)
+    .sort((left, right) => left.date.localeCompare(right.date) || left._id.localeCompare(right._id))
+    .slice(0, 3)
+}
