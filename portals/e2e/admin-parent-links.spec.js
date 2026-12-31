@@ -278,7 +278,7 @@ test('reconciles an uncertain archive by exact ID and rejects malformed creation
   expect(count(mock, 'POST')).toBe(1)
 })
 
-test('browses an archived pair by exact IDs and does not offer restore', async ({ page, browseMock }) => {
+test('browses an archived pair by exact IDs and offers restoration only', async ({ page, browseMock }) => {
   await openLinks(page)
   await relationship(page, 'Guardian').getByRole('button', { name: /Archive link/ }).click()
   await dialog(page).getByLabel('Archive reason').fill('Historical example')
@@ -289,13 +289,113 @@ test('browses an archived pair by exact IDs and does not offer restore', async (
   await selectAccount(page, page, 'Filter by student', 'account01@school.test')
   const row = relationship(page, 'Guardian')
   await expect(row).toContainText('Archived')
-  await expect(row.getByRole('button', { name: /Archive|Restore/ })).toHaveCount(0)
+  await expect(row.getByRole('button', { name: /Archive link|Edit relationship/ })).toHaveCount(0)
+  await expect(row.getByRole('button', { name: /^Restore relationship/ })).toBeVisible()
   const detail = row.getByRole('button', { name: /^View relationship/ })
   await detail.click()
   await expect(dialog(page)).toContainText('Archived in fixture')
   await page.keyboard.press('Escape')
   await expect(detail).toBeFocused()
   expect(browseMock.calls).toContainEqual(expect.objectContaining({ status: 'archived', parentId: id(2), studentId: id(1) }))
+  const writes = []
+  await page.route(apiBase + path + '/' + id(1001) + '/restore', (route) => {
+    expect(route.request().method()).toBe('POST')
+    writes.push(route.request().postDataJSON())
+    if (writes.length === 1) return route.fulfill({ status: 409, json: mockFailure(409, 'CONFLICT').body })
+    const time = '2026-12-15T10:00:00.000Z'
+    return route.fulfill({ json: mockSuccess({
+      _id: id(1001), parentId: id(2), studentId: id(1), relation: 'Guardian',
+      archived: false, createdAt: time, updatedAt: time,
+    }).body })
+  })
+  await row.getByRole('button', { name: /^Restore relationship/ }).click()
+  const form = dialog(page)
+  await expect(form.getByText(/Confirm restoration/)).toBeVisible()
+  const restore = form.getByRole('button', { name: 'Restore relationship' })
+  await restore.click()
+  await expect(form.getByLabel('Restore reason')).toHaveAttribute('aria-invalid', 'true')
+  expect(writes).toEqual([])
+  await form.getByLabel('Restore reason').fill('Eligibility checked')
+  await restore.click()
+  await expect(form.getByRole('alert')).toContainText('already active')
+  await expect(form.getByLabel('Restore reason')).toHaveValue('Eligibility checked')
+  await restore.click()
+  await expect(form).toHaveCount(0)
+  expect(writes).toEqual([{ reason: 'Eligibility checked' }, { reason: 'Eligibility checked' }])
+})
+
+test('edits only relationship text and reconciles an uncertain edit with an exact read', async ({ page, mock, browseMock }) => {
+  const linkId = id(1001)
+  const writes = []
+  let exactRead
+  await page.route(`${apiBase}${path}/browse**`, (route) => {
+    const query = Object.fromEntries(new URL(route.request().url()).searchParams)
+    if (!query.id) return route.fallback()
+    exactRead = query
+    const time = '2026-12-15T10:00:00.000Z'
+    return route.fulfill({ json: { success: true,
+      data: [{ _id: linkId, parentId: id(2), studentId: id(1), relation: 'Caregiver', archived: false, createdAt: time, updatedAt: time }],
+      pagination: { page: 1, limit: 1, total: 1, totalPages: 1 },
+    } })
+  })
+  await page.route(apiBase + path + '/' + linkId, (route) => {
+    expect(route.request().method()).toBe('PATCH')
+    writes.push(route.request().postDataJSON())
+    return route.abort()
+  })
+  await openLinks(page)
+  await relationship(page, 'Guardian').getByRole('button', { name: /^Edit relationship/ }).click()
+  const form = dialog(page)
+  await expect(form.getByRole('combobox')).toHaveCount(0)
+  await form.getByLabel('Relationship').fill('Caregiver')
+  await form.getByRole('button', { name: 'Save relationship' }).click()
+  await expect(form.getByLabel('Edit reason')).toHaveAttribute('aria-invalid', 'true')
+  await form.getByLabel('Edit reason').fill('Reviewed relationship')
+  await form.getByRole('button', { name: 'Save relationship' }).click()
+  await expect(form.getByText(/current record matches the requested change/)).toBeVisible()
+  await expect(form.getByRole('button', { name: 'Save relationship' })).toHaveCount(0)
+  expect(writes).toEqual([{ relation: 'Caregiver', expectedRelation: 'Guardian', reason: 'Reviewed relationship' }])
+  expect(exactRead).toEqual({ id: linkId, status: 'all', limit: '1' })
+  expect(count(mock, 'POST')).toBe(0)
+  expect(browseMock.calls.length).toBeGreaterThan(0)
+})
+
+test('refreshes a stale edit and requires a new submission against the current relation', async ({ page, mock }) => {
+  let relation = 'Guardian'
+  const linkId = id(1001)
+  const time = '2026-12-15T10:00:00.000Z'
+  const row = () => ({ _id: linkId, parentId: id(2), studentId: id(1), relation, archived: false, createdAt: time, updatedAt: time })
+  const writes = []
+  await page.route(`${apiBase}${path}/browse**`, (route) => route.fulfill({
+    json: { success: true, data: [row()], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } },
+  }))
+  await page.route(apiBase + path + '/' + linkId, (route) => {
+    expect(route.request().method()).toBe('PATCH')
+    const body = route.request().postDataJSON()
+    writes.push(body)
+    if (body.expectedRelation !== relation) return route.fulfill({ status: 409, json: mockFailure(409, 'CONFLICT').body })
+    relation = body.relation
+    return route.fulfill({ json: mockSuccess(row()).body })
+  })
+  await openLinks(page)
+  const form = dialog(page)
+  await relationship(page, 'Guardian').getByRole('button', { name: /^Edit relationship/ }).click()
+  relation = 'Updated by another admin'
+  await form.getByLabel('Relationship').fill('Family contact')
+  await form.getByLabel('Edit reason').fill('Reviewed')
+  await form.getByRole('button', { name: 'Save relationship' }).click()
+  await expect(form.getByRole('alert')).toContainText('has changed')
+  await expect(form.getByLabel('Relationship')).toHaveValue('Family contact')
+  await expect(form.getByRole('button', { name: 'Save relationship' })).toBeDisabled()
+  await form.getByRole('button', { name: 'Close and refresh links' }).click()
+  await relationship(page, relation).getByRole('button', { name: /^Edit relationship/ }).click()
+  await expect(form.getByLabel('Relationship')).toHaveValue(relation)
+  await form.getByLabel('Relationship').fill('Family contact')
+  await form.getByLabel('Edit reason').fill('Reviewed again')
+  await form.getByRole('button', { name: 'Save relationship' }).click()
+  await expect(relationship(page, 'Family contact')).toBeVisible()
+  expect(writes.map((body) => body.expectedRelation)).toEqual(['Guardian', 'Updated by another admin'])
+  expect(count(mock, 'POST')).toBe(0)
 })
 
 test('exact record ID validates, resets pagination and preserves the visibility filter', async ({ page, browseMock }) => {

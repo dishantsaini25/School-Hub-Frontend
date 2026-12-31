@@ -1,10 +1,10 @@
-import { Archive, Eye } from 'lucide-react'
+import { Archive, ArchiveRestore, Eye, Pencil } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { Button, DataTable, Input, Modal, Pagination, RoutePills, RowActions, SearchableSelect, Select } from '../../../shared/components/ui/index.js'
 import {
-  archiveParentLink, browseParentLinks, createParentLink, linkArchivePayload, linkedAccountLabel,
+  browseParentLinks, changeParentLink, createParentLink, linkChangePayload, linkedAccountLabel,
   matchesUnresolvedLink, parentLinkPayload, readLinkedAccounts, reconcileParentLink, searchLinkAccounts,
 } from './api.js'
 import { accountSearchLimit } from '../accounts/api.js'
@@ -86,8 +86,8 @@ function LinkDetails({ link, parents, students, onClose }) {
   </Modal>
 }
 
-function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose }) {
-  const [values, setValues] = useState({ parentId: '', studentId: '', relation: '', reason: '' })
+function LinkDialog({ link, mode = 'create', parents, students, unresolved, onUncertain, onClose }) {
+  const [values, setValues] = useState({ parentId: '', studentId: '', relation: link?.relation ?? '', reason: '' })
   const [selected, setSelected] = useState({})
   const [errors, setErrors] = useState({})
   const [pending, setPending] = useState(false)
@@ -98,7 +98,7 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
   const firstField = useRef(null)
   const related = unresolved.filter((operation) => matchesUnresolvedLink(operation, link ?? values))
   const needsAcknowledgement = related.length > 0 && !acknowledged
-  const title = link ? 'Archive parent link' : 'Add parent link'
+  const verb = { create: 'Add', edit: 'Edit', archive: 'Archive', restore: 'Restore' }[mode]
 
   useEffect(() => () => request.current?.abort(), [])
 
@@ -131,7 +131,7 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
   async function submit(event) {
     event.preventDefault()
     if (request.current || uncertain || needsAcknowledgement) return
-    const { data, errors: invalid } = link ? linkArchivePayload(values.reason) : parentLinkPayload(values,
+    const { data, errors: invalid } = link ? linkChangePayload(mode, values, link) : parentLinkPayload(values,
       new Map([[selected.parentId?.value, selected.parentId]]), new Map([[selected.studentId?.value, selected.studentId]]))
     if (Object.keys(invalid).length) {
       setErrors(invalid)
@@ -142,7 +142,7 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
     setAcknowledged(false)
     await runRequest(async (signal) => {
       try {
-        if (link) await archiveParentLink(link, data, signal)
+        if (link) await changeParentLink(mode, link, data, signal)
         else await createParentLink(data, signal)
         if (!signal.aborted) onClose(true)
       } catch (error) {
@@ -150,13 +150,18 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
         if (error.definitive && [400, 401, 403, 404, 409, 429].includes(error.status)) {
           let message = error.message
           if (error.status === 409 && !link) message = 'This parent and student already have an active link.'
-          if (error.status === 404 && link) message = 'This relationship is no longer available. Refresh the active list.'
+          if (error.status === 409 && mode === 'edit') message = 'This relationship has changed. Close and refresh before editing again.'
+          if (error.status === 409 && mode === 'restore') message = 'This relationship or another link for the same pair is already active.'
+          if (error.status === 404 && link) message = mode === 'archive'
+            ? 'This relationship is no longer available. Refresh the active list.'
+            : 'This relationship or one of its accounts is unavailable. Refresh the list.'
           if (error.status === 400 && !link) message = 'Check that both accounts are active and have the required roles, and review the relationship text.'
-          setErrors({ ...error.fieldErrors, form: message, refresh: error.status === 404 && Boolean(link) })
+          const refresh = Boolean(link) && (error.status === 404 || (error.status === 409 && mode === 'edit'))
+          setErrors({ ...error.fieldErrors, form: message, refresh })
           return
         }
         const operation = link
-          ? { mode: 'archive', id: link._id, parentId: link.parentId, studentId: link.studentId }
+          ? { mode, id: link._id, parentId: link.parentId, studentId: link.studentId, relation: data.relation }
           : { mode: 'create', ...data }
         onUncertain(operation)
         setUncertain(operation)
@@ -190,16 +195,18 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
   }
 
   return (
-    <Modal open title={title} onClose={dismiss} initialFocusRef={firstField}
+    <Modal open title={verb + ' parent link'} onClose={dismiss} initialFocusRef={firstField}
       dismissOnEscape={!pending} dismissOnBackdrop={!pending}
-      description={link ? 'Archiving removes the parent’s access through this relationship.' : undefined}>
+      description={mode === 'archive' ? 'Archiving removes the parent’s access through this relationship.'
+        : mode === 'restore' ? 'Confirm restoration to give the parent access through this relationship again.' : undefined}>
       <form className="space-y-4" noValidate onSubmit={submit}>
         {link ? (
           <>
             <p className="[overflow-wrap:anywhere]">{linkedAccountLabel(parents, link.parentId, 'parent')}
               {' → '}{linkedAccountLabel(students, link.studentId, 'student')}</p>
-            <p className="[overflow-wrap:anywhere]">{link.relation}</p>
-            <Input {...field('reason')} ref={firstField} label="Archive reason" />
+            {mode === 'edit' ? <Input {...field('relation')} label="Relationship" maxLength={180} />
+              : <p className="[overflow-wrap:anywhere]">{link.relation}</p>}
+            <Input {...field('reason')} ref={firstField} label={verb + ' reason'} maxLength={180} />
           </>
         ) : (
           <>
@@ -225,7 +232,7 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
             <p role="alert" className="font-semibold">A previous change for this relationship has an unconfirmed outcome.</p>
             {related.map((operation, index) => (
               <div key={index} className="space-y-1">
-                <p>{operation.mode === 'create' ? 'Previous creation' : 'Previous archive'}</p>
+                <p>{({ create: 'Previous creation', archive: 'Previous archive', edit: 'Previous edit', restore: 'Previous restoration' })[operation.mode]}</p>
                 <p aria-live="polite">{findings.get(operation)}</p>
                 <Button variant="outline" disabled={pending} onClick={() => runRequest((signal) => checkOutcome(operation, signal))}>
                   Check previous outcome
@@ -244,9 +251,9 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
             {uncertain || errors.refresh ? 'Close and refresh links' : 'Cancel'}
           </Button>
           {!uncertain && (
-            <Button type="submit" variant={link ? 'destructive' : 'primary'} loading={pending}
+            <Button type="submit" variant={mode === 'archive' ? 'destructive' : 'primary'} loading={pending}
               disabled={needsAcknowledgement || errors.refresh}>
-              {link ? 'Archive relationship' : 'Create link'}
+              {({ create: 'Create link', edit: 'Save relationship', archive: 'Archive relationship', restore: 'Restore relationship' })[mode]}
             </Button>
           )}
         </div>
@@ -354,8 +361,13 @@ function ParentLinksContent() {
             return <RowActions subject={subject}
               primary={[
                 { label: 'View relationship', icon: Eye, onAction: (trigger) => open(trigger, { detail: link }) },
-                ...(!link.archived ? [{ label: 'Archive', ariaLabel: 'Archive link for ' + subject, icon: Archive, destructive: true,
-                  onAction: (trigger) => open(trigger, { link }) }] : []),
+                ...(link.archived
+                  ? [{ label: 'Restore relationship', icon: ArchiveRestore, onAction: (trigger) => open(trigger, { link, mode: 'restore' }) }]
+                  : [
+                    { label: 'Edit relationship', icon: Pencil, onAction: (trigger) => open(trigger, { link, mode: 'edit' }) },
+                    { label: 'Archive', ariaLabel: 'Archive link for ' + subject, icon: Archive, destructive: true,
+                      onAction: (trigger) => open(trigger, { link, mode: 'archive' }) },
+                  ]),
               ]} />
           }} />
         {links.data && <Pagination pagination={links.data.pagination} label="Parent link pages"
@@ -365,7 +377,7 @@ function ParentLinksContent() {
       {dialog?.detail && <LinkDetails link={dialog.detail} parents={parents} students={students}
         onClose={() => setDialog(null)} />}
       {dialog && !dialog.detail && (
-        <LinkDialog link={dialog.link} parents={parents} students={students} unresolved={unresolved}
+        <LinkDialog link={dialog.link} mode={dialog.mode} parents={parents} students={students} unresolved={unresolved}
           onUncertain={(operation) => setUnresolved((current) => [...current, operation])}
           onClose={(refresh) => {
             setDialog(null)
