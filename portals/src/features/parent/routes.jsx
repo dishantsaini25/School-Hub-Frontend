@@ -18,6 +18,8 @@ import ResultsPage from './pages/ResultsPage.jsx'
 import TimetablePage from './pages/TimetablePage.jsx'
 import DashboardPage from './pages/DashboardPage.jsx'
 import CommunicationPage from './pages/CommunicationPage.jsx'
+import MyTeachersPage from './pages/MyTeachersPage.jsx'
+import ExaminationsPage from './pages/ExaminationsPage.jsx'
 
 const parentPages = {
   children: <ChildrenPage />,
@@ -47,6 +49,8 @@ export default function ParentRoutes() {
     <Routes>
       <Route element={<RoleRoute role="parent"><ParentLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
+        <Route path="teachers" element={<MyTeachersPage />} />
+        <Route path="examinations" element={<ExaminationsPage />} />
         {navigation.parent.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
           <Route key={path} path={path} element={pages[path] ?? <WorkflowPlaceholder title={label} />} />
         ))}

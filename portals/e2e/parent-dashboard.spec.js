@@ -268,6 +268,12 @@ for (const width of [375, 820, 1440]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
     if (width === 375) await page.getByRole('button', { name: 'Open navigation' }).click()
     const linkReads = assertLinkMount(mock)
+    const contextReads = []
+    const completed = new Set()
+    page.on('request', (request) => {
+      if (request.method() === 'GET' && request.url() === apiBase + path(child.a)) contextReads.push(request)
+    })
+    page.on('requestfinished', (request) => completed.add(request))
     const nav = page.getByRole('navigation', { name: width === 375 ? 'Parent mobile navigation' : 'Parent navigation' })
     await expect(nav.getByRole('link')).toHaveCount(13)
     await nav.getByRole('link', { name: 'My Children' }).click()
@@ -283,7 +289,16 @@ for (const width of [375, 820, 1440]) {
     if (width === 375) await expect(page.getByRole('dialog')).toBeHidden()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
     assertLinkMount(mock, linkReads)
-    expect(mock.count(path(child.a))).toBe(1)
+    await expect(page.getByRole('region', { name: 'Selected child context' })).toContainText('CH-1')
+    // One read must complete. StrictMode may issue a second read only if cleanup cancels it.
+    expect([1, 2]).toContain(contextReads.length)
+    await expect.poll(() => contextReads.every((request) => completed.has(request) || request.failure())).toBe(true)
+    const successful = contextReads.filter((request) => completed.has(request))
+    expect(successful).toHaveLength(1)
+    expect((await successful[0].response())?.status()).toBe(200)
+    for (const request of contextReads.filter((request) => !completed.has(request))) {
+      expect(request.failure()?.errorText).toBe('net::ERR_ABORTED')
+    }
     expect(mock.count(path(child.b))).toBe(0)
   })
 }

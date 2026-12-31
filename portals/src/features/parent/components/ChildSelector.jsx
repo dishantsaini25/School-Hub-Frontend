@@ -30,6 +30,7 @@ export default function ChildSelector({ linked }) {
     <div className="max-w-sm">
       <Select
         label="Select child"
+        helperText="Your selection applies to child-specific pages."
         value={validSelection ? selectedId : ''}
         placeholder="Select a linked child"
         options={children.map((child) => ({

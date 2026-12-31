@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom'
+import { RoutePills } from '../../../shared/components/ui/index.js'
 import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
 import { getChildProgress } from '../api.js'
 import ChildAcademicPage from '../components/ChildAcademicPage.jsx'
@@ -12,11 +12,11 @@ const attendanceColumns = [
 function Progress({ data }) {
   return (
     <div className="min-w-0 space-y-5">
-      <nav aria-label="Related academic views" className="flex flex-wrap gap-x-5 gap-y-2">
-        <Link className="font-semibold text-scholar-teal underline" to="/parent/attendance">Attendance</Link>
-        <Link className="font-semibold text-scholar-teal underline" to="/parent/timetable">Timetable</Link>
-        <Link className="font-semibold text-scholar-teal underline" to="/parent/results">Results</Link>
-      </nav>
+      <RoutePills label="Related academic views" links={[
+        { to: '/parent/attendance', label: 'Attendance' },
+        { to: '/parent/timetable', label: 'Timetable' },
+        { to: '/parent/results', label: 'Results' },
+      ]} />
       <section className="space-y-2">
         <h3 className="text-lg font-semibold">Monthly attendance</h3>
         <DataTable caption="Monthly attendance" columns={attendanceColumns} rows={data.monthly}

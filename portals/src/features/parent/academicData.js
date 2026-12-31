@@ -24,7 +24,9 @@ export function isCalendarDate(value) {
 }
 
 export function parseResult(result) {
-  if (!isRecord(result)) throw new ApiError('INVALID_RESPONSE')
+  if (!isRecord(result) || (result.published !== undefined && result.published !== true)) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
 
   const fields = {
     name: isText,
@@ -78,12 +80,12 @@ export function parseAttendance(data, studentId) {
   return { days: data.days, percentage: data.percentage, records }
 }
 
-function populatedName(reference) {
+function populatedReference(reference) {
   if (reference === null) return null
   if (!isRecord(reference) || !isId(reference._id) || !isText(reference.name)) {
     throw new ApiError('INVALID_RESPONSE')
   }
-  return reference.name
+  return { id: reference._id, name: reference.name }
 }
 
 export function parseTimetable(data) {
@@ -96,8 +98,61 @@ export function parseTimetable(data) {
     const { _id, day, period, room } = slot
     return {
       _id, day, period, room,
-      subject: populatedName(slot.subjectId),
-      teacher: populatedName(slot.teacherId),
+      subject: populatedReference(slot.subjectId)?.name ?? null,
+      teacher: populatedReference(slot.teacherId)?.name ?? null,
     }
   })
+}
+
+function activeAcademicRows(data) {
+  if (!Array.isArray(data)) throw new ApiError('INVALID_RESPONSE')
+  let sectionId
+  return data.filter((row) => {
+    if (!isRecord(row) || typeof row.archived !== 'boolean') throw new ApiError('INVALID_RESPONSE')
+    if (row.archived) return false
+    if (!isId(row._id) || !isId(row.sectionId) || (sectionId && sectionId !== row.sectionId)) {
+      throw new ApiError('INVALID_RESPONSE')
+    }
+    sectionId = row.sectionId
+    return true
+  })
+}
+
+export function parseExaminations(data) {
+  const ids = new Set()
+  return activeAcademicRows(data).map(({ _id, name, date, maxMarks, published, subjectId }) => {
+    if (ids.has(_id) || !isText(name) || !isCalendarDate(date) || !inRange(maxMarks, 1, 100_000_000) ||
+      typeof published !== 'boolean') {
+      throw new ApiError('INVALID_RESPONSE')
+    }
+    ids.add(_id)
+    return { id: _id, name, date, maxMarks, published, subject: populatedReference(subjectId ?? null)?.name ?? null }
+  })
+}
+
+export function parseTeacherAllocations(data) {
+  const teachers = new Map()
+  let hasUnavailableTeachers = false
+  for (const row of activeAcademicRows(data)) {
+    const teacher = populatedReference(row.teacherId ?? null)
+    const subject = populatedReference(row.subjectId ?? null)
+    if (!teacher) {
+      hasUnavailableTeachers = true
+      continue
+    }
+    const entry = teachers.get(teacher.id) ?? { ...teacher, subjects: new Map(), hasUnavailableSubject: false }
+    if (entry.name !== teacher.name) throw new ApiError('INVALID_RESPONSE')
+    if (subject) {
+      const previous = entry.subjects.get(subject.id)
+      if (previous && previous.name !== subject.name) throw new ApiError('INVALID_RESPONSE')
+      entry.subjects.set(subject.id, subject)
+    } else {
+      entry.hasUnavailableSubject = true
+    }
+    teachers.set(teacher.id, entry)
+  }
+  return {
+    hasUnavailableTeachers,
+    teachers: [...teachers.values()].map((entry) => ({ ...entry, subjects: [...entry.subjects.values()] })),
+  }
 }
