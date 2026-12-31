@@ -18,7 +18,7 @@ test('administrator academic links open guarded master and operational lists', a
   const masters = [
     ['Sessions', 'sessions', 'Academic sessions', '2026–2027', ['sessions'], ['Current session']],
     ['Classes', 'classes', 'Classes', 'Grade 7', ['classes'], []],
-    ['Sections', 'sections', 'Sections', 'Section A', ['sections', 'sessions', 'classes', 'teachers'], ['Grade 7', '2026–2027', 'Account 03']],
+    ['Sections', 'sections', 'Sections', 'Section A', ['sections', 'sessions', 'classes', 'teachers/000000000000000000000003'], ['Grade 7', '2026–2027', 'Account 03']],
     ['Subjects', 'subjects', 'Subjects', 'Mathematics', ['subjects', 'classes'], ['MATH7', 'Grade 7']],
   ]
   for (const [label, slug, heading, record, scopes, cells] of masters) {
