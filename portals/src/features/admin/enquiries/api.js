@@ -23,8 +23,9 @@ function enquiryRecord(row) {
   return row
 }
 
-export async function listEnquiries(_resource, { page, limit }, signal) {
-  const response = await apiClient.get('/admin/enquiries', { params: { page, limit }, signal })
+export async function listEnquiries(_resource, params, signal) {
+  const { page, limit } = params
+  const response = await apiClient.get('/admin/enquiries', { params, signal })
   const result = parseManagementPage(response, enquiryRecord)
   if (result.pagination.page !== page || result.pagination.page > maxEnquiryPage ||
       result.pagination.limit !== limit) throw new ApiError('INVALID_RESPONSE')

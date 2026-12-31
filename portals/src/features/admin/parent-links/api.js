@@ -95,6 +95,30 @@ export async function archiveParentLink(link, payload, signal) {
   return validateParentLink(data, { archived: true, expected: { ...link, reason: payload.reason } })
 }
 
+export function linkChangePayload(mode, { relation, reason }, link) {
+  if (mode === 'archive') return linkArchivePayload(reason)
+  const data = { reason: reason.trim() }
+  const errors = {}
+  if (!isText(data.reason)) errors.reason = 'Enter a reason of 1 to 180 characters.'
+  if (mode === 'edit') {
+    data.relation = relation.trim()
+    data.expectedRelation = link.relation
+    if (!isText(data.relation)) errors.relation = 'Enter a relationship of 1 to 180 characters.'
+  }
+  return { data, errors }
+}
+
+export async function changeParentLink(mode, link, payload, signal) {
+  if (mode === 'archive') return archiveParentLink(link, payload, signal)
+  const path = parentLinkPath(link._id)
+  const { data } = mode === 'edit' ? await apiClient.patch(path, payload, { signal })
+    : await apiClient.post(path + '/restore', payload, { signal })
+  const result = validateParentLink(data, { expected: { ...link, relation: payload.relation ?? link.relation } })
+  if (result._id !== link._id || (mode === 'restore' && result.archiveReason !== undefined))
+    throw new ApiError('INVALID_RESPONSE')
+  return result
+}
+
 export async function searchLinkAccounts(scope, q, signal, read = listAccounts) {
   if (!['parents', 'students'].includes(scope)) throw new ApiError('INVALID')
   const { rows } = await read(scope, { page: 1, limit: 15, q, signal })
@@ -165,6 +189,15 @@ export function describeLinkOutcome(links, operation) {
 }
 
 export async function reconcileParentLink(operation, signal) {
+  if (operation.mode === 'edit' || operation.mode === 'restore') {
+    const { rows } = await browseParentLinks({ id: operation.id, status: 'all', limit: 1 }, signal)
+    const current = rows[0]
+    const matched = current && !current.archived && matchPair(current, operation) &&
+      (operation.mode === 'restore' || current.relation === operation.relation)
+    return matched
+      ? 'The current record matches the requested change. The original outcome remains unconfirmed.'
+      : 'The current record does not match the requested change. The original outcome remains unconfirmed.'
+  }
   if (operation.mode === 'archive') {
     const { rows } = await browseParentLinks({ id: operation.id, status: 'all', limit: 2 }, signal)
     const current = rows.find(({ _id }) => _id === operation.id)

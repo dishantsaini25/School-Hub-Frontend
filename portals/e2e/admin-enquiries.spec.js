@@ -34,6 +34,39 @@ async function mockInbox(page, respond) {
   return calls
 }
 
+test('applies bounded enquiry filters on submit and preserves them during paging', async ({ page, mock }) => {
+  await signIn(page, mock)
+  const queries = []
+  await page.route((url) => url.origin + url.pathname === apiBase + path, (route) => {
+    const query = Object.fromEntries(new URL(route.request().url()).searchParams)
+    queries.push(query)
+    return route.fulfill({ json: reply([query.status === 'archived' ? archived : active], Number(query.page), 26) })
+  })
+  await page.goto(path)
+  await expect(page.getByRole('rowheader', { name: active.name })).toBeVisible()
+  const initial = queries.length
+  const reference = page.getByRole('searchbox', { name: 'Visitor reference' })
+  const apply = page.getByRole('button', { name: 'Apply filters' })
+  await reference.fill('.*')
+  await apply.click()
+  await expect(reference).toHaveAttribute('aria-invalid', 'true')
+  expect(queries).toHaveLength(initial)
+  await reference.fill(archived._id.toUpperCase())
+  await page.getByLabel('Sender email').fill(' SENDER@EXAMPLE.TEST ')
+  await page.getByLabel('Visibility').selectOption('archived')
+  expect(queries).toHaveLength(initial)
+  await apply.click()
+  await expect(page.getByRole('rowheader', { name: archived.name })).toBeVisible()
+  const expected = { reference: archived._id, email: archived.email, status: 'archived', limit: '25' }
+  expect(queries.at(-1)).toEqual({ ...expected, page: '1' })
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByText(/Page 2 of 2/)).toBeVisible()
+  expect(queries.at(-1)).toEqual({ ...expected, page: '2' })
+  await page.getByRole('button', { name: 'Reset filters' }).click()
+  await expect(page.getByRole('rowheader', { name: active.name })).toBeVisible()
+  expect(queries.at(-1)).toEqual({ page: '1', limit: '25' })
+})
+
 test('preserves server order and renders complete enquiry text with read-only pagination', async ({ page, mock }) => {
   await signIn(page, mock)
   const calls = await mockInbox(page, (route, number) => route.fulfill({
