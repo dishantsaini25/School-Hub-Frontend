@@ -200,7 +200,8 @@ function AccountsContent({ adminId }) {
           emptyTitle={query.q || query.role || status === 'all' ? 'No matching accounts' : 'No ' + status + ' accounts'}
           renderActions={(account) => {
             const action = (mode, label, ariaLabel, icon) => ({
-              label, ariaLabel, icon, onAction: (trigger) => open(trigger, { mode, account }),
+              label, ariaLabel, icon, destructive: mode === 'archive',
+              onAction: (trigger) => open(trigger, { mode, account }),
             })
             const { name, archived, role, _id } = account
             const primary = [action('details', 'View details', 'View details for ' + name, Eye)]

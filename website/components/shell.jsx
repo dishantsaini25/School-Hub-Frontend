@@ -40,7 +40,6 @@ export function Footer({ portal, office }) {
           {portal && <a href={portal}>Portal login <span aria-hidden="true">↗</span></a>}
         </nav>
       </div>
-      <div className="container footer-end">SchoolHub</div>
     </footer>
   )
 }

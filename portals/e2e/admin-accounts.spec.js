@@ -181,13 +181,15 @@ test('shows archived and all visibility, filters by role only in users and check
   await detail
   await expect(form(page).getByText('End of term')).toBeVisible()
   await page.keyboard.press('Escape')
-  const options = requestFor(page, 'GET', '/admin/students?page=1&limit=100')
+  const options = requestFor(page, 'GET', '/admin/students?page=1&limit=15')
   await page.getByRole('navigation', { name: 'Account management' }).getByRole('link', { name: 'Parent links', exact: true }).click()
   await options
   await page.getByRole('button', { name: 'Add link' }).click()
   const student = form(page).getByRole('combobox', { name: /^Student/ })
-  await expect(student.getByRole('option', { name: /Account 01/ })).toHaveCount(1)
-  await expect(student.getByRole('option', { name: /Fixture 30/ })).toHaveCount(0)
+  await student.fill('account01@school.test')
+  await expect(form(page).getByRole('option', { name: /Account 01/ })).toBeVisible()
+  await student.fill('Fixture 30')
+  await expect(form(page).getByText('No matching active accounts')).toBeVisible()
 })
 
 test('requests each sort and displays the server ID tie-breaker', async ({ page, mock }) => {

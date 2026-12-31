@@ -1,6 +1,6 @@
 import { apiClient } from '../../../app/store.js'
 import { ApiError } from '../../../shared/api/errors.js'
-import { listAccounts } from '../accounts/api.js'
+import { listAccounts, readAccount } from '../accounts/api.js'
 import { parseManagementPage } from '../academics/api.js'
 
 const endpoint = '/admin/parent-links'
@@ -93,6 +93,30 @@ export async function createParentLink(payload, signal) {
 export async function archiveParentLink(link, payload, signal) {
   const { data } = await apiClient.delete(parentLinkPath(link._id), { data: payload, signal })
   return validateParentLink(data, { archived: true, expected: { ...link, reason: payload.reason } })
+}
+
+export async function searchLinkAccounts(scope, q, signal, read = listAccounts) {
+  if (!['parents', 'students'].includes(scope)) throw new ApiError('INVALID')
+  const { rows } = await read(scope, { page: 1, limit: 15, q, signal })
+  return rows.map(({ _id: value, name, email, code }) => ({
+    value, label: [name, email, code].filter(Boolean).join(' / '),
+  }))
+}
+
+export async function readLinkedAccounts(rows, signal, read = readAccount) {
+  const parents = new Map()
+  const students = new Map()
+  const targets = [
+    ...[...new Set(rows.map((row) => row.parentId))].map((id) => ['parents', id, parents]),
+    ...[...new Set(rows.map((row) => row.studentId))].map((id) => ['students', id, students]),
+  ]
+  for (let index = 0; index < targets.length && !signal.aborted; index += 4) {
+    await Promise.all(targets.slice(index, index + 4).map(async ([scope, id, accounts]) => {
+      try { accounts.set(id, await read(scope, id, signal, { status: 'all' })) }
+      catch { /* Keep the record ID when an account cannot be resolved. */ }
+    }))
+  }
+  return { parents, students }
 }
 
 export async function loadLinkAccounts(scope, signal, read = listAccounts) {

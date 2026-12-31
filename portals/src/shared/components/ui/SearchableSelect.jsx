@@ -1,10 +1,13 @@
-import { useId, useState } from 'react'
+import { X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { useField } from '../../hooks/useField.js'
 
 export function SearchableSelect({
   label, value, selectedOption, onChange, search, onSearchChange, options,
-  loading = false, error, emptyMessage = 'No matching options', disabled = false,
+  loading = false, error, validationError, emptyMessage = 'No matching options', disabled = false,
 }) {
-  const id = useId()
+  const { controlId: id, errorId } = useField(undefined, undefined, validationError)
+  const input = useRef(null)
   const [open, setOpen] = useState(false)
   const [activeValue, setActiveValue] = useState(null)
   const visible = open && !disabled
@@ -44,19 +47,33 @@ export function SearchableSelect({
   }
 
   return (
-    <div className="relative min-w-0 space-y-1">
-      <label htmlFor={id} className="text-sm font-semibold text-royal-midnight">{label}</label>
+    <div className="relative min-w-0 space-y-2" onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) close()
+    }}>
+      <label htmlFor={id} className="block text-sm font-semibold text-royal-midnight">{label}</label>
       {selected && <p id={`${id}-selected`} className="break-words text-sm text-accessible-muted">Selected: {selected.label}</p>}
-      <input id={id} role="combobox" aria-autocomplete="list" aria-expanded={visible}
-        aria-controls={`${id}-list`} aria-activedescendant={active && optionId(active)}
-        aria-describedby={selected ? `${id}-selected` : undefined}
-        className="portal-field" type="text" autoComplete="off" disabled={disabled} value={search}
-        onClick={() => setOpen(true)} onBlur={close} onKeyDown={handleKey}
-        onChange={(event) => {
-          setOpen(true)
-          setActiveValue(null)
-          onSearchChange(event.target.value)
-        }} />
+      <div className="relative">
+        <input ref={input} id={id} role="combobox" aria-autocomplete="list" aria-expanded={visible}
+          aria-controls={`${id}-list`} aria-activedescendant={active && optionId(active)}
+          aria-invalid={Boolean(validationError) || undefined}
+          aria-describedby={[selected && `${id}-selected`, validationError && errorId].filter(Boolean).join(' ') || undefined}
+          className={`portal-field ${search && !disabled ? 'pr-12' : ''}`} type="text" autoComplete="off"
+          disabled={disabled} value={search} onClick={() => setOpen(true)} onKeyDown={handleKey}
+          onChange={(event) => {
+            setOpen(true)
+            setActiveValue(null)
+            onSearchChange(event.target.value)
+          }} />
+        {search && !disabled && <button type="button" aria-label={`Clear search for ${label.toLowerCase()}`}
+          className="portal-icon-action absolute top-1/2 right-0 -translate-y-1/2"
+          onClick={() => {
+            input.current.focus()
+            setOpen(true)
+            setActiveValue(null)
+            onSearchChange('')
+          }}><X aria-hidden="true" className="size-4" /></button>}
+      </div>
+      {validationError && <p id={errorId} className="text-sm font-medium text-error">{validationError}</p>}
       <div hidden={!visible} className="absolute inset-x-0 top-full z-10 mt-1 rounded-control border border-silver-linen bg-porcelain p-1 text-sm shadow-md">
         {error ? <p role="alert" className="p-2 text-error">{error}</p> :
           (loading || !options.length) && <p role="status" className="p-2">{loading ? 'Loading options…' : emptyMessage}</p>}

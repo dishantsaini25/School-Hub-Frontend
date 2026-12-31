@@ -1,13 +1,13 @@
+import { Archive, Eye } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
-import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
-import { Button, DataTable, Input, Modal, Select } from '../../../shared/components/ui/index.js'
+import { Button, DataTable, Input, Modal, Pagination, RoutePills, RowActions, SearchableSelect, Select } from '../../../shared/components/ui/index.js'
 import {
   archiveParentLink, browseParentLinks, createParentLink, linkArchivePayload, linkedAccountLabel,
-  loadLinkAccounts, matchesUnresolvedLink, parentLinkPayload, reconcileParentLink,
+  matchesUnresolvedLink, parentLinkPayload, readLinkedAccounts, reconcileParentLink, searchLinkAccounts,
 } from './api.js'
-import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
+import { accountSearchLimit } from '../accounts/api.js'
 import { isManagementId } from '../cms/api.js'
 
 const sessionEnded = (error) => ['STALE_SESSION', 'DISPLACED'].includes(error?.code)
@@ -17,6 +17,7 @@ function useLinkRead(load) {
   const [result, setResult] = useState(null)
 
   useEffect(() => {
+    if (!load) return
     const controller = new AbortController()
     const { signal } = controller
 
@@ -41,8 +42,53 @@ function useLinkRead(load) {
   }
 }
 
+function AccountPicker({ scope, label, selected, onSelect, error, disabled, filter }) {
+  const [search, setSearch] = useState('')
+  const q = search.trim()
+  const load = useCallback(async (signal) => {
+    if (q) await new Promise((resolve) => {
+      const timer = globalThis.setTimeout(resolve, 250)
+      signal.addEventListener('abort', () => { globalThis.clearTimeout(timer); resolve() }, { once: true })
+    })
+    if (signal.aborted) return []
+    return searchLinkAccounts(scope, q, signal)
+  }, [scope, q])
+  const oversized = q.length > accountSearchLimit
+  const result = useLinkRead(oversized || disabled ? null : load)
+  const options = filter && !q ? [{ value: '', label: 'Any account' }, ...(result.data ?? [])] : result.data ?? []
+  return <div className="min-w-0">
+    <SearchableSelect label={label} value={selected?.value} selectedOption={selected}
+      search={search} onSearchChange={setSearch} options={options} disabled={disabled}
+      loading={!oversized && !disabled && !result.error && !result.data}
+      error={oversized ? 'Enter at most 180 characters.' : result.error?.message}
+      validationError={error}
+      emptyMessage="No matching active accounts"
+      onChange={(_, option) => {
+        setSearch('')
+        onSelect(option.value ? option : null)
+      }} />
+    {result.error && <Button variant="ghost" size="sm" onClick={result.retry}>Retry {label.toLowerCase()} search</Button>}
+  </div>
+}
+
+function LinkDetails({ link, parents, students, onClose }) {
+  const fields = [
+    ['Parent', linkedAccountLabel(parents, link.parentId, 'parent')], ['Parent ID', link.parentId],
+    ['Student', linkedAccountLabel(students, link.studentId, 'student')], ['Student ID', link.studentId],
+    ['Relationship', link.relation], ['Record ID', link._id],
+    ['Visibility', link.archived ? 'Archived' : 'Active'],
+    ...(link.archived ? [['Archive reason', link.archiveReason]] : []),
+  ]
+  return <Modal open title="Relationship details" onClose={onClose}>
+    <dl className="grid gap-3 [overflow-wrap:anywhere] sm:grid-cols-2">
+      {fields.map(([label, value]) => <div key={label}><dt className="text-sm font-semibold">{label}</dt><dd>{value}</dd></div>)}
+    </dl>
+  </Modal>
+}
+
 function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose }) {
   const [values, setValues] = useState({ parentId: '', studentId: '', relation: '', reason: '' })
+  const [selected, setSelected] = useState({})
   const [errors, setErrors] = useState({})
   const [pending, setPending] = useState(false)
   const [uncertain, setUncertain] = useState(null)
@@ -85,7 +131,8 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
   async function submit(event) {
     event.preventDefault()
     if (request.current || uncertain || needsAcknowledgement) return
-    const { data, errors: invalid } = link ? linkArchivePayload(values.reason) : parentLinkPayload(values, parents, students)
+    const { data, errors: invalid } = link ? linkArchivePayload(values.reason) : parentLinkPayload(values,
+      new Map([[selected.parentId?.value, selected.parentId]]), new Map([[selected.studentId?.value, selected.studentId]]))
     if (Object.keys(invalid).length) {
       setErrors(invalid)
       return
@@ -137,9 +184,10 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
     }
   }
 
-  const options = (accounts, role) => [...accounts.keys()].map((id) => ({
-    value: id, label: linkedAccountLabel(accounts, id, role),
-  }))
+  function choose(name, option) {
+    setSelected((current) => ({ ...current, [name]: option }))
+    field(name).onChange({ target: { value: option?.value ?? '' } })
+  }
 
   return (
     <Modal open title={title} onClose={dismiss} initialFocusRef={firstField}
@@ -155,8 +203,10 @@ function LinkDialog({ link, parents, students, unresolved, onUncertain, onClose 
           </>
         ) : (
           <>
-            <Select {...field('parentId')} ref={firstField} label="Parent" placeholder="Select a parent" options={options(parents, 'parent')} />
-            <Select {...field('studentId')} label="Student" placeholder="Select a student" options={options(students, 'student')} />
+            <AccountPicker scope="parents" label="Parent" selected={selected.parentId}
+              error={field('parentId').error} disabled={field('parentId').disabled} onSelect={(option) => choose('parentId', option)} />
+            <AccountPicker scope="students" label="Student" selected={selected.studentId}
+              error={field('studentId').error} disabled={field('studentId').disabled} onSelect={(option) => choose('studentId', option)} />
             <Input {...field('relation')} label="Relationship" />
           </>
         )}
@@ -209,27 +259,37 @@ function ParentLinksContent() {
   const [query, setQuery] = useState({ page: 1 })
   const [recordId, setRecordId] = useState('')
   const [idError, setIdError] = useState('')
-  const loadLinks = useCallback((signal) => browseParentLinks(query, signal), [query])
+  const loadLinks = useCallback(async (signal) => {
+    const result = await browseParentLinks(query, signal)
+    const lastPage = Math.max(1, result.pagination.totalPages)
+    if (query.page <= lastPage) return result
+
+    // Let the controlled query fetch the corrected page and preserve any newer filters.
+    if (!signal.aborted) {
+      setQuery((current) => current === query ? { ...current, page: lastPage } : current)
+    }
+    return null
+  }, [query])
   const links = useLinkRead(loadLinks)
-  const loadParents = useCallback((signal) => loadLinkAccounts('parents', signal), [])
-  const loadStudents = useCallback((signal) => loadLinkAccounts('students', signal), [])
-  const parents = useLinkRead(loadParents)
-  const students = useLinkRead(loadStudents)
+  const rows = links.data?.rows
+  const loadNames = useCallback((signal) => readLinkedAccounts(rows, signal), [rows])
+  const { data: names } = useLinkRead(rows?.length ? loadNames : null)
+  const { parents, students } = names ?? {}
+  const [filters, setFilters] = useState({})
   const [dialog, setDialog] = useState(null)
   const [unresolved, setUnresolved] = useState([])
   const opener = useRef(null)
   const addButton = useRef(null)
-  const canCreate = Boolean(parents.data?.size && students.data?.size)
   const columns = [
-    { key: 'parent', header: 'Parent', rowHeader: true, render: (link) => linkedAccountLabel(parents.data, link.parentId, 'parent') },
-    { key: 'student', header: 'Student', render: (link) => linkedAccountLabel(students.data, link.studentId, 'student') },
+    { key: 'parent', header: 'Parent', rowHeader: true, render: (link) => linkedAccountLabel(parents, link.parentId, 'parent') },
+    { key: 'student', header: 'Student', render: (link) => linkedAccountLabel(students, link.studentId, 'student') },
     { key: 'relation', header: 'Relationship' },
     { key: 'archived', header: 'Visibility', render: (link) => link.archived ? 'Archived' : 'Active' },
   ]
-  const any = { value: '', label: 'Any' }
-  const accountOptions = (state) => [any, ...[...(state.data ?? [])].map(([id, account]) => ({
-    value: id, label: account.name + ' (' + account.email + ')',
-  }))]
+  function selectFilter(field, option) {
+    setFilters((current) => ({ ...current, [field]: option }))
+    filter(field, option?.value)
+  }
   function filter(field, value) {
     setQuery((current) => ({ ...current, [field]: value || undefined, page: 1 }))
   }
@@ -241,13 +301,13 @@ function ParentLinksContent() {
     target?.focus()
   }, [dialog])
 
-  function open(event, selection) {
-    opener.current = event.currentTarget
+  function open(trigger, selection) {
+    opener.current = trigger
     setDialog(selection)
   }
 
   return (
-    <section className="min-w-0 max-w-6xl space-y-6">
+    <section className="min-w-0 max-w-7xl space-y-4">
       <header className="space-y-2">
         <h1 className="text-3xl font-semibold">Parent links</h1>
         <p className="text-accessible-muted">Manage the relationships that give parents access to linked students.</p>
@@ -255,7 +315,10 @@ function ParentLinksContent() {
           <p role="status">Some link changes remain unconfirmed. Reopen a matching form to check the previous outcome.</p>
         )}
       </header>
-      <Button ref={addButton} disabled={!canCreate} onClick={(event) => open(event, {})}>Add link</Button>
+      <RoutePills label="Account management" links={[
+        { to: '/admin/users', label: 'Accounts' }, { to: '/admin/parent-links', label: 'Parent links' },
+      ]} />
+      <Button ref={addButton} onClick={(event) => open(event.currentTarget, {})}>Add link</Button>
       <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
         event.preventDefault()
         const id = recordId.trim()
@@ -266,46 +329,43 @@ function ParentLinksContent() {
         setIdError('')
         filter('id', id)
       }}>
-        <Input label="Record ID" value={recordId} onChange={(event) => setRecordId(event.target.value)} />
+        <Input label="Record ID" type="search" value={recordId} error={idError}
+          onChange={(event) => { setRecordId(event.target.value); setIdError('') }} />
         <Button type="submit" variant="outline">Apply ID filter</Button>
       </form>
-      {idError && <p role="alert">{idError}</p>}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid items-start gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-2 lg:grid-cols-4">
         <Select label="Visibility" value={query.status ?? 'active'} onChange={(event) => filter('status', event.target.value)}
           options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} />
         <Select label="Sort" value={query.sort ?? 'newest'} onChange={(event) => filter('sort', event.target.value)}
           options={[{ value: 'newest', label: 'Newest' }, { value: 'oldest', label: 'Oldest' }]} />
-        <Select label="Filter by parent" value={query.parentId ?? ''} options={accountOptions(parents)}
-          onChange={(event) => filter('parentId', event.target.value)} />
-        <Select label="Filter by student" value={query.studentId ?? ''} options={accountOptions(students)}
-          onChange={(event) => filter('studentId', event.target.value)} />
+        <AccountPicker scope="parents" label="Filter by parent" selected={filters.parentId} filter
+          onSelect={(option) => selectFilter('parentId', option)} />
+        <AccountPicker scope="students" label="Filter by student" selected={filters.studentId} filter
+          onSelect={(option) => selectFilter('studentId', option)} />
       </div>
-      {parents.error && (
-        <ErrorState title="Parent options are incomplete" message={parents.error.message} retryLabel="Retry parent options" onRetry={parents.retry} />
-      )}
-      {students.error && (
-        <ErrorState title="Student options are incomplete" message={students.error.message} retryLabel="Retry student options" onRetry={students.retry} />
-      )}
-      {(!parents.data && !parents.error || !students.data && !students.error) && <p role="status">Loading account options…</p>}
-      {parents.data && students.data && !canCreate && (
-        <EmptyState title="No eligible account options" description="An active parent and an active student are required to add a link." />
-      )}
       {links.error ? <ErrorState title="Unable to load parent links" message={links.error.message} onRetry={links.retry} /> : (
         <>
         <DataTable caption={query.status === 'archived' ? 'Archived parent links' : query.status === 'all' ? 'All parent links' : 'Active parent links'}
           columns={columns} rows={links.data?.rows ?? []} loading={!links.data}
           getRowId={(link) => link._id} emptyTitle={query.status === 'archived' ? 'No archived parent links' : query.status === 'all' ? 'No parent links' : 'No active parent links'}
-          renderActions={(link) => link.archived ? null : (
-            <Button variant="outline" size="sm" onClick={(event) => open(event, { link })}
-              aria-label={'Archive link for ' + linkedAccountLabel(parents.data, link.parentId, 'parent') + ' and ' +
-                linkedAccountLabel(students.data, link.studentId, 'student')}>Archive</Button>
-          )} />
+          renderActions={(link) => {
+            const subject = linkedAccountLabel(parents, link.parentId, 'parent') + ' and ' +
+              linkedAccountLabel(students, link.studentId, 'student')
+            return <RowActions subject={subject}
+              primary={[
+                { label: 'View relationship', icon: Eye, onAction: (trigger) => open(trigger, { detail: link }) },
+                ...(!link.archived ? [{ label: 'Archive', ariaLabel: 'Archive link for ' + subject, icon: Archive, destructive: true,
+                  onAction: (trigger) => open(trigger, { link }) }] : []),
+              ]} />
+          }} />
         {links.data && <Pagination pagination={links.data.pagination} label="Parent link pages"
           onPageChange={(page) => setQuery((current) => ({ ...current, page }))} />}
         </>
       )}
-      {dialog && (
-        <LinkDialog link={dialog.link} parents={parents.data} students={students.data} unresolved={unresolved}
+      {dialog?.detail && <LinkDetails link={dialog.detail} parents={parents} students={students}
+        onClose={() => setDialog(null)} />}
+      {dialog && !dialog.detail && (
+        <LinkDialog link={dialog.link} parents={parents} students={students} unresolved={unresolved}
           onUncertain={(operation) => setUnresolved((current) => [...current, operation])}
           onClose={(refresh) => {
             setDialog(null)

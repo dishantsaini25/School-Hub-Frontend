@@ -1,12 +1,8 @@
+import { Archive, ArchiveRestore, Eye, Pencil } from 'lucide-react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useSelector } from 'react-redux'
-import { NavLink, useParams } from 'react-router-dom'
-import { Button } from '../../../shared/components/ui/Button.jsx'
-import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
-import { Input } from '../../../shared/components/ui/Input.jsx'
-import { Modal } from '../../../shared/components/ui/Modal.jsx'
-import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
-import { Select } from '../../../shared/components/ui/Select.jsx'
+import { useParams } from 'react-router-dom'
+import { Button, DataTable, Input, Modal, Pagination, RoutePills, RowActions, SearchableSelect, Select } from '../../../shared/components/ui/index.js'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import {
   editorialKinds, isManagementId, listCms, loadActiveMedia, readSetting, reconcileSetting,
@@ -18,7 +14,18 @@ import MediaPreview from './MediaPreview.jsx'
 
 const labels = { pages: 'Pages', heroes: 'Heroes', gallery: 'Gallery', notices: 'Notices', events: 'Events',
   faqs: 'FAQs', settings: 'Settings', media: 'Media' }
+const descriptions = {
+  pages: 'Manage page content for the school website.',
+  heroes: 'Manage featured images and text on the home page.',
+  gallery: 'Manage photos and captions shown in the public gallery.',
+  notices: 'Manage announcements published on the school website.',
+  events: 'Manage event dates and descriptions.',
+  faqs: 'Manage answers to frequently asked questions.',
+  settings: 'Manage shared school information used on the website.',
+  media: 'Upload, preview, and archive website images.',
+}
 const kinds = [...editorialKinds, 'media']
+const collectionLinks = kinds.map((kind) => ({ to: '/admin/cms/' + kind, label: labels[kind] }))
 const choices = (...values) => values.map((value) => ({ value, label: value[0].toUpperCase() + value.slice(1) }))
 const imageKind = (kind) => kind === 'heroes' || kind === 'gallery'
 const uploads = new Map()
@@ -71,6 +78,7 @@ function Collection({ owner, kind }) {
   const [dialog, setDialog] = useState(null)
   const [selection, setSelection] = useState(null)
   const [values, setValues] = useState({})
+  const [imageSearch, setImageSearch] = useState('')
   const [file, setFile] = useState(null)
   const [mediaResult, setMediaResult] = useState(null)
   const [error, setError] = useState('')
@@ -80,6 +88,8 @@ function Collection({ owner, kind }) {
   const [detailId, setDetailId] = useState(null)
   const [detailError, setDetailError] = useState('')
   const settingsRequest = useRef(null)
+  const opener = useRef(null)
+  const addButton = useRef(null)
   const mounted = useRef(false)
   const operationKey = `${owner}:${kind}`
   const isSettings = kind === 'settings'
@@ -90,6 +100,8 @@ function Collection({ owner, kind }) {
   const detail = selection?.query === query && selection.version === version
     ? result.rows.find((row) => row._id === selection.id) : null
   const isMedia = kind === 'media'
+  const mode = dialog?.mode
+  const needsMedia = imageKind(kind) && (mode === 'create' || mode === 'edit')
   const currentMedia = mediaResult?.version === version ? mediaResult : null
   const media = currentMedia?.rows
   const reload = () => setVersion((current) => current + 1)
@@ -105,14 +117,21 @@ function Collection({ owner, kind }) {
     }
   }, [])
   useEffect(() => {
-    if (!imageKind(kind)) return undefined
+    if (!needsMedia || currentMedia) return
     const controller = new AbortController()
     loadActiveMedia(controller.signal).then(
       (rows) => { if (!controller.signal.aborted) setMediaResult({ version, rows }) },
       () => { if (!controller.signal.aborted) setMediaResult({ version, failed: true }) },
     )
     return () => controller.abort()
-  }, [kind, version])
+  }, [needsMedia, version, currentMedia])
+
+  useEffect(() => {
+    if (dialog || detail || detailId || !opener.current) return
+    const trigger = opener.current.isConnected ? opener.current : addButton.current
+    opener.current = null
+    trigger?.focus()
+  }, [dialog, detail, detailId])
 
   function open(mode, record) {
     settingsRequest.current?.abort()
@@ -121,6 +140,7 @@ function Collection({ owner, kind }) {
     setDialog({ mode, record })
     setValues({ status: 'draft', ...record, reason: '' })
     setFile(null)
+    setImageSearch('')
     setError('')
     setAcknowledged(false)
   }
@@ -306,12 +326,13 @@ function Collection({ owner, kind }) {
   const mutationsBlocked = busy || storageUnavailable || Boolean(recovery)
   const resolved = recovery?.resolution && recovery.resolution !== 'failed'
   const canReloadSetting = editableResolutions.includes(recovery?.resolution)
-  const mode = dialog?.mode
   const settingsEdit = kind === 'settings' && mode === 'edit'
   const unchanged = settingsEdit && settingFields.every((key) => values[key]?.trim() === dialog.record[key])
   const lifecycle = mode === 'archive' || mode === 'restore'
-  const needsMedia = imageKind(kind) && dialog && !lifecycle
   const selectedImage = media?.find(({ _id }) => _id === values.imageId)
+  const imageOption = ({ _id, url }) => ({ value: _id, label: _id + ' / ' + url })
+  const imageOptions = (media ?? []).filter(({ _id, url }) =>
+    (_id + ' ' + url).toLowerCase().includes(imageSearch.trim().toLowerCase())).slice(0, 30).map(imageOption)
   const mediaFeedback = imageKind(kind) && (currentMedia?.failed
     ? <ErrorState title="Active media options unavailable" message="Retry to load the images available for selection."
       onRetry={reload} retryLabel="Retry active media" />
@@ -325,8 +346,9 @@ function Collection({ owner, kind }) {
     ] : []),
     { key: isMedia ? 'url' : 'title', header: isMedia ? 'Image URL' : 'Title',
       render: (row) => <span className="break-all">{row[isMedia ? 'url' : 'title']}</span> },
-    { key: 'archived', header: 'Visibility', render: (row) => row.archived ? 'Archived' : 'Active' },
-    ...(!isMedia ? [{ key: 'status', header: 'Publication', render: (row) => row.status === 'published' ? 'Published' : 'Draft' }] : []),
+    { key: 'archived', header: 'Visibility', render: (row) => <span className="whitespace-nowrap">{row.archived ? 'Archived' : 'Active'}</span> },
+    ...(!isMedia ? [{ key: 'status', header: 'Publication', render: (row) => <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${row.status === 'published'
+      ? 'bg-scholar-teal/10 text-scholar-teal' : 'bg-ivory-mist text-accessible-muted'}`}>{row.status === 'published' ? 'Published' : 'Draft'}</span> }] : []),
     ...(kind === 'pages' ? [{ key: 'slug', header: 'Slug' }] : []),
     ...(kind === 'events' ? [{ key: 'date', header: 'Date' }] : []),
     ...(isMedia ? [
@@ -336,14 +358,17 @@ function Collection({ owner, kind }) {
     ] : []),
   ]
   return <section className="min-w-0 space-y-4">
-    <nav aria-label="CMS collections" className="flex flex-wrap gap-3">
-      {kinds.map((kind) => <NavLink key={kind} className="underline" to={`/admin/cms/${kind}`}>{labels[kind]}</NavLink>)}
-    </nav>
-    <h1 className="text-3xl font-semibold">{labels[kind]}</h1>
-    <Button onClick={() => open('create')} disabled={mutationsBlocked || (imageKind(kind) && !media)}>
-      {isMedia ? 'Upload image' : 'Add content'}
-    </Button>
-    {!needsMedia && mediaFeedback}
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div className="space-y-1">
+        <h1 className="text-2xl font-semibold sm:text-3xl">{labels[kind]}</h1>
+        <p className="text-sm text-accessible-muted">{descriptions[kind]}</p>
+      </div>
+      <Button ref={addButton} onClick={(event) => { opener.current = event.currentTarget; open('create') }}
+        disabled={mutationsBlocked}>
+        {isMedia ? 'Upload image' : 'Add content'}
+      </Button>
+    </header>
+    <RoutePills label="CMS collections" links={collectionLinks} />
     {notice && <p role="status">{notice}</p>}
     {previous && !recovery && !storageUnavailable && <p role="status">{previous.pending ? 'Change pending.' : previous.finding}</p>}
     {previous === storageBlocked && <ErrorState title="Settings changes are locked"
@@ -387,17 +412,17 @@ function Collection({ owner, kind }) {
       setIdError('')
       filter('id', id)
     }}>
-      <Input label="Record ID" value={recordId} onChange={(event) => setRecordId(event.target.value)} />
+      <Input label="Record ID" type="search" error={idError} value={recordId}
+        onChange={(event) => { setRecordId(event.target.value); setIdError('') }} />
       <Button type="submit" variant="outline">Apply ID filter</Button>
     </form>
-    {idError && <p role="alert">{idError}</p>}
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-2 xl:grid-cols-4">
       <Select label="Visibility" value={query.status ?? 'active'} options={choices('active', 'archived', 'all')} onChange={(event) => filter('status', event.target.value)} />
       <Select label="Sort" value={query.sort ?? 'newest'}
         options={[...choices('newest', 'oldest'), ...(!isMedia ? [{ value: 'titleAsc', label: 'Title' }] : []),
           ...(kind === 'events' ? [{ value: 'dateAsc', label: 'Date' }] : [])]} onChange={(event) => filter('sort', event.target.value)} />
       {!isMedia && <>
-        <Input label={kind === 'pages' ? 'Search title or slug' : 'Search title'} maxLength={180} value={search}
+        <Input label={kind === 'pages' ? 'Search title or slug' : 'Search title'} type="search" maxLength={180} value={search}
           onChange={(event) => setSearch(event.target.value)} />
         <Select label="Publication filter" value={query.publication ?? ''} options={[{ value: '', label: 'Any' }, ...choices('draft', 'published')]}
           onChange={(event) => filter('publication', event.target.value)} />
@@ -409,18 +434,25 @@ function Collection({ owner, kind }) {
     </div>
     {result.status === 'error' ? <ErrorState title="Collection unavailable" message={result.error.message} onRetry={reload} /> : <>
       <DataTable caption={labels[kind]} rows={result.rows} columns={columns} getRowId={(row) => row._id}
-        loading={result.status === 'loading'} renderActions={(row) => <div className="flex flex-wrap gap-2">
-          {!isMedia && <Button variant="outline"
-            onClick={() => setSelection({ id: row._id, query, version })}>View details</Button>}
-          {row.archived
-            ? (!isMedia && !isSettings && <Button onClick={() => open('restore', row)} disabled={busy}>Restore</Button>)
-            : <>
-              {!isMedia && <Button variant="outline"
-                onClick={() => isSettings ? void editSetting(row._id) : open('edit', row)}
-                disabled={mutationsBlocked || detailId === row._id || (imageKind(kind) && !media)}>Edit</Button>}
-              <Button variant="destructive" onClick={() => open('archive', row)} disabled={mutationsBlocked}>Archive</Button>
-            </>}
-        </div>} />
+        loading={result.status === 'loading'} renderActions={(row) => {
+          const subject = isMedia ? 'image ' + row._id : row.title + ' (' + row._id + ')'
+          const action = (label, icon, callback, disabled) => ({
+            label, icon, disabled, destructive: label === 'Archive',
+            onAction: (trigger) => { opener.current = trigger; callback() },
+          })
+          const primary = []
+          if (!isMedia) primary.push(action('View details', Eye, () => setSelection({ id: row._id, query, version })))
+          if (row.archived) {
+            if (!isMedia && !isSettings) primary.push(action('Restore', ArchiveRestore, () => open('restore', row), busy))
+          } else {
+            if (!isMedia) primary.push(action('Edit', Pencil, () => {
+              if (isSettings) void editSetting(row._id)
+              else open('edit', row)
+            }, mutationsBlocked || detailId === row._id))
+            primary.push(action('Archive', Archive, () => open('archive', row), mutationsBlocked))
+          }
+          return <RowActions subject={subject} primary={primary} />
+        }} />
       {result.pagination && <Pagination pagination={result.pagination} onPageChange={goToPage} />}
     </>}
     <Modal open={Boolean(detail)} title="Content details" onClose={() => setSelection(null)}>
@@ -462,12 +494,11 @@ function Collection({ owner, kind }) {
           {kind === 'events' && field('date', 'Event date', { type: 'date' })}
           {needsMedia && mediaFeedback}
           {needsMedia && <>
-            <Select label="Image" required disabled={!media} value={selectedImage?._id ?? ''}
-              error={media && values.imageId && !selectedImage ? 'Select an available active image.' : undefined}
-              options={[{ value: '', label: 'Select an active image' }, ...(media ?? []).map(({ _id, url }) => ({
-                value: _id, label: `${_id} — ${url}`,
-              }))]}
-              onChange={(event) => setValues((value) => ({ ...value, imageId: event.target.value }))} />
+            <SearchableSelect label="Image" disabled={!media} value={values.imageId}
+              selectedOption={selectedImage && imageOption(selectedImage)} search={imageSearch}
+              onSearchChange={setImageSearch} options={imageOptions} emptyMessage="No matching active images"
+              onChange={(imageId) => setValues((value) => ({ ...value, imageId }))} />
+            {media && values.imageId && !selectedImage && <p role="alert" className="text-sm text-error">Select an available active image.</p>}
             {selectedImage && <MediaPreview key={selectedImage.url} media={selectedImage} />}
           </>}
         </>}

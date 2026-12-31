@@ -24,3 +24,27 @@
 .admissions-content .admissions-details dd {
   overflow-wrap: anywhere;
 }
+
+.applicant-checkout {
+  display: grid;
+  gap: .65rem;
+  margin-block: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--color-silver-linen);
+  border-radius: .55rem;
+  background: var(--color-porcelain);
+}
+
+.applicant-checkout h3 { font-size: 1.15rem; }
+.applicant-checkout .admissions-details { margin-block: .25rem; }
+.applicant-fee-summary { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .75rem; }
+.applicant-fee-summary strong { color: var(--color-royal-midnight); font-variant-numeric: tabular-nums; }
+.applicant-payment-state {
+  border-radius: 1rem;
+  padding: .15rem .65rem;
+  background: var(--color-warm-ivory);
+  color: var(--color-royal-midnight);
+  font-size: .875rem;
+  font-weight: 650;
+}
+.applicant-payment-state[data-paid="true"] { background: #e8f5ee; color: #176044; }

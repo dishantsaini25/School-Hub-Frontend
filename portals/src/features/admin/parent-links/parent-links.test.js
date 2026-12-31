@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { ApiError } from '../../../shared/api/errors.js'
 import {
-  describeLinkOutcome, linkArchivePayload, linkedAccountLabel, loadLinkAccounts, matchesUnresolvedLink,
+  describeLinkOutcome, linkArchivePayload, linkedAccountLabel, loadLinkAccounts, searchLinkAccounts, matchesUnresolvedLink, readLinkedAccounts,
   parentLinkPath, parentLinkPayload, validateParentLink, validateParentLinks,
 } from './api.js'
 
@@ -64,6 +64,21 @@ test('requires consistent create and archive success responses', () => {
   for (const change of [{ _id: id(8) }, { archived: false }, { archiveReason: 'Unexpected' }, { parentId: id(3) }]) {
     assert.throws(() => validateParentLink({ ...archived, ...change }, options), invalid)
   }
+})
+
+test('search requests a single bounded page and projects only option labels', async () => {
+  const { signal } = new AbortController()
+  const account = { _id: id(200), name: 'Shared Name', email: 'example@school.test', code: 'FIXTURE', passwordHash: 'ignored' }
+  for (const scope of ['parents', 'students']) {
+    const result = await searchLinkAccounts(scope, 'Shared', signal, (actual, request) => {
+      assert.equal(actual, scope)
+      assert.deepEqual(request, { page: 1, limit: 15, signal, q: 'Shared' })
+      return { rows: [account] }
+    })
+    assert.deepEqual(result, [{ value: account._id, label: 'Shared Name / example@school.test / FIXTURE' }])
+  }
+  assert.deepEqual(await searchLinkAccounts('parents', 'missing', signal, () => ({ rows: [] })), [])
+  await assert.rejects(searchLinkAccounts('teachers', '', signal), { code: 'INVALID' })
 })
 
 const accountRows = Array.from({ length: 102 }, (_, index) => ({
@@ -150,4 +165,31 @@ test('reconciles by pair or exact link ID without inferring whether a write comm
   assert.match(describeLinkOutcome([], create), /not found.*unconfirmed/)
   assert.match(describeLinkOutcome([link], archive), /still active/)
   assert.match(describeLinkOutcome([replacement], archive), /absent.*does not confirm/)
+})
+
+test('propagates scoped account search errors without falling back to an unrestricted query', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  await assert.rejects(searchLinkAccounts('students', 'fixture', controller.signal, (_scope, request) => {
+    calls += 1
+    assert.equal(request.signal, controller.signal)
+    throw new ApiError('NETWORK')
+  }), { code: 'NETWORK' })
+  assert.equal(calls, 1)
+})
+
+test('enrichment deduplicates visible role IDs and only requests authorized account details', async () => {
+  const requests = []
+  const { signal } = new AbortController()
+  const link = { parentId: parent._id, studentId: student._id }
+  const labels = await readLinkedAccounts([link, link], signal, async (scope, accountId, actual, options) => {
+    assert.equal(actual, signal)
+    assert.deepEqual(options, { status: 'all' })
+    requests.push([scope, accountId])
+    if (scope === 'students') throw new ApiError('FORBIDDEN')
+    return parent
+  })
+  assert.deepEqual(requests, [['parents', parent._id], ['students', student._id]])
+  assert.equal(labels.parents.get(parent._id), parent)
+  assert.equal(linkedAccountLabel(labels.students, student._id, 'student'), 'Unresolved student (' + student._id + ')')
 })

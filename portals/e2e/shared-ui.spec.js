@@ -120,9 +120,9 @@ test('consumer controls table pagination, size, loading and empty results', asyn
   await expect(table.getByRole('status')).toHaveText('Loading rows…')
   await page.getByLabel('Table state').selectOption('empty')
   await expect(table.getByRole('heading', { name: 'No classes in this example' })).toBeVisible()
-  await expect(nav).toContainText('0 items · Page 0 of 0')
-  await expect(previous).toBeDisabled()
-  await expect(next).toBeDisabled()
+  await expect(nav).toHaveText('0 items')
+  await expect(nav.getByRole('button')).toHaveCount(0)
+  await expect(nav.getByLabel('Rows per page')).toHaveCount(0)
   await expect(page.getByRole('article').filter({ hasText: 'Example classes' })).toContainText('4')
   await expect(page.getByRole('article').filter({ hasText: 'Example timetable' })).toHaveAttribute('aria-busy', 'true')
 
@@ -130,7 +130,10 @@ test('consumer controls table pagination, size, loading and empty results', asyn
   await expect(page.getByRole('list', { name: 'Notifications' })).toContainText('Example retry requested.')
 })
 
-for (const viewport of [{ width: 375, height: 812 }, { width: 768, height: 1024 }, { width: 1440, height: 900 }]) {
+for (const viewport of [
+  { width: 320, height: 750 }, { width: 375, height: 812 }, { width: 768, height: 1024 },
+  { width: 1024, height: 768 }, { width: 1440, height: 900 },
+]) {
   test.describe(`shared UI at ${viewport.width}px`, () => {
     test.use({ viewport, reducedMotion: 'reduce' })
 
@@ -145,7 +148,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 768, height: 1024 
       const regionSize = await region.evaluate((element) => ({
         width: element.clientWidth, scrollWidth: element.scrollWidth,
       }))
-      if (viewport.width === 375) expect(regionSize.scrollWidth).toBeGreaterThan(regionSize.width)
+      if (viewport.width <= 375) expect(regionSize.scrollWidth).toBeGreaterThan(regionSize.width)
 
       const input = page.getByLabel('Class name')
       await input.press('Tab')
@@ -172,6 +175,13 @@ test('searchable picker keeps selection across externally filtered results', asy
   await picker.press('Escape')
   await expect(picker).toHaveAttribute('aria-expanded', 'false')
   await expect(picker).toBeFocused()
+  await picker.press('Tab')
+  const clear = page.getByRole('button', { name: 'Clear search for search year groups' })
+  await expect(clear).toBeFocused()
+  await clear.press('Enter')
+  await expect(picker).toBeFocused()
+  await expect(picker).toHaveValue('')
+  await expect(page.getByText('Selected: Grade 7')).toBeVisible()
   for (const [query, status] of [['loading', 'Loading options…'], ['error', 'Example search failed.'], ['empty', 'No matching options']]) {
     await picker.fill(query)
     await expect(page.getByText(status)).toBeVisible()
@@ -197,8 +207,8 @@ test('direct page entry checks boundaries and follows changing totals', async ({
   await nav.getByLabel('Rows per page').selectOption('4')
   await expect(jump).toHaveCount(0)
   await page.getByLabel('Table state').selectOption('empty')
-  await expect(nav).toContainText('Page 0 of 0')
-  await expect(nav.getByRole('button', { name: 'Next page' })).toBeDisabled()
+  await expect(nav).toHaveText('0 items')
+  await expect(nav.getByRole('button', { name: 'Next page' })).toHaveCount(0)
 })
 
 test('page jump honors the request ceiling when server totals are higher', async ({ page }) => {

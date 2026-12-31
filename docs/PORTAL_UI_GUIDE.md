@@ -122,8 +122,8 @@ compact row actions, and direct page navigation.
 | Component | Props |
 |---|---|
 | `RoutePills` | `label` names the navigation landmark. `links` is an array of `{ to, label, end? }`. `end` defaults to true. |
-| `RowActions` | `subject` identifies the row. Supply two or three frequent `primary` actions and optional `secondary` actions. Each is `{ label, ariaLabel?, icon, onAction, disabled?, pending? }`. `onAction(trigger)` receives the visible button that should regain focus after a feature-owned dialog. `ariaLabel` defaults to “label for subject”. |
-| `SearchableSelect` | Supply `label, value, onChange(value, option), search, onSearchChange(search), options`. Options are `{ value, label, disabled? }` with unique values. Optional `selectedOption` holds the full selected option when it leaves the results. Other optional props are `loading`, `error` (message), `emptyMessage` and `disabled`. |
+| `RowActions` | `subject` identifies the row. Supply two or three frequent `primary` actions and optional `secondary` actions. Each is `{ label, ariaLabel?, icon, onAction, disabled?, pending?, destructive? }`. `onAction(trigger)` receives the visible button that should regain focus after a feature-owned dialog. Set `destructive` for actions such as Archive and retain the confirmation. `ariaLabel` defaults to “label for subject”. |
+| `SearchableSelect` | Supply `label, value, onChange(value, option), search, onSearchChange(search), options`. Options are `{ value, label, disabled? }` with unique values. Optional `selectedOption` holds the full selected option when it leaves the results. Other optional props are `loading`, `error` (failed option lookup), `validationError` (field error associated with the input), `emptyMessage` and `disabled`. Clearing the search calls `onSearchChange('')` and retains the selected option. |
 | `Pagination` | Existing props and callback stay in place. `showPageJump` defaults to false. The controls include first, previous, a window of up to three numbered pages, next, and last. |
 
 ```jsx
@@ -140,7 +140,7 @@ compact row actions, and direct page navigation.
       { label: 'Edit', icon: Pencil, onAction: (trigger) => openEditor(row, trigger) },
     ]}
     secondary={[
-      { label: 'Archive', icon: Archive, onAction: (trigger) => confirmArchive(row, trigger) },
+      { label: 'Archive', icon: Archive, destructive: true, onAction: (trigger) => confirmArchive(row, trigger) },
     ]} />}
 />
 
@@ -148,7 +148,7 @@ compact row actions, and direct page navigation.
 
 <SearchableSelect label="Student" value={student?.value} selectedOption={student}
   search={query} onSearchChange={setQuery} options={results}
-  loading={pending} error={errorMessage}
+  loading={pending} error={errorMessage} validationError={studentError}
   onChange={(_, option) => setStudent(option)} />
 ```
 
@@ -175,6 +175,14 @@ visible focus styles, and check the shell at 320, 375, 768, and 1440 px.
 
 Pagination retains the server's total and limits navigation to the backend's
 first 10,000 pages. A notice prompts users to refine the query when more
-results exist. Row-action tooltips remain visible when the pointer moves from
+results exist. Empty results show a record count without page controls.
+Row-action tooltips remain visible when the pointer moves from
 the action onto its label. Escape dismisses the label and keeps focus on the
 action.
+
+## S1 integration notes
+
+- Enquiries exposes page and limit. Server-side search by visitor reference or sender and visibility filtering need a backend contract.
+- Audit Logs uses exact actor ID and action, an inclusive UTC date range, sort, and pagination. Actor name, target or resource, and free-text filtering are Day 14 candidates. The existing projection supplies actor, action, target, and timestamp.
+- The active media selector uses the authorized active-media list on demand. The paginated catalog accepts an exact media ID and visibility. A server-side filename or label search would support bounded media lookups across large libraries.
+- S4 can reuse the provider adapter shape in [the applicant checkout handoff](D12-13_APPLICANT_CHECKOUT.md). Parent checkout keeps its own authorization and recovery state. The frontend requires backend confirmation before displaying Paid or making a receipt available.
