@@ -1,7 +1,7 @@
 import { apiClient, store } from '../../app/store.js'
 import { ApiError } from '../../shared/api/errors.js'
 import { isId, parseAssignments, parseCreatedSubmission, submissionPayload } from './assignmentContract.js'
-import { parseAttendance, parseTimetable, parseExams, parseResults, parseTeachers, parseResources, resourceSubjects } from './academicContract.js'
+import { parseAcademicSessions, parseAttendance, parseTimetable, parseExams, parseResults, parseTeachers, parseResources, resourceSubjects } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 import { parseStudentProfile } from './profileContract.js'
 
@@ -19,6 +19,14 @@ export async function getStudentProfile(studentId, { signal } = {}) {
 function assertStudent(studentId) {
   const user = store.getState().auth.user
   if (user?.role !== 'student' || user.id !== studentId) throw new ApiError('STALE_SESSION')
+}
+
+export async function getStudentAcademicSessions(studentId, page, signal) {
+  assertStudent(studentId)
+  const limit = 25
+  const { data } = await apiClient.get('/student/academic-sessions', { params: { page, limit }, signal })
+  assertStudent(studentId)
+  return parseAcademicSessions(data, page, limit)
 }
 
 const academicReads = {

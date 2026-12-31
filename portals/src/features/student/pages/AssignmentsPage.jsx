@@ -127,12 +127,12 @@ export default function AssignmentsPage() {
 }
 
 function SessionAssignments({ studentId }) {
-  const [sessionId, setSessionId] = useState('')
   return (
     <div className="min-w-0 max-w-7xl space-y-4">
       <h1 className="text-2xl font-semibold sm:text-3xl">Assignments</h1>
-      <SessionFilter sessionId={sessionId} onChange={setSessionId} />
-      <AssignmentList key={sessionId} studentId={studentId} sessionId={sessionId} />
+      <SessionFilter studentId={studentId}>
+        {(sessionId) => <AssignmentList key={sessionId} studentId={studentId} sessionId={sessionId} />}
+      </SessionFilter>
     </div>
   )
 }
