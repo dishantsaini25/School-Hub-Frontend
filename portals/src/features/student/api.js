@@ -1,7 +1,7 @@
 import { apiClient, store } from '../../app/store.js'
 import { ApiError } from '../../shared/api/errors.js'
-import { parseAssignments, parseCreatedSubmission, submissionPayload } from './assignmentContract.js'
-import { parseAttendance, parseTimetable, parseExams, parseResults, parseTeachers } from './academicContract.js'
+import { isId, parseAssignments, parseCreatedSubmission, submissionPayload } from './assignmentContract.js'
+import { parseAttendance, parseTimetable, parseExams, parseResults, parseTeachers, parseResources, resourceSubjects } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 import { parseStudentProfile } from './profileContract.js'
 
@@ -25,17 +25,41 @@ const academicReads = {
   attendance: parseAttendance, timetable: parseTimetable, exams: parseExams, results: parseResults, teachers: parseTeachers,
 }
 
-export async function getStudentAcademics(kind, studentId, signal) {
+function academicOptions(signal, sessionId) {
+  if (sessionId && !isId(sessionId)) throw new ApiError('INVALID')
+  return { signal, ...(sessionId ? { params: { sessionId } } : {}) }
+}
+
+export async function getStudentAcademics(kind, studentId, signal, sessionId) {
   const parse = Object.hasOwn(academicReads, kind) && academicReads[kind]
   if (!parse) throw new ApiError('INVALID')
   assertStudent(studentId)
-  const { data } = await apiClient.get(`/student/${kind}`, { signal })
+  const { data } = await apiClient.get(`/student/${kind}`, academicOptions(signal, sessionId))
   return parse(data, studentId)
 }
 
-export async function getStudentAssignments(studentId, { signal } = {}) {
+export async function getStudentResources(studentId, signal, sessionId) {
   assertStudent(studentId)
-  const { data } = await apiClient.get('/student/assignments', { signal })
+  const options = academicOptions(signal, sessionId)
+  const { data } = await apiClient.get('/student/resources', options)
+  const resources = parseResources(data)
+  if (!resources.length) return resources
+
+  // The resource contract returns IDs. Use only the matching, scoped allocation for a label.
+  const subjects = await apiClient.get('/student/teachers', options)
+    .then(({ data }) => resourceSubjects(data)).catch((error) => {
+      if ([401, 403].includes(error.status) || ['STALE_SESSION', 'CANCELLED', 'DISPLACED'].includes(error.code)) throw error
+      return new Map()
+    })
+  if (signal.aborted) throw new ApiError('CANCELLED')
+  return resources.map((row) => ({
+    ...row, subject: subjects.get(`${row.sectionId}/${row.teacherId}/${row.subjectId}`),
+  }))
+}
+
+export async function getStudentAssignments(studentId, { signal, sessionId } = {}) {
+  assertStudent(studentId)
+  const { data } = await apiClient.get('/student/assignments', academicOptions(signal, sessionId))
   return parseAssignments(data, studentId)
 }
 

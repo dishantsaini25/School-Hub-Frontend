@@ -60,7 +60,8 @@ export const navigation = {
   student: section('student', 'Student', [
     attendance, timetable, assignments, communication, notifications,
     { path: 'examinations', label: 'Examinations', icon: GraduationCap },
-    results, { path: 'teachers', label: 'My Teachers', icon: Users }, profile,
+    results, { path: 'teachers', label: 'My Teachers', icon: Users },
+    { path: 'resources', label: 'Resources', icon: BookOpen }, profile,
   ]),
   teacher: section('teacher', 'Teacher', [
     { path: 'classes', label: 'My Classes', icon: School },

@@ -23,6 +23,7 @@ const pages = {
   examinations: <AcademicsPage kind="exams" />,
   results: <AcademicsPage kind="results" />,
   teachers: <AcademicsPage kind="teachers" />,
+  resources: <AcademicsPage kind="resources" />,
 }
 
 export default function StudentRoutes() {

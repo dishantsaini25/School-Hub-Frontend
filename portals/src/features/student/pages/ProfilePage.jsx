@@ -48,9 +48,9 @@ function StudentProfile({ studentId }) {
 
   const { student, enrollment, section } = result.profile
   return (
-    <section className="min-w-0 space-y-6" aria-labelledby="student-profile-heading">
+    <section className="min-w-0 max-w-7xl space-y-6" aria-labelledby="student-profile-heading">
       <header>
-        <h1 id="student-profile-heading" className="text-3xl font-semibold">Student profile</h1>
+        <h1 id="student-profile-heading" className="text-2xl font-semibold sm:text-3xl">Student profile</h1>
         <p className="mt-2 text-accessible-muted">Verified personal and enrollment details.</p>
       </header>
       <section className="space-y-3" aria-labelledby="personal-details-heading">
@@ -63,7 +63,7 @@ function StudentProfile({ studentId }) {
         </dl>
       </section>
       <section className="space-y-3" aria-labelledby="academic-placement-heading">
-        <h2 id="academic-placement-heading" className="text-xl font-semibold">Academic placement</h2>
+        <h2 id="academic-placement-heading" className="text-xl font-semibold">Current academic placement</h2>
         <dl className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <Detail label="Roll number" value={enrollment.rollNo} />
           <Detail label="Section" value={section.name} />

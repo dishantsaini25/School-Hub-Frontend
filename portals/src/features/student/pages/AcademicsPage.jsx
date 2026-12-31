@@ -5,7 +5,8 @@ import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { DashboardCard } from '../../../shared/components/ui/DashboardCard.jsx'
 import { Select } from '../../../shared/components/ui/Select.jsx'
-import { getStudentAcademics } from '../api.js'
+import { getStudentAcademics, getStudentResources } from '../api.js'
+import SessionFilter from '../SessionFilter.jsx'
 import { attendanceSummary } from '../academicContract.js'
 
 const statusLabels = { present: 'Present', late: 'Late', absent: 'Absent', leave: 'Leave' }
@@ -122,15 +123,33 @@ function TeachersView({ data }) {
   )
 }
 
+function ResourcesView({ data }) {
+  if (!data.length) return <EmptyState title="No resources available" description="Resources for this section and session will appear here." />
+  return (
+    <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      {data.map(({ _id, title, description, subject, link }) => (
+        <li key={_id} className={cardClass}>
+          <h2 className="text-lg font-semibold">{title}</h2>
+          {subject && <p className="text-sm font-medium">{subject}</p>}
+          <p className="whitespace-pre-wrap text-sm text-accessible-muted">{description}</p>
+          {link && <a href={link} target="_blank" rel="noopener noreferrer"
+            className="portal-button inline-flex" aria-label={`Open ${title} (new tab)`}>Open resource (new tab)</a>}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 const views = {
   attendance: { title: 'Attendance', View: AttendanceView },
   timetable: { title: 'Timetable', View: TimetableView },
   exams: { title: 'Examinations', View: ExamsView },
   results: { title: 'Results', View: ResultsView },
   teachers: { title: 'My Teachers', View: TeachersView },
+  resources: { title: 'Resources', View: ResourcesView },
 }
 
-function AcademicRead({ kind, studentId }) {
+function AcademicRead({ kind, studentId, sessionId }) {
   const { title, View } = views[kind]
   const [attempt, setAttempt] = useState(0)
   const [settled, setSettled] = useState(null)
@@ -139,20 +158,24 @@ function AcademicRead({ kind, studentId }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    getStudentAcademics(kind, studentId, controller.signal).then(
+    const request = kind === 'resources'
+      ? getStudentResources(studentId, controller.signal, sessionId)
+      : getStudentAcademics(kind, studentId, controller.signal, sessionId)
+    request.then(
       (data) => { if (!controller.signal.aborted) setSettled({ attempt, data }) },
       (error) => { if (!controller.signal.aborted) setSettled({ attempt, error }) },
     )
     return () => controller.abort()
-  }, [attempt, kind, studentId])
+  }, [attempt, kind, studentId, sessionId])
 
   return (
     <section className="min-w-0 space-y-4">
-      <h1 className="text-3xl font-semibold">{title}</h1>
       {!result && <LoadingState page label={`Loading ${title.toLowerCase()}…`} />}
       {result?.error && (
         <ErrorState title={`Unable to load ${title.toLowerCase()}`}
-          message={result.error.code === 'NOT_FOUND' ? 'Your current academic enrollment is unavailable.' : result.error.message}
+          message={result.error.code === 'NOT_FOUND'
+            ? sessionId ? 'Your enrollment for this session is unavailable.' : 'Your current academic enrollment is unavailable.'
+            : result.error.message}
           onRetry={retry} />
       )}
       {result?.data && <View data={result.data} />}
@@ -162,5 +185,16 @@ function AcademicRead({ kind, studentId }) {
 
 export default function AcademicsPage({ kind }) {
   const studentId = useSelector((state) => state.auth.user.id)
-  return <AcademicRead key={`${studentId}/${kind}`} studentId={studentId} kind={kind} />
+  return <AcademicSessionPage key={`${studentId}/${kind}`} kind={kind} studentId={studentId} />
+}
+
+function AcademicSessionPage({ kind, studentId }) {
+  const [sessionId, setSessionId] = useState('')
+  return (
+    <div className="min-w-0 max-w-7xl space-y-4">
+      <h1 className="text-2xl font-semibold sm:text-3xl">{views[kind].title}</h1>
+      <SessionFilter sessionId={sessionId} onChange={setSessionId} />
+      <AcademicRead key={sessionId} studentId={studentId} kind={kind} sessionId={sessionId} />
+    </div>
+  )
 }
