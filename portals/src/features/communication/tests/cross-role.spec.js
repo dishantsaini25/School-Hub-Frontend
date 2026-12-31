@@ -38,6 +38,7 @@ async function verifyComposerFit(page) {
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+    await expect(composer).toBeEnabled()
     await composer.focus()
     await expect(composer).toBeFocused()
     await expect.poll(() => page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
