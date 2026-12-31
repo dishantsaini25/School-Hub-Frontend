@@ -1,6 +1,6 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { ApiError } from '../../shared/api/errors.js'
-import { Button } from '../../shared/components/ui/index.js'
+import { Button, Input } from '../../shared/components/ui/index.js'
 import { EmptyState } from '../../shared/components/common/EmptyState.jsx'
 import { LoadingState } from '../../shared/components/common/LoadingState.jsx'
 import OpenConversation from './OpenConversation.jsx'
@@ -16,9 +16,27 @@ const cleanupMessage = {
   refused: 'The server refused the send.',
   unsent: 'The message was not sent.',
 }
+const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+function participantName(role, studentId, otherId, teacherId, teachers) {
+  if (role === 'teacher') return (otherId === studentId ? 'Student ' : 'Parent ') + otherId
+  return teachers?.find(({ id }) => id === teacherId)?.name ?? 'Teacher ' + teacherId
+}
+
+function useMessageHistory(conversationId, teacherId, otherId, page) {
+  const read = useCallback((signal) => conversationId
+    ? readMessages({ _id: conversationId, teacherId, otherId }, page, signal) : null,
+  [conversationId, teacherId, otherId, page])
+  return useConversationRead(read)
+}
 
 export default function ConversationWorkspace({ actorId, role, studentId, ReadError, directory }) {
   const [selectedId, setSelectedId] = useState(null)
+  const [search, setSearch] = useState('')
+  const listHeading = useRef(null)
+  const messagesHeading = useRef(null)
+  const composer = useRef(null)
+  const moveFocus = useRef(false)
   const [page, setPage] = useState(1)
   const [drafts, setDrafts] = useState({})
   const [invalidId, setInvalidId] = useState(null)
@@ -32,12 +50,20 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
     ? conversations.data.filter((row) => role !== 'parent' || row.studentId === studentId) : null
   const selected = rows?.find(({ _id }) => _id === selectedId)
   const { _id: conversationId, teacherId, otherId } = selected ?? {}
-  const historyRead = useCallback((signal) => conversationId
-    ? readMessages({ _id: conversationId, teacherId, otherId }, page, signal) : null,
-  [conversationId, teacherId, otherId, page])
-  const history = useConversationRead(historyRead)
+  const history = useMessageHistory(conversationId, teacherId, otherId, page)
   const ready = Boolean(selected && history.status === 'ready' && history.data)
   const messages = ready ? history.data.rows : []
+  const participant = selected ? participantName(role, selected.studentId, otherId, teacherId, teachers) : ''
+  const needle = search.trim().toLowerCase()
+  const visibleRows = rows?.filter((row) => row._id !== selectedId || ready)
+    .map((row) => ({ id: row._id, label: participantName(role, row.studentId, row.otherId, row.teacherId, teachers) }))
+    .filter(({ label }) => label.toLowerCase().includes(needle))
+  useLayoutEffect(() => {
+    if (!moveFocus.current) return
+    moveFocus.current = false
+    const heading = selectedId ? messagesHeading : listHeading
+    heading.current?.focus()
+  }, [selectedId])
   const sendKey = 'send/' + selectedId
   const readKey = 'read/' + selectedId
 
@@ -101,6 +127,7 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
   }
 
   function select(id) {
+    if (id !== selectedId) moveFocus.current = true
     setSelectedId(id)
     setPage(1)
     setInvalidId(null)
@@ -151,94 +178,113 @@ export default function ConversationWorkspace({ actorId, role, studentId, ReadEr
     })
   }
 
-  return <section className="min-w-0 space-y-4">
-    {role !== 'parent' && <h1 className="text-3xl font-semibold">Communication</h1>}
-    {directory && <>
-      {directory.status === 'loading' && <LoadingState label="Loading available teachers…" />}
-      {directory.status === 'error' && <ReadError resource="available teachers" read={directory} />}
-      {directory.status === 'ready' && teachers.length === 0 &&
-        <EmptyState title="No teachers available" description="There are no teacher allocations for this student in the current session." />}
-      <OpenConversation actorId={actorId} role={role} studentId={studentId} teachers={teachers}
-        rows={selectedId && !ready ? null : rows} refresh={refresh} select={select} refreshTeachers={directory.retry}
-        writePending={Boolean(action.pending)} />
-    </>}
+  return <section className="min-w-0 max-w-6xl space-y-5">
+    {role !== 'parent' && <h1 className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Communication</h1>}
+    {directory?.status === 'loading' && <LoadingState label="Loading available teachers…" />}
+    {directory?.status === 'error' && <ReadError resource="available teachers" read={directory} />}
     {!scopeBlocked && conversations.status === 'loading' && <LoadingState label="Loading conversations…" />}
     {!scopeBlocked && conversations.status === 'error' && <ReadError resource="conversations" read={conversations} retry={refresh} />}
-    {rows && <>
-      {!rows.length && <EmptyState title="No conversations" description="Authorized conversations will appear here." />}
-      {role !== 'teacher' && <Button variant="outline" onClick={refresh}>Refresh conversations</Button>}
-      <nav aria-label="Conversations" className="flex flex-wrap gap-2">
-        {rows.filter((row) => row._id !== selectedId || ready).map((row) => <Button key={row._id}
-          className="h-auto max-w-full whitespace-normal break-all text-left" aria-pressed={row._id === selectedId}
-          variant="outline" onClick={() => select(row._id)}>
-          {role === 'teacher'
-            ? (row.otherId === row.studentId ? 'Student ' : 'Parent ') + row.otherId
-            : teachers?.find(({ id }) => id === row.teacherId)?.name ?? 'Teacher ' + row.teacherId}
-        </Button>)}
-      </nav>
-    </>}
-    {selectedId && <section className="space-y-3" aria-labelledby="conversation-messages-heading">
-      <h2 id="conversation-messages-heading" className="text-xl font-semibold">Messages</h2>
-      <Button variant="outline" onClick={() => select(null)}>Back to conversations</Button>
-      {rows && !selected &&
-        <p role="alert">This conversation is no longer in your authorized list.</p>}
-      {selected && history.status === 'loading' && <LoadingState label="Loading message history…" />}
-      {selected && history.status === 'error' && <>
-        <ReadError resource="message history" read={history} retry={() => {
-          refresh()
-          if (isDenial(history.error)) directory?.retry()
-        }} />
-        <WorkflowPagination page={page} onPageChange={setPage} disabled={Boolean(action.pending)} />
-      </>}
-      {sendOutcome && !cleanup && <p role="status">{outcomeMessage(sendOutcome.kind)}</p>}
-      {marker && !cleanup && !action.pending && <p role="status">
-        {matched ? (originalPayload ? 'Authorized history contains a message with this exact request identifier and content.'
-          : 'Authorized history contains a message with this exact request identifier, sender and conversation.')
-          : matchingKey ? 'The request identifier is already associated with different content.'
-            : 'A previous send is unresolved. This history page cannot establish that it failed.'}
-      </p>}
-      {readOutcome && <p role="status">{outcomeMessage(readOutcome.kind)}</p>}
-      {ready && <>
-        <p className="break-all">Student ID {selected.studentId} · Participant ID {role === 'teacher' ? selected.otherId : selected.teacherId}</p>
-        <Button variant="outline" disabled={Boolean(action.pending)} onClick={history.retry}>Refresh message history</Button>
-        {!messages.length && <EmptyState title="No messages on this page" description="Messages are listed newest first." />}
-        <ol aria-label="Message history, newest first" className="space-y-2">
-          {messages.map((message) => <li key={message._id} className="space-y-1 rounded-card border border-silver-linen bg-porcelain p-3">
-            <p className="font-semibold">{message.senderId === actorId ? 'You' : 'Other participant'}</p>
-            <p className="whitespace-pre-wrap break-words">{message.text}</p>
-            <time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time>
-            {message.senderId !== actorId && <p>{message.read ? 'Read' : 'Unread'}</p>}
-          </li>)}
-        </ol>
-        <WorkflowPagination label="Message pages" page={page} pagination={history.data.pagination}
-          onPageChange={setPage} disabled={Boolean(action.pending)} />
-        {messages.some((row) => row.senderId !== actorId && !row.read) &&
-          <Button variant="outline" disabled={Boolean(action.pending)} onClick={() => void action.run(
-            readKey, null, () => markConversationRead(selected), { retry: readOutcome?.kind === 'uncertain' },
-          )}>Mark incoming messages as read</Button>}
-        {cleanup && <>
-          <p role="alert">{cleanupMessage[cleanup.kind]} Recovery cleanup could not be verified. Sending is paused.</p>
-          <Button variant="outline" disabled={Boolean(action.pending)} onClick={() => acknowledge(cleanup)}>Retry recovery cleanup</Button>
+    <div className="min-w-0 gap-5 xl:grid xl:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">
+      <aside className={`min-w-0 space-y-4 ${selectedId ? 'hidden md:block' : ''}`} aria-labelledby="conversation-list-heading">
+        <h2 ref={listHeading} id="conversation-list-heading" tabIndex={-1} className="text-xl font-semibold">Conversations</h2>
+        {directory && <>
+          {directory.status === 'ready' && teachers.length === 0 &&
+            <EmptyState title="No teachers available" description="There are no teacher allocations for this student in the current session." />}
+          <OpenConversation actorId={actorId} role={role} studentId={studentId} teachers={teachers}
+            rows={selectedId && !ready ? null : rows} refresh={refresh} select={select} refreshTeachers={directory.retry}
+            writePending={Boolean(action.pending)} />
         </>}
-        {!cleanup && recovery?.kind === 'blocked' && <>
-          <p role="alert">Message recovery storage could not be verified. Sending is paused.</p>
-          <Button variant="outline" onClick={() => { syncRecovery(selectedId); refresh() }}>Recheck message recovery</Button>
+        {rows && <>
+          {!rows.length && <EmptyState title="No conversations" description="Authorized conversations will appear here." />}
+          {role !== 'teacher' && <Button variant="outline" onClick={refresh}>Refresh conversations</Button>}
+          {rows.length > 0 && <Input label="Find a conversation" type="search" value={search}
+            onChange={(event) => setSearch(event.target.value)} placeholder="Participant name" />}
+          {rows.length > 0 && !visibleRows.length && needle && <p role="status" className="text-sm text-accessible-muted">No conversations match your search.</p>}
+          <nav aria-label="Conversations" className="grid min-w-0 gap-2">
+            {visibleRows.map(({ id, label }) => <Button key={id}
+              className="h-auto w-full justify-start whitespace-normal text-left [overflow-wrap:anywhere]" aria-pressed={id === selectedId}
+              variant={id === selectedId ? 'primary' : 'outline'} onClick={() => select(id)}>
+              {label}
+            </Button>)}
+          </nav>
         </>}
-        {marker && !cleanup && recovery?.kind !== 'blocked' && !matched && !action.pending && <Button variant="outline"
-          onClick={() => { syncRecovery(selectedId); refresh() }}>Recheck message recovery</Button>}
-        {marker && !cleanup && (matched ? <Button disabled={Boolean(action.pending)}
-          onClick={() => acknowledge({ marker, kind: 'delivered' })}>Acknowledge history result</Button> : canRetry &&
-          <Button disabled={Boolean(action.pending)} onClick={() => send(true)}>Retry with the same message ID</Button>)}
-        {(canCompose || action.pending === sendKey) && <form className="space-y-2" noValidate onSubmit={(event) => { event.preventDefault(); send() }}>
-          <label htmlFor="teacher-message">Message</label>
-          <textarea id="teacher-message" className="block w-full rounded-control border border-silver-linen p-2"
-            value={draft} maxLength={2000} disabled={Boolean(action.pending)} required
-            aria-invalid={invalidId === selectedId} aria-describedby={invalidId === selectedId ? 'teacher-message-error' : undefined}
-            onChange={(event) => { changeDraft(event.target.value); setInvalidId(null) }} />
-          {invalidId === selectedId && <p id="teacher-message-error" role="alert">Enter a message using 1 to 2000 characters.</p>}
-          <Button type="submit" disabled={Boolean(action.pending)}>Send message</Button>
-        </form>}
-      </>}
-    </section>}
+      </aside>
+      {selectedId && <section className="min-w-0 space-y-4" aria-labelledby="conversation-messages-heading">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <h2 ref={messagesHeading} id="conversation-messages-heading" tabIndex={-1} className="text-xl font-semibold text-royal-midnight">Messages</h2>
+          <Button variant="outline" onClick={() => select(null)}>Back to conversations</Button>
+        </header>
+        {rows && !selected &&
+          <p role="alert">This conversation is no longer in your authorized list.</p>}
+        {selected && history.status === 'loading' && <LoadingState label="Loading message history…" />}
+        {selected && history.status === 'error' && <>
+          <ReadError resource="message history" read={history} retry={() => {
+            refresh()
+            if (isDenial(history.error)) directory?.retry()
+          }} />
+          <WorkflowPagination page={page} onPageChange={setPage} disabled={Boolean(action.pending)} />
+        </>}
+        {action.pending === sendKey && <p role="status" className="rounded-control bg-ivory-mist p-3 text-sm">Sending message…</p>}
+        {sendOutcome && !cleanup && action.pending !== sendKey &&
+          <p role="status" className="rounded-control bg-ivory-mist p-3 text-sm">{outcomeMessage(sendOutcome.kind)}</p>}
+        {marker && !cleanup && !action.pending && <p role="status">
+          {matched ? (originalPayload ? 'Authorized history contains a message with this exact request identifier and content.'
+            : 'Authorized history contains a message with this exact request identifier, sender and conversation.')
+            : matchingKey ? 'The request identifier is already associated with different content.'
+              : 'A previous send is unresolved. This history page cannot establish that it failed.'}
+        </p>}
+        {readOutcome && <p role="status">{outcomeMessage(readOutcome.kind)}</p>}
+        {ready && <>
+          <p className="font-semibold [overflow-wrap:anywhere]">{participant}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={Boolean(action.pending)} onClick={history.retry}>Refresh message history</Button>
+            {canCompose && messages.length > 0 && <Button variant="ghost" disabled={Boolean(action.pending)}
+              onClick={() => composer.current?.focus()}>Jump to message composer</Button>}
+          </div>
+          {!messages.length && <EmptyState title="No messages on this page" description="Messages are listed newest first." />}
+          <ol aria-label="Message history, newest first" className="min-w-0 space-y-3">
+            {messages.map((message) => <li key={message._id} className={`min-w-0 space-y-2 rounded-card border border-silver-linen p-3 sm:p-4 ${message.senderId === actorId ? 'bg-ivory-mist sm:ml-8' : 'bg-porcelain sm:mr-8'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="min-w-0 font-semibold [overflow-wrap:anywhere]">{message.senderId === actorId ? 'You' : participant}</p>
+                <time className="text-sm text-accessible-muted" dateTime={message.createdAt}>{timestamp.format(new Date(message.createdAt))}</time>
+              </div>
+              <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</p>
+              {message.senderId !== actorId && <p className="text-sm text-accessible-muted">{message.read ? 'Read' : 'Unread'}</p>}
+            </li>)}
+          </ol>
+          <WorkflowPagination label="Message pages" page={page} pagination={history.data.pagination}
+            onPageChange={setPage} disabled={Boolean(action.pending)} />
+          {messages.some((row) => row.senderId !== actorId && !row.read) &&
+            <Button variant="outline" disabled={Boolean(action.pending)} onClick={() => void action.run(
+              readKey, null, () => markConversationRead(selected), { retry: readOutcome?.kind === 'uncertain' },
+            )}>Mark incoming messages as read</Button>}
+          {cleanup && <>
+            <p role="alert">{cleanupMessage[cleanup.kind]} Recovery cleanup could not be verified. Sending is paused.</p>
+            <Button variant="outline" disabled={Boolean(action.pending)} onClick={() => acknowledge(cleanup)}>Retry recovery cleanup</Button>
+          </>}
+          {!cleanup && recovery?.kind === 'blocked' && <>
+            <p role="alert">Message recovery storage could not be verified. Sending is paused.</p>
+            <Button variant="outline" onClick={() => { syncRecovery(selectedId); refresh() }}>Recheck message recovery</Button>
+          </>}
+          {marker && !cleanup && recovery?.kind !== 'blocked' && !matched && !action.pending && <Button variant="outline"
+            onClick={() => { syncRecovery(selectedId); refresh() }}>Recheck message recovery</Button>}
+          {marker && !cleanup && (matched ? <Button disabled={Boolean(action.pending)}
+            onClick={() => acknowledge({ marker, kind: 'delivered' })}>Acknowledge history result</Button> : canRetry &&
+            <Button disabled={Boolean(action.pending)} onClick={() => send(true)}>Retry with the same message ID</Button>)}
+          {(canCompose || action.pending === sendKey) && <form className="min-w-0 space-y-3 rounded-card border border-silver-linen bg-porcelain p-4" noValidate onSubmit={(event) => { event.preventDefault(); send() }}>
+            <label htmlFor="teacher-message" className="block text-sm font-semibold text-royal-midnight">Message</label>
+            <textarea ref={composer} id="teacher-message" className="portal-field min-h-28 w-full resize-y [overflow-wrap:anywhere]"
+              value={draft} maxLength={2000} disabled={Boolean(action.pending)} required
+              aria-invalid={invalidId === selectedId} aria-describedby={invalidId === selectedId ? 'teacher-message-error' : undefined}
+              onChange={(event) => { changeDraft(event.target.value); setInvalidId(null) }} />
+            {invalidId === selectedId && <p id="teacher-message-error" className="text-sm text-error" role="alert">Enter a message using 1 to 2000 characters.</p>}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Button type="submit" loading={action.pending === sendKey} disabled={Boolean(action.pending)}>Send message</Button>
+              <span className="text-sm text-accessible-muted">{draft.length} / 2000</span>
+            </div>
+          </form>}
+        </>}
+      </section>}
+    </div>
   </section>
 }

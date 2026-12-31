@@ -104,7 +104,9 @@ test('resolves visible relationships and searches both scopes without loading ev
   })
   await openLinks(page)
   const nav = page.getByRole('navigation', { name: 'Administrator navigation' })
-  await expect(nav.getByRole('link')).toHaveCount(14)
+  await expect(nav.getByRole('link')).toHaveCount(16)
+  await expect(nav.getByRole('link', { name: 'Announcements', exact: true })).toHaveAttribute('href', '/admin/announcements')
+  await expect(nav.getByRole('link', { name: 'Knowledge Management', exact: true })).toHaveAttribute('href', '/admin/knowledge')
   await expect(nav.getByRole('link', { name: 'Enquiries', exact: true })).toHaveAttribute('href', '/admin/enquiries')
   for (const [relation, parent, student] of [
     ['Guardian', 'Account 02', 'Account 01'], ['Parent', 'Account 02', 'Account 05'],

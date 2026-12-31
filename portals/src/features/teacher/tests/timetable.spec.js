@@ -17,8 +17,10 @@ test('renders current timetable by numbered day and period with academic names a
   await expect(scienceRow.getByRole('cell', { name: f.science.name, exact: true })).toBeVisible()
   await expect(scienceRow.getByRole('cell', { name: 'Example Room A', exact: true })).toBeVisible()
   await expect(dayRegion(page, 3).getByRole('cell', { name: 'Example Room B', exact: true })).toBeVisible()
-  await expect(dayRegion(page, 2).getByRole('heading', { name: 'No scheduled periods', exact: true })).toBeVisible()
+  await expect(daySection(page, 2).getByRole('heading', { name: 'No scheduled periods', exact: true })).toBeVisible()
   for (let day = 1; day <= 6; day++) await expect(daySection(page, day)).toHaveCount(1)
+  await page.getByRole('link', { name: 'Jump to Day 3' }).press('Enter')
+  await expect(daySection(page, 3).getByRole('heading', { name: 'Day 3', exact: true })).toBeFocused()
   const [request] = workflow.calls.filter((call) => call.key === 'timetable')
   expect(request).toMatchObject({ method: 'GET', path: '/teacher/timetable', query: {} })
   expect(workflow.count('timetable')).toBe(1)
@@ -93,7 +95,7 @@ test('cancels a delayed timetable on leaving and displays a newer schedule on re
   } finally { hold.release() }
 })
 
-for (const width of [375, 1440]) {
+for (const width of [320, 768, 1440]) {
   test(`weekly timetable groups remain accessible at ${width}px`, async ({ page, workflow }) => {
     await page.setViewportSize({ width, height: 900 })
     await openWorkflow(page, workflow, 'timetable')
@@ -103,7 +105,11 @@ for (const width of [375, 1440]) {
     await region.focus()
     await expect(region).toBeFocused()
     await expectNoPageOverflow(page)
-    if (width === 375) {
+    const emptyDay = daySection(page, 2)
+    await expect(emptyDay.getByText('There are no teaching periods for this day.', { exact: true })).toBeVisible()
+    await expect(emptyDay.getByRole('table')).toHaveCount(0)
+    expect(await emptyDay.evaluate((section) => section.scrollWidth <= section.clientWidth)).toBe(true)
+    if (width === 320) {
       await region.getByRole('table').evaluate((table) => { table.style.minWidth = '44rem' })
       expect(await region.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
       await page.keyboard.press('ArrowRight')

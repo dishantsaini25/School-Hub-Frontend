@@ -20,13 +20,14 @@ const assignments = { path: 'assignments', label: 'Assignments', icon: Clipboard
 const results = { path: 'results', label: 'Results', icon: FileText }
 const leaves = { path: 'leaves', label: 'Leave Requests', icon: FileText }
 const communication = { path: 'communication', label: 'Communication', icon: MessageSquare }
+const notifications = { path: 'notifications', label: 'Notifications', icon: Bell }
 const profile = { path: 'profile', label: 'Profile', icon: UserRound }
 
 export function navigationGroups(section) {
   const groups = new Map()
   for (const link of section.links) {
     const category = link.path === 'dashboard' ? 'Overview' :
-      link.path.startsWith('academics/') || ['attendance', 'timetable', 'assignments', 'examinations', 'exams', 'results', 'teachers', 'progress', 'classes'].includes(link.path) ? 'Academics' :
+      link.path.startsWith('academics/') || ['attendance', 'timetable', 'assignments', 'examinations', 'exams', 'results', 'teachers', 'progress', 'classes', 'resources'].includes(link.path) ? 'Academics' :
       ['users', 'parent-links', 'children', 'profile'].includes(link.path) ? 'People' : 'Services'
     if (!groups.has(category)) groups.set(category, [])
     groups.get(category).push(link)
@@ -52,19 +53,22 @@ export const navigation = {
     { path: 'enquiries', label: 'Enquiries', icon: MessageSquare },
     { path: 'cms/pages', label: 'Content management', icon: FileText },
     { path: 'audit-logs', label: 'Audit logs', icon: ClipboardList },
+    { path: 'announcements', label: 'Announcements', icon: Bell },
+    { path: 'knowledge', label: 'Knowledge Management', icon: BookOpen },
     ...academics.map((entry) => ({ ...entry, path: `academics/${entry.path}` })),
   ]),
   student: section('student', 'Student', [
-    attendance, timetable, assignments, communication,
+    attendance, timetable, assignments, communication, notifications,
     { path: 'examinations', label: 'Examinations', icon: GraduationCap },
     results, { path: 'teachers', label: 'My Teachers', icon: Users }, profile,
   ]),
   teacher: section('teacher', 'Teacher', [
     { path: 'classes', label: 'My Classes', icon: School },
     attendance, timetable, assignments,
+    { path: 'resources', label: 'Resources', icon: BookOpen },
     { path: 'exams', label: 'Examinations and Marks', icon: GraduationCap },
     leaves, communication,
-    { path: 'notifications', label: 'Notifications', icon: Bell },
+    notifications,
     profile,
   ]),
   parent: section('parent', 'Parent', [
@@ -74,7 +78,7 @@ export const navigation = {
     assignments, leaves,
     { path: 'fees', label: 'Fees and Payments', icon: Wallet },
     { path: 'receipts', label: 'Receipts', icon: Receipt },
-    communication,
+    communication, notifications,
     { path: 'policy', label: 'Policy Assistance', icon: BookOpen },
     profile,
   ]),

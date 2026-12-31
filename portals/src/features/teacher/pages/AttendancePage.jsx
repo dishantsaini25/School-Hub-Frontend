@@ -39,11 +39,13 @@ function AttendanceSelection({ allocations, dailySections, classNames, submissio
 
   return (
     <div className="min-w-0 space-y-6">
-      <Select label="Attendance mode" options={modes} value={mode} disabled={saving} onChange={(event) => {
-        submission.resetAcknowledgement()
-        setMode(event.target.value)
-        setSelection((current) => ({ ...current, classId: '', sectionId: '', subjectId: '', period: '' }))
-      }} />
+      <div className="max-w-sm rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
+        <Select label="Attendance mode" options={modes} value={mode} disabled={saving} onChange={(event) => {
+          submission.resetAcknowledgement()
+          setMode(event.target.value)
+          setSelection((current) => ({ ...current, classId: '', sectionId: '', subjectId: '', period: '' }))
+        }} />
+      </div>
       {batch && (!ready || !sameAttendanceScope(batch.scope, scope)) && (
         <BatchSelectionNotice batch={batch} allocations={allocations.data ?? []} dailySections={dailySections.data ?? []} classNames={classNames} />
       )}
@@ -57,8 +59,8 @@ function AttendanceSelection({ allocations, dailySections, classNames, submissio
           description={daily ? 'Daily attendance is available for your current class-teacher sections.' : 'Subject-period attendance requires an active allocation.'} />
       )}
       {loaded && hasClasses && (
-        <fieldset disabled={saving} className="min-w-0 rounded-card border border-silver-linen bg-porcelain p-4">
-          <legend className="px-2 font-semibold">Attendance selection</legend>
+        <fieldset disabled={saving} className="min-w-0 rounded-card border border-silver-linen bg-porcelain p-3 sm:p-4">
+          <legend className="px-2 font-semibold text-royal-midnight">Attendance selection</legend>
           <div className="grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-3">
             <Select label="Class" options={options.classes} value={selection.classId} onChange={update('classId')} placeholder="Select a class" required />
             <Select label="Section" options={options.sections} value={selection.sectionId} onChange={update('sectionId')} placeholder="Select a section" disabled={!selection.classId} required />
@@ -135,7 +137,7 @@ export default function AttendancePage() {
   return (
     <section aria-labelledby="teacher-attendance-heading" className="min-w-0 max-w-6xl space-y-6">
       <header className="space-y-2">
-        <h1 id="teacher-attendance-heading" className="text-3xl font-semibold">Attendance</h1>
+        <h1 id="teacher-attendance-heading" className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Attendance</h1>
       </header>
       <AttendanceContent key={teacherId} teacherId={teacherId} />
     </section>

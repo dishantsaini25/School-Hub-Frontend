@@ -181,18 +181,32 @@ test('lists assignments with pagination and opens the selected details page', as
     _id: id(100 + index), title: `Synthetic assignment ${index + 1}`,
   }))
   await openAssignments(page)
-  await expect(page.getByRole('heading', { name: 'Synthetic assignment 1', exact: true })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Synthetic assignment 26', exact: true })).toHaveCount(0)
+  const table = page.getByRole('region', { name: 'Teacher assignments' })
+  await page.getByRole('link', { name: 'New assignment' }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'Create assignment' })).toBeFocused()
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(table.getByRole('rowheader', { name: 'Synthetic assignment 1', exact: true })).toBeVisible()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+    if (width === 320) {
+      await table.focus()
+      await expect(table).toBeFocused()
+      expect(await table.evaluate((region) => region.scrollWidth > region.clientWidth)).toBe(true)
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(() => table.evaluate((region) => region.scrollLeft)).toBeGreaterThan(0)
+    }
+  }
+  await expect(table.getByRole('rowheader', { name: 'Synthetic assignment 26', exact: true })).toHaveCount(0)
   const originalRead = workflow.replies.assignments
   const heldRead = workflow.hold(originalRead)
   workflow.replies.assignments = (call) => call.method === 'GET' && call.query.page === '2' ? heldRead.reply(call) : originalRead(call)
   await page.getByRole('button', { name: 'Next page' }).click()
   await heldRead.started
   await expect(page.getByText('Loading assignments…')).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Synthetic assignment 1', exact: true })).toHaveCount(0)
+  await expect(table.getByRole('rowheader', { name: 'Synthetic assignment 1', exact: true })).toHaveCount(0)
   heldRead.release()
-  await expect(page.getByRole('heading', { name: 'Synthetic assignment 26', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'View assignment' }).click()
+  await expect(table.getByRole('rowheader', { name: 'Synthetic assignment 26', exact: true })).toBeVisible()
+  await table.getByRole('button', { name: 'View assignment for Synthetic assignment 26', exact: true }).press('Enter')
   await expect(page.getByRole('heading', { name: 'Synthetic assignment 26', exact: true })).toBeVisible()
   expect(workflow.calls.filter(({ key, method }) => key === 'assignments' && method === 'GET').map(({ query }) => query))
     .toEqual([{ page: '1', limit: '25' }, { page: '2', limit: '25' }])
@@ -246,6 +260,7 @@ test('publishes a draft only after confirmation and does not publish twice', asy
   await expect(page.getByRole('heading', { name: 'Example science task', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Publish assignment', exact: true }).click()
   await expect(page.getByRole('dialog', { name: 'Publish assignment?' })).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused()
   expect(workflow.calls.filter(({ key, method }) => key === 'assignment' && method === 'PATCH')).toHaveLength(0)
   await page.getByRole('button', { name: 'Confirm publish', exact: true }).click()
   await expect(page.getByText('Published · Due 2026-12-20 · Maximum marks 100')).toBeVisible()
@@ -261,6 +276,7 @@ test('archives with a required reason after confirmation and does not retry unce
   await expect(page.getByRole('heading', { name: 'Example science task', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Archive assignment', exact: true }).click()
   await expect(page.getByRole('dialog', { name: 'Archive assignment?' })).toBeVisible()
+  await expect(page.getByLabel('Archive reason')).toBeFocused()
   expect(workflow.calls.filter(({ key, method }) => key === 'assignment' && method === 'DELETE')).toHaveLength(0)
   await page.getByLabel('Archive reason').fill('No longer needed')
   await page.getByRole('button', { name: 'Confirm archive', exact: true }).click()
@@ -578,6 +594,14 @@ test('grades a submission with zero marks and reconciles the saved result withou
   await openAssignments(page)
   await page.goto(`/teacher/assignments/${f.assignmentId}`)
   await expect(page.getByRole('heading', { name: f.students[0].name, exact: true })).toBeVisible()
+  await expect(page.getByText(`· ${f.classNames[0].name} · ${f.cedar.name} · ${f.science.name}`, { exact: true })).toBeVisible()
+  const gradeFeedback = page.getByLabel(`Feedback for ${f.students[0].name}`)
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await gradeFeedback.focus()
+    await expect(gradeFeedback).toBeFocused()
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+  }
   await page.getByLabel(`Marks for ${f.students[0].name}`).fill('0')
   await page.getByLabel(`Feedback for ${f.students[0].name}`).fill('Keep practising this topic.')
   await page.getByRole('button', { name: 'Save grade' }).click()
