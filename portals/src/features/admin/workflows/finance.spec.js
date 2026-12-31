@@ -51,9 +51,15 @@ async function setup(page, options = {}) {
     state.calls.push({ resource, recordId, method, body, query: Object.fromEntries(url.searchParams) })
     if (method === 'GET') {
       if (resource === 'sections') return respond(success(state.sections))
+      if (resource === 'fee-structures' && recordId) {
+        const current = state[resource].find((row) => row._id === recordId && !row.archived)
+        return current ? respond(success(current)) : reject({ status: 404, code: 'NOT_FOUND' })
+      }
       if (resource === 'invoices' && state.invoiceReadError) return reject(state.invoiceReadError)
       const { searchParams: params } = url
+      await state.beforeRead?.(resource, params)
       const status = params.get('status') ?? (resource === 'invoices' ? 'all' : 'active')
+      const q = params.get('q')?.toLowerCase()
       const rows = state[resource].filter((row) =>
         (status === 'all' || row.archived === (status === 'archived')) &&
         (!params.get('id') || row._id === params.get('id')) &&
@@ -62,14 +68,18 @@ async function setup(page, options = {}) {
         (!params.get('paid') || row.paid === (params.get('paid') === 'true')) &&
         (!params.get('dueFrom') || row.dueDate >= params.get('dueFrom')) &&
         (!params.get('dueTo') || row.dueDate <= params.get('dueTo')) &&
-        (!params.get('q') || row.head?.toLowerCase().startsWith(params.get('q').toLowerCase())))
+        (!q || (resource === 'students'
+          ? row.name.toLowerCase().startsWith(q) || row.email === q || row.code === params.get('q')
+          : row.head?.toLowerCase().startsWith(q))))
+      if (request.failure()) return
       return respond(paginated(rows, params))
     }
     if (state.mutationError) return reject(state.mutationError)
     if (resource === 'invoices') {
       await state.beforeInvoice?.()
-      state.invoices.push({ ...invoice, _id: id(1000 + state.invoices.length), dueDate: body.dueDate,
-        amountPaise: state.authoritativeAmount ?? fee.amountPaise })
+      const selected = state['fee-structures'].find((row) => row._id === body.feeId)
+      state.invoices.push({ ...invoice, _id: id(1000 + state.invoices.length), studentId: body.studentId,
+        dueDate: body.dueDate, head: selected.head, amountPaise: state.authoritativeAmount ?? selected.amountPaise })
       return state.loseInvoiceReply ? route.abort('failed') : respond(success(state.invoices.at(-1)), 201)
     }
     await state.beforeFee?.()
@@ -89,15 +99,144 @@ async function setup(page, options = {}) {
   return state
 }
 
+async function choose(dialog, label, option) {
+  await dialog.getByRole('combobox', { name: label, exact: true }).click()
+  await dialog.getByRole('option', { name: option }).click()
+}
+
 async function openInvoice(page) {
   await page.getByRole('link', { name: 'Invoices', exact: true }).click()
   await page.getByRole('button', { name: 'Issue invoice', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Issue invoice' })
-  await dialog.getByLabel('Student', { exact: false }).selectOption(studentId)
-  await dialog.getByLabel('Fee structure', { exact: false }).selectOption(feeId)
+  await choose(dialog, 'Student', 'Synthetic Student (student@school.test)')
+  await choose(dialog, 'Fee structure', 'Tuition · ₹3,500.00')
   await dialog.getByLabel('Due date', { exact: false }).fill(dueDate)
   return dialog
 }
+
+test('invoice lookup cancels obsolete reads and keeps selected labels and pricing across option pages', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const release = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const state = await setup(page, {
+    'fee-structures': [fee, ...Array.from({ length: 25 }, (_, index) => ({
+      ...fee, _id: id(100 + index), head: 'Supplement ' + index,
+    }))],
+    students: [
+      { _id: id(40), name: 'Obsolete student', email: 'obsolete@school.test', role: 'student', archived: false,
+        createdAt: timestamp, updatedAt: timestamp },
+      { _id: studentId, name: 'Synthetic Student', email: 'student@school.test', role: 'student', archived: false,
+        createdAt: timestamp, updatedAt: timestamp },
+    ],
+    beforeRead(resource, params) {
+      if (resource !== 'students' || params.get('q') !== 'Obsolete') return
+      started.resolve()
+      return release.promise
+    },
+  })
+  try {
+    await page.getByRole('link', { name: 'Invoices', exact: true }).click()
+    await page.getByRole('button', { name: 'Issue invoice', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Issue invoice' })
+    const student = dialog.getByRole('combobox', { name: 'Student', exact: true })
+    await student.fill('Obsolete')
+    await started.promise
+    const aborted = page.waitForEvent('requestfailed', { predicate: (request) =>
+      request.method() === 'GET' && new URL(request.url()).searchParams.get('q') === 'Obsolete' })
+    await student.fill('Synthetic')
+    expect((await aborted).failure()?.errorText).toBe('net::ERR_ABORTED')
+    await expect(dialog.getByRole('option', { name: /Synthetic Student/ })).toBeVisible()
+    await student.press('ArrowDown')
+    await student.press('Enter')
+    release.resolve()
+    await student.fill('Missing')
+    await expect(dialog.getByText('No matching options')).toBeVisible()
+    await expect(dialog.getByText(/Selected: Synthetic Student/)).toBeVisible()
+    await expect(dialog.getByRole('option', { name: /Obsolete student/ })).toHaveCount(0)
+    await student.press('Escape')
+    await choose(dialog, 'Fee structure', 'Tuition')
+    const pager = dialog.getByRole('navigation', { name: 'Fee structure option pages' })
+    await pager.getByRole('button', { name: 'Next page' }).click()
+    await expect(pager).toContainText('Page 2 of 2')
+    await expect(dialog.getByText(/Selected: Tuition/)).toBeVisible()
+    await dialog.getByLabel('Due date').fill(dueDate)
+    const preview = dialog.getByRole('region', { name: 'Invoice preview' })
+    for (const detail of ['Synthetic Student', 'Tuition', '₹3,500.00', dueDate]) {
+      await expect(preview.getByText(detail, { exact: true })).toBeVisible()
+    }
+    expect(state.calls.filter(({ method }) => method !== 'GET')).toHaveLength(0)
+  } finally { release.resolve() }
+})
+
+for (const width of [320, 375, 768, 1440]) {
+  test(`finance filters, tables, search and archive dialogs are usable at ${width}px`, async ({ page, mock }) => {
+    expect(mock).toBeDefined()
+    const state = await setup(page)
+    await page.setViewportSize({ width, height: 500 })
+    const table = page.getByRole('region', { name: 'Fee structures', exact: true })
+    const row = table.getByRole('row', { name: /Tuition/ })
+    await expect(row).toContainText('2024 Session')
+    await expect(row).toContainText('Class A')
+    const filtered = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname.endsWith('/admin/fee-structures') && url.searchParams.get('q') === 'Tuition'
+    })
+    await page.getByLabel('Search fee head').fill('Tuition')
+    await filtered
+    await expect(row).toBeVisible()
+    await table.focus()
+    await expect(table).toBeFocused()
+    if (width < 768) {
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0)
+    }
+    const archive = row.getByRole('button', { name: 'Archive fee structure for Tuition', exact: true })
+    await archive.click()
+    const dialog = page.getByRole('dialog', { name: 'Archive fee structure' })
+    await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+    await dialog.getByRole('button', { name: 'Archive fee structure', exact: true }).click()
+    await expect(dialog.getByText('Enter an archive reason of 1–180 characters.', { exact: true })).toBeVisible()
+    await expect(dialog.getByLabel('Archive reason')).toHaveAccessibleDescription(/Enter an archive reason of 1–180 characters/)
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(archive).toBeFocused()
+    await expect(page.getByLabel('Search fee head')).toHaveValue('Tuition')
+    const issue = await openInvoice(page)
+    await expect(issue.getByRole('region', { name: 'Invoice preview' })).toContainText('₹3,500.00')
+    const submit = issue.getByRole('button', { name: 'Issue invoice' })
+    await submit.scrollIntoViewIfNeeded()
+    await expect(submit).toBeInViewport()
+    expect(await issue.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+    expect(state.calls.filter(({ method }) => method !== 'GET')).toHaveLength(0)
+  })
+}
+
+test('application details preserve the server-side stage filter and current page', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const state = await setup(page, { applications: Array.from({ length: 27 }, (_, index) => ({
+    _id: id(300 + index), studentName: 'Applicant ' + (index + 1), guardianName: 'Synthetic guardian',
+    sessionId, classId, status: index === 0 ? 'rejected' : 'submitted', archived: false,
+  })) })
+  await page.getByRole('link', { name: 'Applications', exact: true }).click()
+  const stage = page.getByLabel('Application stage')
+  await stage.selectOption('submitted')
+  const pager = page.getByRole('navigation', { name: 'Pagination' })
+  await expect(pager).toContainText('26 items')
+  await pager.getByRole('button', { name: 'Next page' }).click()
+  await expect(pager).toContainText('Page 2 of 2')
+  const action = page.getByRole('button', { name: 'View details for Applicant 27' })
+  await action.click()
+  const dialog = page.getByRole('dialog', { name: 'Application details' })
+  await expect(dialog.getByRole('region', { name: 'Applicant information' })).toContainText('Applicant 27')
+  await expect(dialog.getByRole('region', { name: 'Admission invoice' })).toContainText('Admission invoice unavailable')
+  await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(action).toBeFocused()
+  await expect(pager).toContainText('Page 2 of 2')
+  await expect(stage).toHaveValue('submitted')
+  expect(state.calls.some(({ resource, query }) =>
+    resource === 'applications' && query.stage === 'submitted' && query.page === '2')).toBe(true)
+  expect(state.calls.filter(({ method }) => method !== 'GET')).toHaveLength(0)
+})
 
 test('creates, edits and archives fees while retaining filters and excluding archived actions', async ({ page, mock }) => {
   expect(mock).toBeDefined()
@@ -105,12 +244,12 @@ test('creates, edits and archives fees while retaining filters and excluding arc
   await page.getByLabel('Search fee head').fill('Lunch')
   await page.getByRole('button', { name: 'Create fee structure', exact: true }).click()
   const create = page.getByRole('dialog', { name: 'Create fee structure' })
-  await create.getByLabel('Academic session').selectOption(sessionId)
-  await create.getByLabel('Class').selectOption(classId)
+  await choose(create, 'Academic session', '2024 Session')
+  await choose(create, 'Class', 'Class A')
   await create.getByLabel('Fee head').fill(' Lunch ')
   await create.getByLabel('Amount (INR)').fill('20.001')
   await create.getByRole('button', { name: 'Create fee structure', exact: true }).click()
-  await expect(create.getByText(/up to two decimal places/)).toBeVisible()
+  await expect(create.getByText('Enter ₹0.01 to ₹10,00,000 with up to two decimal places.', { exact: true })).toBeVisible()
   expect(state.calls.some(({ method }) => method === 'POST')).toBe(false)
   await create.getByLabel('Amount (INR)').fill('20.01')
   await create.getByRole('button', { name: 'Create fee structure', exact: true }).click()
@@ -237,8 +376,8 @@ test('definitive 400, 404 and 409 fee failures allow a deliberate correction wit
   const state = await setup(page)
   await page.getByRole('button', { name: 'Create fee structure', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Create fee structure' })
-  await dialog.getByLabel('Academic session').selectOption(sessionId)
-  await dialog.getByLabel('Class').selectOption(classId)
+  await choose(dialog, 'Academic session', '2024 Session')
+  await choose(dialog, 'Class', 'Class A')
   await dialog.getByLabel('Fee head').fill('New fee')
   await dialog.getByLabel('Amount (INR)').fill('10')
   const button = dialog.getByRole('button', { name: 'Create fee structure' })
@@ -265,7 +404,7 @@ test('Applications keeps its list and filters without exposing finance actions',
   await expect(page.getByRole('table', { name: 'Applications' })).toContainText('Synthetic applicant')
   await expect(page.getByRole('button', { name: 'Create fee structure' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Issue invoice' })).toHaveCount(0)
-  await expect(page.getByRole('columnheader', { name: 'Actions' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Archive fee structure' })).toHaveCount(0)
   await page.getByRole('combobox', { name: 'Application stage' }).selectOption('approved')
   await expect(page.getByRole('row', { name: /Synthetic applicant/ })).toHaveCount(0)
   await page.getByRole('combobox', { name: 'Application stage' }).selectOption('submitted')
@@ -361,16 +500,44 @@ test('later-page duplicate evidence requires confirmation and is invalidated by 
   expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
 })
 
+test('changed fee pricing invalidates repeat confirmation and checks duplicates at the current price', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const state = await setup(page, { invoices: [{ ...invoice, _id: id(110) }] })
+  const dialog = await openInvoice(page)
+  const submit = dialog.getByRole('button', { name: 'Issue invoice' })
+  const repeat = dialog.getByRole('checkbox', { name: /intend to issue/ })
+  await submit.click()
+  await repeat.check()
+  state['fee-structures'][0].amountPaise = 425_025
+  state.invoices.push({ ...invoice, _id: id(111), amountPaise: 425_025 })
+
+  await submit.click()
+  await expect(dialog.getByRole('alert')).toHaveText('The fee structure changed. Review the updated details before issuing.')
+  await expect(dialog.getByRole('region', { name: 'Invoice preview' })).toContainText('₹4,250.25')
+  await expect(repeat).toHaveCount(0)
+  expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(0)
+
+  await submit.click()
+  await expect(dialog.getByText(new RegExp(id(111)))).toBeVisible()
+  await expect(repeat).not.toBeChecked()
+  expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(0)
+  await repeat.check()
+  await submit.click()
+  await expect(page.getByText('Invoice issued for ₹4,250.25.')).toBeVisible()
+  expect(state.calls.filter(({ method }) => method === 'POST').map(({ body }) => body))
+    .toEqual([{ studentId, feeId, dueDate }])
+})
+
 for (const mode of ['create', 'edit', 'archive']) {
   test('uncertain fee ' + mode + ' restores after reload and requires reviewed resolution', async ({ page, mock }) => {
     expect(mock).toBeDefined()
     const state = await setup(page, { loseFeeReply: true })
     const label = { create: 'Create fee structure', edit: 'Edit fee structure', archive: 'Archive fee structure' }[mode]
-    await page.getByRole('button', { name: label, exact: true }).click()
+    await page.getByRole('button', { name: mode === 'create' ? label : label + ' for Tuition', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: label })
     if (mode === 'create') {
-      await dialog.getByLabel('Academic session').selectOption(sessionId)
-      await dialog.getByLabel('Class').selectOption(classId)
+      await choose(dialog, 'Academic session', '2024 Session')
+      await choose(dialog, 'Class', 'Class A')
       await dialog.getByLabel('Fee head').fill('Recovery fee')
     }
     if (mode === 'archive') await dialog.getByLabel('Archive reason').fill('Replace fee')

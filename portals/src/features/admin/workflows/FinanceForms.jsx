@@ -1,15 +1,13 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { adminOwner, clearRecovery, listen, pendingLocks, persistRecovery, publish, readRecovery } from './financeOperations.js'
-import { Button } from '../../../shared/components/ui/Button.jsx'
-import { Input } from '../../../shared/components/ui/Input.jsx'
-import { Modal } from '../../../shared/components/ui/Modal.jsx'
-import { Select } from '../../../shared/components/ui/Select.jsx'
+import { Button, Input, Modal, Pagination, SearchableSelect } from '../../../shared/components/ui/index.js'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
+import { WorkflowDetails } from './WorkflowPresentation.jsx'
 import { classifyInvoiceCheck, feeInput, formatInr, invoiceCandidates, invoiceInput, isFinanceText, observedFeeChange, paiseInput } from './finance.js'
-import { archiveFeeLabels, eligibleEnrollment, feeReferences, feesForSubmission, invoiceReferences, invoicesForSubmission,
-  writeFee, writeInvoice } from './financeApi.js'
+import { archiveFeeLabels, eligibleEnrollment, feeReferences, feesForSubmission, invoicesForSubmission,
+  readInvoiceFee, searchInvoiceFees, searchInvoiceStudents, writeFee, writeInvoice } from './financeApi.js'
 
 const emptyFee = { sessionId: '', classId: '', head: '', amount: '', reason: '' }
 const emptyInvoice = { studentId: '', feeId: '', dueDate: '' }
@@ -22,71 +20,119 @@ function initialForm(mode, record) {
     head: record.head, amount: paiseInput(record.amountPaise) }
 }
 
-const options = (rows, label = (row) => row.name) => [
-  { value: '', label: 'Choose an option', disabled: true },
-  ...rows.map((row) => ({ value: row._id, label: label(row) })),
-]
-
-function useRead(load) {
+function useRead(load, delay = 0) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState(null)
   const retry = () => setAttempt((current) => current + 1)
   useEffect(() => {
     if (!load) return
     const controller = new AbortController()
-    void load(controller.signal).then(
-      (data) => { if (!controller.signal.aborted) setResult({ load, attempt, data, status: 'ready' }) },
-      (error) => { if (!controller.signal.aborted) setResult({ load, attempt, error, status: 'error' }) },
-    )
-    return () => controller.abort()
-  }, [load, attempt])
+    const timer = globalThis.setTimeout(() => {
+      void load(controller.signal).then(
+        (data) => { if (!controller.signal.aborted) setResult({ load, attempt, data, status: 'ready' }) },
+        (error) => { if (!controller.signal.aborted) setResult({ load, attempt, error, status: 'error' }) },
+      )
+    }, delay)
+    return () => {
+      globalThis.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [load, attempt, delay])
 
   return { ...(result?.load === load && result.attempt === attempt ? result : { status: load ? 'loading' : 'idle' }), retry }
 }
 
 export function ArchiveFeeSummary({ record, labels }) {
-  return <>
-    <dl className="grid gap-2 break-words text-sm sm:grid-cols-2">
-      <div><dt className="font-semibold">Fee head</dt><dd>{record.head}</dd></div>
-      <div><dt className="font-semibold">Academic session</dt><dd>{labels?.session ?? record.sessionId}</dd></div>
-      <div><dt className="font-semibold">Class</dt><dd>{labels?.klass ?? record.classId}</dd></div>
-      <div><dt className="font-semibold">Amount</dt><dd>{formatInr(record.amountPaise)}</dd></div>
-    </dl>
+  return <section aria-label="Fee structure to archive" className="space-y-3 rounded-card border border-silver-linen p-3">
+    <WorkflowDetails entries={[
+      ['Fee head', record.head], ['Academic session', labels?.session ?? record.sessionId],
+      ['Class', labels?.klass ?? record.classId], ['Amount', formatInr(record.amountPaise)],
+    ]} />
     <p className="text-sm text-accessible-muted">Previously issued invoices retain their existing financial values.</p>
-  </>
+  </section>
 }
 
-function FeeFields({ mode, references, values, errors, change, busy }) {
+const labelForName = (row) => row.name
+const studentLabel = (row) => row.name + ' (' + row.email + ')'
+const feeLabel = (row) => row.head + ' · ' + formatInr(row.amountPaise) + ' · ' + row._id
+const choice = (row, label) => row && { value: row._id, label: label(row) }
+
+function FinanceSelect({ label, selected, rows, labelForRow = labelForName, search, onSearchChange, select, busy, loading, unavailable, error }) {
+  return <div className="min-w-0 space-y-1">
+    <SearchableSelect label={label} value={selected?._id ?? ''} selectedOption={choice(selected, labelForRow)}
+      search={search} onSearchChange={onSearchChange} options={rows.map((row) => choice(row, labelForRow))}
+      onChange={(id) => select(rows.find((row) => row._id === id))} disabled={busy} loading={loading}
+      error={unavailable} />
+    {error && <p role="alert" className="text-sm text-error">{error}</p>}
+  </div>
+}
+
+function AcademicSelect({ rows, value, ...props }) {
+  const [search, setSearch] = useState('')
+  const selected = rows.find((row) => row._id === value)
+  const visible = rows.filter((row) => row.name.toLowerCase().includes(search.trim().toLowerCase()))
+  return <FinanceSelect {...props} selected={selected} rows={visible} search={search} onSearchChange={setSearch} />
+}
+
+function InvoiceSelect({ load, ...props }) {
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const q = search.trim()
+  const tooLong = q.length > 180
+  const loadOptions = useCallback((signal) => load(q, page, signal), [load, q, page])
+  const read = useRead(tooLong ? null : loadOptions, 250)
+  const unavailable = tooLong ? 'Enter at most 180 characters.' : read.error?.message
+  return <div className="min-w-0 space-y-2">
+    <FinanceSelect {...props} search={search} onSearchChange={(value) => { setSearch(value); setPage(1) }}
+      rows={read.data?.rows ?? []} loading={read.status === 'loading'} unavailable={unavailable} />
+    {read.error && <Button variant="outline" size="sm" onClick={read.retry}>Retry {props.label.toLowerCase()} search</Button>}
+    {read.data?.pagination.totalPages > 1 && !props.busy &&
+      <Pagination label={props.label + ' option pages'} pagination={read.data.pagination} onPageChange={setPage} />}
+  </div>
+}
+
+function FeeFields({ mode, references, values, errors, change, changeValue, busy }) {
   if (mode === 'archive') return (
-    <Input required maxLength={180} label="Archive reason" disabled={busy} value={values.reason}
+    <Input required maxLength={180} label="Archive reason" helperText="Record why this fee structure is being archived."
+      disabled={busy} value={values.reason}
       error={errors.reason} onChange={change('reason')} />
   )
   return <>
-    <Select required label="Academic session" disabled={busy} value={values.sessionId}
-      options={options(references.sessions)} error={errors.sessionId} onChange={change('sessionId')} />
-    <Select required label="Class" disabled={busy} value={values.classId}
-      options={options(references.classes)} error={errors.classId} onChange={change('classId')} />
-    <Input required maxLength={180} label="Fee head" disabled={busy} value={values.head}
-      error={errors.head} onChange={change('head')} />
-    <Input required inputMode="decimal" maxLength={10} label="Amount (INR)" disabled={busy} value={values.amount}
-      error={errors.amount} onChange={change('amount')} />
+    <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <legend className="mb-2 font-semibold">Academic scope</legend>
+      <AcademicSelect label="Academic session" busy={busy} value={values.sessionId}
+        rows={references.sessions} error={errors.sessionId} select={(row) => changeValue('sessionId', row._id)} />
+      <AcademicSelect label="Class" busy={busy} value={values.classId}
+        rows={references.classes} error={errors.classId} select={(row) => changeValue('classId', row._id)} />
+    </fieldset>
+    <fieldset className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <legend className="mb-2 font-semibold">Fee details</legend>
+      <Input required maxLength={180} label="Fee head" disabled={busy} value={values.head}
+        error={errors.head} onChange={change('head')} />
+      <Input required inputMode="decimal" maxLength={10} label="Amount (INR)" disabled={busy} value={values.amount}
+        helperText="Enter rupees with up to two decimal places." error={errors.amount} onChange={change('amount')} />
+    </fieldset>
   </>
 }
 
-function InvoiceFields({ references, fee, eligibility, values, errors, change, busy }) {
+function InvoiceFields({ student, fee, chooseStudent, chooseFee, eligibility, values, errors, change, busy }) {
   return <>
-    <Select required label="Student" disabled={busy} value={values.studentId}
-      options={options(references.students, (row) => row.name + ' (' + row.email + ')')}
-      error={errors.studentId} onChange={change('studentId')} />
-    <Select required label="Fee structure" disabled={busy} value={values.feeId}
-      options={options(references.fees, (row) => row.head + ' · ' + formatInr(row.amountPaise) + ' · ' + row._id)}
-      error={errors.feeId} onChange={change('feeId')} />
+    <InvoiceSelect label="Student" load={searchInvoiceStudents} labelForRow={studentLabel}
+      selected={student} select={chooseStudent} error={errors.studentId} busy={busy} />
+    <InvoiceSelect label="Fee structure" load={searchInvoiceFees} labelForRow={feeLabel}
+      selected={fee} select={chooseFee} error={errors.feeId} busy={busy} />
     <Input required type="date" label="Due date" disabled={busy} value={values.dueDate}
       error={errors.dueDate} onChange={change('dueDate')} />
-    {fee && <dl className="space-y-1 break-words text-sm">
-      <div><dt className="font-semibold">Fee head</dt><dd>{fee.head}</dd></div>
-      <div><dt className="font-semibold">Amount preview</dt><dd>{formatInr(fee.amountPaise)}</dd></div>
-    </dl>}
+    {(student || fee) && <section aria-label="Invoice preview" className="space-y-2 rounded-card border border-silver-linen p-3 text-sm">
+      <h3 className="font-semibold">Invoice preview</h3>
+      <dl className="grid gap-2 [overflow-wrap:anywhere] sm:grid-cols-2">
+        {student && <div><dt>Student</dt><dd className="font-semibold">{student.name}</dd></div>}
+        {fee && <div><dt>Fee head</dt><dd className="font-semibold">{fee.head}</dd></div>}
+        {fee && <div><dt>Amount preview</dt><dd className="font-semibold">{formatInr(fee.amountPaise)}</dd></div>}
+        {values.dueDate && <div><dt>Due date</dt><dd className="font-semibold">{values.dueDate}</dd></div>}
+      </dl>
+      <p className="text-accessible-muted">The server determines the issued amount from the current fee structure.</p>
+    </section>}
     {eligibility.status === 'loading' && <LoadingState label="Checking enrollment…" />}
     {eligibility.status === 'error' && <ErrorState title="Unable to verify enrollment"
       message={eligibility.error.message} onRetry={eligibility.retry} />}
@@ -97,7 +143,7 @@ function InvoiceFields({ references, fee, eligibility, values, errors, change, b
 
 function ErrorMessage({ error }) {
   if (!error) return null
-  return <p role="alert">{error.message}</p>
+  return <p role="alert" className="rounded-control bg-red-50 p-3 text-sm text-red-800">{error.message}</p>
 }
 
 export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
@@ -107,31 +153,30 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
   const [busy, setBusy] = useState(false)
   const [duplicateRows, setDuplicateRows] = useState([])
   const [repeat, setRepeat] = useState(false)
+  const [student, setStudent] = useState(null)
+  const [fee, setFee] = useState(null)
   const lock = useRef(false)
   const dialogRead = useRef(null)
+  const cancel = useRef(null)
   useEffect(() => () => dialogRead.current?.abort(), [])
   const invoice = mode === 'invoice'
   const key = owner + (invoice ? ':invoice' : ':fee')
   const archive = mode === 'archive'
-  const references = useRead(invoice ? invoiceReferences : archive ? null : feeReferences)
+  const references = useRead(invoice || archive ? null : feeReferences)
   const loadArchiveLabels = useCallback((signal) => archiveFeeLabels(record, signal), [record])
   const archiveLabels = useRead(archive ? loadArchiveLabels : null)
-  const fee = references.data?.fees?.find((row) => row._id === values.feeId)
-  const student = references.data?.students?.find((row) => row._id === values.studentId)
   const loadEligibility = useCallback((signal) => eligibleEnrollment(student._id, fee, signal), [student, fee])
   const eligibility = useRead(student && fee ? loadEligibility : null)
-  const ready = mode === 'archive' || references.status === 'ready'
+  const ready = invoice || archive || references.status === 'ready'
 
-  function change(name) {
-    return (event) => {
-      const value = event.target.value
-      setValues((current) => ({ ...current, [name]: value }))
-      setError(null)
-      setDuplicateRows([])
-      setRepeat(false)
-      setErrors((current) => ({ ...current, [name]: undefined, form: undefined }))
-    }
+  function changeValue(name, value) {
+    setValues((current) => ({ ...current, [name]: value }))
+    setError(null)
+    setDuplicateRows([])
+    setRepeat(false)
+    setErrors((current) => ({ ...current, [name]: undefined, form: undefined }))
   }
+  const change = (name) => (event) => changeValue(name, event.target.value)
 
   async function submit(event) {
     event.preventDefault()
@@ -159,11 +204,24 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
     publish(key, attempt)
     const controller = new AbortController()
     dialogRead.current = controller
+    const current = () => !controller.signal.aborted && pendingLocks.get(key) === attempt && adminOwner() === owner
     let dispatched = false
     try {
+      if (invoice) {
+        const freshFee = await readInvoiceFee(body.feeId, controller.signal)
+        if (!current()) return
+        if (['sessionId', 'classId', 'head', 'amountPaise'].some((field) => freshFee[field] !== fee[field])) {
+          setFee(freshFee)
+          setDuplicateRows([])
+          setRepeat(false)
+          setErrors({ form: 'The fee structure changed. Review the updated details before issuing.' })
+          publish(key, null)
+          return
+        }
+      }
       const prior = invoice ? await invoicesForSubmission(body, controller.signal)
         : mode === 'create' ? await feesForSubmission(attempt, controller.signal) : []
-      if (controller.signal.aborted || pendingLocks.get(key) !== attempt || adminOwner() !== owner) return
+      if (!current()) return
       attempt.knownIds = new Set(prior.map((row) => row._id))
       if (invoice) {
         const matches = invoiceCandidates(prior, { ...attempt, knownIds: new Set() })
@@ -214,14 +272,17 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
   }
 
   const dismiss = () => { if (!lock.current) onClose() }
-  return <Modal open title={titles[mode]} onClose={dismiss} dismissOnEscape={!busy} dismissOnBackdrop={!busy}>
+  return <Modal open title={titles[mode]} onClose={dismiss} initialFocusRef={archive ? cancel : undefined}
+    dismissOnEscape={!busy && !archive} dismissOnBackdrop={!busy && !archive}>
     {references.status === 'loading' && <LoadingState label="Loading finance options…" />}
     {references.status === 'error' && <ErrorState title="Unable to load finance options"
       message={references.error.message} onRetry={references.retry} />}
     {ready && <form className="space-y-4" onSubmit={submit} noValidate>
       {archive && <ArchiveFeeSummary record={record} labels={archiveLabels.data} />}
-      {invoice ? <InvoiceFields {...{ references: references.data, fee, eligibility, values, errors, change, busy }} />
-        : <FeeFields {...{ mode, references: references.data, values, errors, change, busy }} />}
+      {invoice ? <InvoiceFields {...{ student, fee, eligibility, values, errors, change, busy }}
+        chooseStudent={(row) => { setStudent(row); changeValue('studentId', row._id) }}
+        chooseFee={(row) => { setFee(row); changeValue('feeId', row._id) }} />
+        : <FeeFields {...{ mode, references: references.data, values, errors, change, changeValue, busy }} />}
       {invoice && duplicateRows.length > 0 && <div className="space-y-2">
         <p role="alert">Matching invoices already exist. Issue another only if a repeat is intended.</p>
         <EvidenceRows rows={duplicateRows} />
@@ -232,8 +293,12 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
       </div>}
       <ErrorMessage error={error} />
       {errors.form && <p role="alert">{errors.form}</p>}
-      <Button type="submit" variant={mode === 'archive' ? 'destructive' : 'primary'}
-        loading={busy} disabled={busy || (invoice && (eligibility.status === 'loading' || (duplicateRows.length > 0 && !repeat)))}>{saveLabels[mode]}</Button>
+      {busy && <p role="status" className="text-sm text-accessible-muted">Submitting for verification. Keep this dialog open.</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" variant={archive ? 'destructive' : 'primary'}
+          loading={busy} disabled={busy || (invoice && (eligibility.status === 'loading' || (duplicateRows.length > 0 && !repeat)))}>{saveLabels[mode]}</Button>
+        <Button ref={cancel} variant="outline" disabled={busy} onClick={dismiss}>Cancel</Button>
+      </div>
     </form>}
   </Modal>
 }
@@ -310,7 +375,8 @@ function RecoveryReview({ owner, operation, invoice, recoveryKey, refresh }) {
     }
   }
 
-  return <section aria-label="Unresolved finance submission" className="space-y-3 break-words">
+  return <section aria-label="Unresolved finance submission" className="space-y-3 rounded-card border border-silver-linen p-4 [overflow-wrap:anywhere]">
+    <h2 className="text-lg font-semibold">Administrator review required</h2>
     <p role="status">{legacy && 'An earlier invoice submission still needs review. Its original submission details are unavailable.'}
       {!legacy && (unavailable ? 'Stored review evidence is unavailable or invalid. Review the records before resolving this local block.'
         : 'The submission outcome is uncertain. Another submission is blocked pending review.')}</p>
@@ -326,15 +392,20 @@ function RecoveryReview({ owner, operation, invoice, recoveryKey, refresh }) {
         : <FeeEvidence label="Intended" record={{ ...operation.record, ...operation.body }} />}
     </>)}
     {unavailable ? <Button variant="outline" onClick={() => refresh()}>Refresh records</Button>
-      : <Button variant="outline" loading={checking} disabled={checking} onClick={reconcile}>
-        {invoice ? 'Check invoice records' : 'Check fee records'}
-      </Button>}
-    {finding && <>
+      : <>
+        <p className="text-sm text-accessible-muted">Check the current records without repeating the submission.</p>
+        <Button variant="outline" loading={checking} disabled={checking} onClick={reconcile}>
+          {invoice ? 'Check invoice records' : 'Check fee records'}
+        </Button>
+      </>}
+    {finding && <div className="space-y-2 rounded-control bg-ivory-mist p-3">
+      <h3 className="font-semibold">Readback evidence</h3>
       <p role="status">{finding.message}</p>
       <EvidenceRows rows={finding.rows} />
-    </>}
-    <form className="space-y-2" onSubmit={resolve}>
-      <Input required label="Review reason" maxLength={180} value={reason} onChange={(event) => setReason(event.target.value)} />
+    </div>}
+    <form className="space-y-3 border-t border-silver-linen pt-3" onSubmit={resolve}>
+      <Input required label="Review reason" maxLength={180} value={reason} onChange={(event) => setReason(event.target.value)}
+        helperText="Explain why you are resolving this review." />
       <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
         I reviewed the available evidence and understand that resolving this local review does not prove the original outcome.

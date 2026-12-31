@@ -76,6 +76,13 @@ function assertRejectedResult(row) {
   assert.throws(() => parseProgress({ results: [row], monthly: [] }), invalid)
 }
 
+test('Results and Progress reject unexpected unpublished rows and retain the published response contract', () => {
+  assertRejectedResult({ ...examRow, published: false })
+  assertRejectedResult({ ...examRow, published: 'true' })
+  assert.deepEqual(parseResults([{ ...examRow, published: true }]), [examRow])
+  assertAcceptedResult(examRow)
+})
+
 test('Results and Progress grade the backend-rounded percentage across each cutoff', () => {
   assertAcceptedResult(examRow)
   for (const [marksObtained, percentage, grade] of [

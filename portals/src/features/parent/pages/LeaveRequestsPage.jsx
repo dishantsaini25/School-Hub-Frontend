@@ -11,16 +11,19 @@ import { useField } from '../../../shared/hooks/useField.js'
 import { getChildLeaves, submitChildLeave } from '../api.js'
 import { selectParentSession } from '../childSlice.js'
 import { findRecordedLeave, validateLeaveFields } from '../childLearningData.js'
+import { LinkedChildContext } from '../components/ChildContext.jsx'
+import StatusLabel from '../components/StatusLabel.jsx'
 import LinkedChildren from '../components/LinkedChildren.jsx'
 import { useLinkedChildRead } from '../hooks/useLinkedChildRead.js'
 
 const emptyForm = { fromDate: '', toDate: '', reason: '' }
 const statusLabels = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected' }
+const statusTone = { pending: 'warning', approved: 'positive', rejected: 'negative' }
 const columns = [
   { key: 'fromDate', header: 'Start date', rowHeader: true },
   { key: 'toDate', header: 'End date' },
   { key: 'reason', header: 'Reason', render: ({ reason }) => <span className="break-words">{reason}</span> },
-  { key: 'status', header: 'Status', render: ({ status }) => statusLabels[status] },
+  { key: 'status', header: 'Status', render: ({ status }) => <StatusLabel tone={statusTone[status]}>{statusLabels[status]}</StatusLabel> },
   { key: 'note', header: 'Teacher remarks', render: ({ note }) => note || '—' },
 ]
 
@@ -185,7 +188,7 @@ function ChildLeaveRequests({ linked, attempts, saveAttempt }) {
   )
   return (
     <div className="min-w-0 space-y-4">
-      <h2 className="break-words text-xl font-semibold">{read.child.name}</h2>
+      <LinkedChildContext linked={linked} />
       <LeaveForm key={read.selectionRevision} read={read} linked={linked}
         attempt={attempts[read.child.id]} saveAttempt={saveAttempt} />
     </div>

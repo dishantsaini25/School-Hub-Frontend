@@ -65,7 +65,7 @@ export default function ReceiptsPage() {
   return (
     <section className="min-w-0 space-y-4">
       <h1 className="text-3xl font-semibold">Receipts</h1>
-      <p className="text-accessible-muted">Select a paid payment to request its test-mode receipt. The server checks your current access when you open it.</p>
+      <p className="text-accessible-muted">These receipts are for payments made by your account, across linked children. The server checks your current access when you open a receipt.</p>
       <PaymentHistory>{(rows) => <ReceiptCandidates payments={rows} />}</PaymentHistory>
     </section>
   )

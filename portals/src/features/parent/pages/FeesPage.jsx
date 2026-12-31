@@ -9,11 +9,15 @@ import { Modal } from '../../../shared/components/ui/Modal.jsx'
 import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
 import { Select } from '../../../shared/components/ui/Select.jsx'
 import { getChildInvoices } from '../api.js'
+import { LinkedChildContext } from '../components/ChildContext.jsx'
+import InvoiceCheckout from '../components/InvoiceCheckout.jsx'
+import { unavailableCheckout } from '../checkoutData.js'
 import LinkedChildren from '../components/LinkedChildren.jsx'
 import PaymentHistory, { PaymentTable } from '../components/PaymentHistory.jsx'
 import { formatInr, invoicePage } from '../financeData.js'
 import { useLinkedChildRead } from '../hooks/useLinkedChildRead.js'
 
+const defaultFilters = { status: 'all', visibility: 'all', sort: 'due-asc', page: 1 }
 const statuses = [
   { value: 'all', label: 'All payment statuses' }, { value: 'paid', label: 'Paid' },
   { value: 'unpaid', label: 'Unpaid' },
@@ -34,24 +38,27 @@ const columns = [
   { key: 'archived', header: 'Record', render: ({ archived }) => archived ? 'Archived' : 'Active' },
 ]
 
-function InvoiceDetails({ invoice, close }) {
+function InvoiceDetails({ invoice, close, context, adapter, onPaid }) {
+  const [confirmedPaid, setConfirmedPaid] = useState(false)
   return (
     <Modal open title="Invoice details" onClose={close}>
       <dl className="grid grid-cols-2 gap-3 break-words">
         {columns.map(({ key, header, render }) => (
           <div key={key}>
             <dt className="text-sm text-accessible-muted">{header}</dt>
-            <dd className="font-semibold">{render ? render(invoice) : invoice[key]}</dd>
+            <dd className="font-semibold">{key === 'paid' && confirmedPaid ? 'Paid' : render ? render(invoice) : invoice[key]}</dd>
           </div>
         ))}
       </dl>
+      <InvoiceCheckout invoice={invoice} context={context} adapter={adapter}
+        onPaid={() => { setConfirmedPaid(true); onPaid() }} />
     </Modal>
   )
 }
 
-function InvoiceCollection({ data }) {
-  const [filters, setFilters] = useState({ status: 'all', visibility: 'all', sort: 'due-asc', page: 1 })
+function InvoiceCollection({ data, context, adapter, onPaid, reloadInvoices, filters, setFilters }) {
   const [openInvoice, setOpenInvoice] = useState(null)
+  const [refreshOnClose, setRefreshOnClose] = useState(false)
   const { invoices, totals } = data
   const selected = invoices.find((invoice) => invoice.id === openInvoice)
   const { rows, pagination } = invoicePage(invoices, filters)
@@ -92,13 +99,24 @@ function InvoiceCollection({ data }) {
           )}
         </>
       ) : <EmptyState title="No invoices" description="Invoices for this child will appear here." />}
-      {selected && <InvoiceDetails invoice={selected} close={() => setOpenInvoice(null)} />}
+      {selected && <InvoiceDetails invoice={selected} context={context} adapter={adapter}
+        onPaid={() => { setRefreshOnClose(true); onPaid() }} close={() => {
+          setOpenInvoice(null)
+          if (refreshOnClose) { setRefreshOnClose(false); reloadInvoices() }
+        }} />}
     </div>
   )
 }
 
-function ChildInvoices({ linked }) {
+function ChildInvoices({ linked, adapter, onPaid }) {
   const read = useLinkedChildRead(linked, getChildInvoices)
+  const [filterState, setFilterState] = useState(null)
+  const revision = read.selectionRevision
+  const filters = filterState?.revision === revision ? filterState.values : defaultFilters
+
+  function updateFilters(update) {
+    setFilterState((previous) => ({ revision, values: update(previous?.revision === revision ? previous.values : defaultFilters) }))
+  }
   if (read.status === 'loading' || read.status === 'idle') return <LoadingState label="Loading child invoices…" />
   if (read.status === 'error') {
     if (read.error.status === 403 || read.error.code === 'FORBIDDEN') {
@@ -110,22 +128,26 @@ function ChildInvoices({ linked }) {
 
   return (
     <div className="min-w-0 space-y-4">
-      <h2 className="break-words text-xl font-semibold">Invoices for {read.child.name}</h2>
-      <InvoiceCollection key={read.selectionRevision} data={read.data} />
+      <LinkedChildContext linked={linked} title={'Invoices for ' + read.child.name} />
+      <InvoiceCollection key={read.selectionRevision} data={read.data} adapter={adapter} onPaid={onPaid} reloadInvoices={read.retry}
+        filters={filters} setFilters={updateFilters}
+        context={{ session: linked.session, childId: read.child.id, revision: read.selectionRevision }} />
     </div>
   )
 }
 
-export default function FeesPage() {
+export default function FeesPage({ checkoutAdapter = unavailableCheckout } = {}) {
+  const [historyRevision, setHistoryRevision] = useState(0)
   return (
     <div className="min-w-0 space-y-8">
       <LinkedChildren title="Fees and Payments">
-        {(linked) => <ChildInvoices linked={linked} />}
+        {(linked) => <ChildInvoices linked={linked} adapter={checkoutAdapter}
+          onPaid={() => setHistoryRevision((value) => value + 1)} />}
       </LinkedChildren>
-      <section aria-labelledby="payment-history" className="min-w-0 space-y-3">
+      <section aria-labelledby="payment-history" className="min-w-0 space-y-3 rounded-card border border-silver-linen p-4">
         <h2 id="payment-history" className="text-xl font-semibold">Your payment history</h2>
         <p className="text-accessible-muted">These payment records belong to your account.</p>
-        <PaymentHistory>{(rows) => <PaymentTable rows={rows} />}</PaymentHistory>
+        <PaymentHistory key={historyRevision}>{(rows) => <PaymentTable rows={rows} />}</PaymentHistory>
       </section>
     </div>
   )

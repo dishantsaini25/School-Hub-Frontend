@@ -1,3 +1,4 @@
+import StatusLabel from './StatusLabel.jsx'
 import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
 
 const columns = [
@@ -7,7 +8,7 @@ const columns = [
   {
     key: 'marks', header: 'Marks',
     render: ({ isAbsent, marksObtained, maxMarks }) =>
-      isAbsent ? `Absent · max ${maxMarks}` : `${marksObtained} / ${maxMarks}`,
+      isAbsent ? <StatusLabel tone="warning">Absent · max {maxMarks}</StatusLabel> : `${marksObtained} / ${maxMarks}`,
   },
   { key: 'percentage', header: 'Percentage', render: ({ percentage }) => `${percentage}%` },
   { key: 'grade', header: 'Grade' },

@@ -1,6 +1,7 @@
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { useLinkedChildRead } from '../hooks/useLinkedChildRead.js'
+import { LinkedChildContext } from './ChildContext.jsx'
 import LinkedChildren from './LinkedChildren.jsx'
 
 function AcademicRead({ title, linked, load, children }) {
@@ -22,7 +23,7 @@ function AcademicRead({ title, linked, load, children }) {
   }
   return (
     <div className="min-w-0 space-y-4">
-      <h2 className="break-words text-xl font-semibold">{read.child.name}</h2>
+      <LinkedChildContext linked={linked} />
       {children(read.data, read.selectionRevision)}
     </div>
   )
