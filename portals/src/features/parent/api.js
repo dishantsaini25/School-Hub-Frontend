@@ -1,7 +1,8 @@
 
 import { apiClient } from '../../app/store.js'
+import { parseCheckoutOrder, parseCheckoutVerification } from './checkoutData.js'
 import { ApiError } from '../../shared/api/errors.js'
-import { parseAttendance, parseResults, parseTimetable, studentIdPattern } from './academicData.js'
+import { parseAttendance, parseExaminations, parseResults, parseTeacherAllocations, parseTimetable, studentIdPattern } from './academicData.js'
 import { parseChildAssignments, parseLeave, parseLeaveHistory, parseProgress, validateLeaveFields } from './childLearningData.js'
 import { parseChildInvoices, parseParentPayments, parsePaymentReceipt } from './financeData.js'
 
@@ -57,6 +58,14 @@ export function getChildResults(studentId, signal) {
   return getChildAcademic(studentId, signal, 'results', parseResults)
 }
 
+export function getChildExams(studentId, signal) {
+  return getChildAcademic(studentId, signal, 'exams', parseExaminations)
+}
+
+export function getChildTeachers(studentId, signal) {
+  return getChildAcademic(studentId, signal, 'teachers', parseTeacherAllocations)
+}
+
 function requireFinanceId(id) {
   if (typeof id !== 'string' || !studentIdPattern.test(id)) throw new ApiError('INVALID')
 }
@@ -102,4 +111,15 @@ export async function submitChildLeave(studentId, parentId, fields, signal) {
   if (leave.status !== 'pending' || leave.fromDate !== body.fromDate ||
     leave.toDate !== body.toDate || leave.reason !== body.reason) throw new ApiError('INVALID_RESPONSE')
   return leave
+}
+
+export async function createParentPaymentOrder(invoiceId, amountPaise, signal) {
+  requireFinanceId(invoiceId)
+  const { data } = await apiClient.post('/payments/orders', { invoiceId }, { signal })
+  return parseCheckoutOrder(data, amountPaise)
+}
+
+export async function verifyParentPayment(paymentId, proof, signal) {
+  const { data } = await apiClient.post('/payments/verify', proof, { signal })
+  return parseCheckoutVerification(data, paymentId)
 }

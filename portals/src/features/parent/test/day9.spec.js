@@ -35,7 +35,8 @@ async function open(page, label, email = parentEmails.primary, studentId = child
   await page.goto('/login')
   await logIn(page, email, mockPassword)
   await expect(selector(page)).toHaveValue(studentId)
-  await page.getByRole('link', { name: label, exact: true }).click()
+  await page.getByRole('navigation', { name: 'Parent navigation', exact: true })
+    .getByRole('link', { name: label, exact: true }).click()
 }
 
 async function fillLeave(page) {

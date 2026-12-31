@@ -64,7 +64,7 @@ export function parseChildInvoices(response, studentId) {
       !isDueDate(dueDate) || typeof paid !== 'boolean' || !optional(row.applicationId, isId)) {
       throw new ApiError('INVALID_RESPONSE')
     }
-    return { id: _id, head, amountPaise, dueDate, paid, archived }
+    return { id: _id, head, amountPaise, dueDate, paid, archived, ...(row.applicationId && { applicationId: row.applicationId }) }
   })
   return { invoices, totals: invoiceTotals(invoices) }
 }

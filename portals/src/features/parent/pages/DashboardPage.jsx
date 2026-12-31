@@ -3,12 +3,21 @@ import { useSelector } from 'react-redux'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
-import { DashboardCard } from '../../../shared/components/ui/DashboardCard.jsx'
+import { DashboardCard, RoutePills } from '../../../shared/components/ui/index.js'
+import { ChildContext } from '../components/ChildContext.jsx'
+import { formatInr } from '../financeData.js'
 import ChildSelector from '../components/ChildSelector.jsx'
 import { useChildDashboard } from '../hooks/useChildDashboard.js'
 import { useLinkedChildren } from '../hooks/useLinkedChildren.js'
 
-const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })
+const quickLinks = [
+  { to: '/parent/attendance', label: 'Attendance' },
+  { to: '/parent/timetable', label: 'Timetable' },
+  { to: '/parent/results', label: 'Results' },
+  { to: '/parent/assignments', label: 'Assignments' },
+  { to: '/parent/fees', label: 'Fees' },
+  { to: '/parent/leaves', label: 'Leave Requests' },
+]
 
 function LatestResult({ result }) {
   return (
@@ -36,13 +45,11 @@ function LatestResult({ result }) {
   )
 }
 
-function DashboardDetails({ data }) {
+function DashboardDetails({ data, child }) {
   return (
     <div className="space-y-5">
-      <div className="space-y-1 break-words">
-        <h2 className="text-2xl font-semibold text-royal-midnight">{data.name}</h2>
-        <p className="text-accessible-muted">Section: {data.section} · Roll number: {data.rollNo}</p>
-      </div>
+      <ChildContext child={child} title={data.name} academic={data} />
+      <RoutePills label="Child dashboard quick actions" links={quickLinks} />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <DashboardCard
           title="Attendance"
@@ -59,7 +66,7 @@ function DashboardDetails({ data }) {
           title="Unpaid invoice total"
           description="Includes archived unpaid invoices. See Fees and Payments for active outstanding dues."
           icon={<Wallet className="size-5" />}
-          value={currency.format(data.duePaise / 100)}
+          value={formatInr(data.duePaise)}
         />
       </div>
       <LatestResult result={data.latestResult} />
@@ -99,7 +106,7 @@ export default function DashboardPage() {
               <ErrorState title="Unable to load child dashboard" message={dashboard.error.message} onRetry={dashboard.retry} />
             )
           )}
-          {dashboard.status === 'success' && <DashboardDetails data={dashboard.data} />}
+          {dashboard.status === 'success' && <DashboardDetails data={dashboard.data} child={dashboard.child} />}
         </div>
       )}
     </section>

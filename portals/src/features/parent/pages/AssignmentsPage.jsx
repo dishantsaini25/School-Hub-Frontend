@@ -1,5 +1,6 @@
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { getChildAssignments } from '../api.js'
+import StatusLabel from '../components/StatusLabel.jsx'
 import ChildAcademicPage from '../components/ChildAcademicPage.jsx'
 
 function Assignments({ rows }) {
@@ -14,7 +15,9 @@ function Assignments({ rows }) {
           <dl className="grid gap-2 sm:grid-cols-2">
             <div><dt className="text-sm text-accessible-muted">Due date</dt><dd>{dueDate}</dd></div>
             <div><dt className="text-sm text-accessible-muted">Submission</dt>
-              <dd>{submission ? submission.isLate ? 'Submitted late' : 'Submitted' : 'Not submitted'}</dd>
+              <dd><StatusLabel tone={submission ? submission.isLate ? 'warning' : 'positive' : 'neutral'}>
+                {submission ? submission.isLate ? 'Submitted late' : 'Submitted' : 'Not submitted'}
+              </StatusLabel></dd>
             </div>
             <div><dt className="text-sm text-accessible-muted">Maximum marks</dt><dd>{maxMarks}</dd></div>
             {submission && (

@@ -2,6 +2,7 @@ import { child, childNames, parentEmails, publishedResult } from '../../../../e2
 import { expect, mockPassword, test } from '../../../../e2e/fixtures/mock-api.js'
 import { signOut, apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/portal.js'
 
+const parentNav = (page) => page.getByRole('navigation', { name: 'Parent navigation', exact: true })
 const selector = (page) => page.getByRole('combobox', { name: 'Select child' })
 const endpointPattern = /^\/parent\/children\/([a-f0-9]{24})\/(attendance|timetable|results)$/
 const noAttendance = { days: 0, percentage: null, records: [] }
@@ -58,7 +59,7 @@ test('My Children preserves selection across academic pages and presents absence
   })
 
   await signIn(page)
-  await page.getByRole('link', { name: 'My Children' }).click()
+  await parentNav(page).getByRole('link', { name: 'My Children' }).click()
   await expect(page.getByRole('heading', { name: childNames[child.a] })).toBeVisible()
   await expect(page.getByRole('heading', { name: childNames[child.b] })).toBeVisible()
   await selector(page).selectOption(child.b)
@@ -66,10 +67,10 @@ test('My Children preserves selection across academic pages and presents absence
   await academic.getByRole('link', { name: 'Attendance' }).click()
   await expect(selector(page)).toHaveValue(child.b)
   await expect(page.getByText('Unavailable', { exact: true })).toBeVisible()
-  await page.getByRole('link', { name: 'Timetable', exact: true }).click()
+  await parentNav(page).getByRole('link', { name: 'Timetable', exact: true }).click()
   await expect(page.getByText('Period 1 · Subject unavailable')).toBeVisible()
   await expect(page.getByText('Teacher unavailable · Room A', { exact: true })).toBeVisible()
-  await page.getByRole('link', { name: 'Results', exact: true }).click()
+  await parentNav(page).getByRole('link', { name: 'Results', exact: true }).click()
   await expect(page.getByRole('row', { name: /Absent exam/ })).toContainText('Absent · max 50')
   await expect(page.getByRole('row', { name: /Earned zero/ })).toContainText('0 / 50')
 })
@@ -97,7 +98,7 @@ test('attendance filters and pages locally and refreshes links after child acces
 
   await signIn(page)
   await expect(selector(page)).toHaveValue(child.a)
-  await page.getByRole('link', { name: 'Attendance', exact: true }).click()
+  await parentNav(page).getByRole('link', { name: 'Attendance', exact: true }).click()
   await expect(page.getByRole('row', { name: /2028-02-01/ })).toBeVisible()
 
   // StrictMode can replay the initial read effect. Its cleanup aborts the obsolete request.
@@ -184,7 +185,7 @@ test('rapid academic A to B to A cancels obsolete reads and ignores their late r
   try {
     await signIn(page)
     await selector(page).selectOption(child.b)
-    await page.getByRole('link', { name: 'Results', exact: true }).click()
+    await parentNav(page).getByRole('link', { name: 'Results', exact: true }).click()
     await expect(page.getByRole('row', { name: /Initial B/ })).toBeVisible()
 
     stage = 'hold A'
@@ -226,7 +227,7 @@ test('academic errors retry independently and distinguish no enrollment from an 
   })
   await signIn(page)
   await expect(selector(page)).toHaveValue(child.a)
-  await page.getByRole('link', { name: 'Results', exact: true }).click()
+  await parentNav(page).getByRole('link', { name: 'Results', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Unable to load results' })).toBeVisible()
   reply = { status: 404, code: 'NOT_FOUND' }
   await page.getByRole('button', { name: 'Try again' }).click()
@@ -249,7 +250,7 @@ test('sign-out during an academic read cannot carry old results into another par
 
   try {
     await signIn(page)
-    await page.getByRole('link', { name: 'Results', exact: true }).click()
+    await parentNav(page).getByRole('link', { name: 'Results', exact: true }).click()
     await expect(page.getByRole('row', { name: /Initial A/ })).toBeVisible()
     await selector(page).selectOption(child.b)
     await oldB.started
@@ -257,7 +258,7 @@ test('sign-out during an academic read cannot carry old results into another par
     await signOut(page)
     expect((await canceled).failure()?.errorText).toBe('net::ERR_ABORTED')
     await signIn(page, parentEmails.other)
-    await page.getByRole('link', { name: 'Results', exact: true }).click()
+    await parentNav(page).getByRole('link', { name: 'Results', exact: true }).click()
     await expect(selector(page)).toHaveValue(child.unrelated)
     await expect(page.getByRole('row', { name: /Other parent’s result/ })).toBeVisible()
     oldB.release()

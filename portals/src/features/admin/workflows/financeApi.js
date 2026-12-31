@@ -57,13 +57,38 @@ export async function archiveFeeLabels(record, signal) {
   }
 }
 
-export async function invoiceReferences(signal) {
-  const [fees, students] = await Promise.all([
-    allPages(feePath, feeRecord, { status: 'active' }, signal),
-    collectFinancePages((page, limit) => listAccounts('students', { status: 'active', page, limit, signal })),
-  ])
-  if (fees.some((row) => row.archived) || students.some((row) => row.archived || row.role !== 'student')) invalidResponse()
-  return { fees, students }
+export async function academicLabels(rows, signal) {
+  async function labels(kind, field) {
+    const ids = [...new Set(rows.map((row) => row[field]).filter(isFinanceId))]
+    const names = await Promise.all(ids.map(async (id) => {
+      const { rows } = await listMasterRecords(kind, { id, limit: 1, status: 'all', signal })
+      return rows.find((row) => row._id === id)?.name
+    }).map((lookup) => lookup.catch(() => undefined)))
+    return new Map(ids.map((id, index) => [id, names[index]]))
+  }
+  const [sessionId, classId] = await Promise.all([labels('sessions', 'sessionId'), labels('classes', 'classId')])
+  return { sessionId, classId }
+}
+
+export function searchInvoiceStudents(q, page, signal) {
+  return listAccounts('students', { q, page, status: 'active', sort: 'nameAsc', signal })
+}
+
+export async function searchInvoiceFees(q, page, signal) {
+  const limit = 25
+  const result = await getPage(feePath, feeRecord, { q: q || undefined, page, limit, status: 'active', sort: 'headAsc' }, signal)
+  if (result.pagination.page !== page || result.pagination.limit !== limit ||
+    result.rows.some((row) => row.archived) || new Set(result.rows.map((row) => row._id)).size !== result.rows.length) {
+    invalidResponse()
+  }
+  return result
+}
+
+export async function readInvoiceFee(id, signal) {
+  const { data } = await apiClient.get(feePath + '/' + id, { signal })
+  const fee = feeRecord(data)
+  if (fee._id !== id || fee.archived) invalidResponse()
+  return fee
 }
 
 export async function eligibleEnrollment(studentId, fee, signal) {
