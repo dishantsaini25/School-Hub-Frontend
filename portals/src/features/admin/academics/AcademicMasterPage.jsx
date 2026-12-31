@@ -92,14 +92,16 @@ function AcademicMasterContent({ kind, owner }) {
     return () => { current = false; controller.abort() }
   }, [kind, page, attempt, query])
 
+  const searchQuery = search.trim() || undefined
+  const appliedSearch = query.q
   useEffect(() => {
+    if (searchQuery === appliedSearch) return
     const timer = globalThis.setTimeout(() => {
-      const q = search.trim()
-      setQuery((current) => current.q === (q || undefined) ? current : { ...current, q: q || undefined })
+      setQuery((current) => ({ ...current, q: searchQuery }))
       setPage(1)
     }, 250)
     return () => globalThis.clearTimeout(timer)
-  }, [search])
+  }, [searchQuery, appliedSearch])
 
   const references = result.references ?? {}
   const classOptions = useMemo(() => (references.classes ?? []).map((row) => ({ value: row._id, label: row.name })), [references.classes])

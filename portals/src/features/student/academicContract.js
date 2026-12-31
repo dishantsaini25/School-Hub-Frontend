@@ -27,6 +27,26 @@ function activeRows(data, parse) {
   })
 }
 
+export function parseAcademicSessions(data, requestedPage, requestedLimit) {
+  if (!isRecord(data)) invalid()
+  const { currentSessionId, pagination } = data
+  if (currentSessionId !== null && !isId(currentSessionId)) invalid()
+  if (!isRecord(pagination)) invalid()
+  const { page, limit, total, totalPages } = pagination
+  if (page !== requestedPage || limit !== requestedLimit || !integer(page, 1, 10000) ||
+      !integer(limit, 1, 50) || !integer(total, 0, Number.MAX_SAFE_INTEGER) ||
+      totalPages !== Math.ceil(total / limit) || (total === 0 && currentSessionId !== null)) invalid()
+
+  const sessions = activeRows(data.sessions, ({ _id, name, startDate, endDate, isCurrent }) => {
+    if (!isText(name) || !isDate(startDate) || !isDate(endDate) || startDate >= endDate ||
+        isCurrent !== (_id === currentSessionId)) invalid()
+    return { _id, name, startDate, endDate, isCurrent }
+  })
+  if (sessions.length !== Math.min(limit, Math.max(0, total - (page - 1) * limit)) ||
+      (totalPages === 1 && page === 1 && currentSessionId && !sessions.some(({ isCurrent }) => isCurrent))) invalid()
+  return { currentSessionId, sessions, pagination: { page, limit, total, totalPages } }
+}
+
 export function attendanceSummary(records) {
   const daily = records.filter(({ period }) => period === 0)
   const attended = daily.filter(({ status }) => status === 'present' || status === 'late').length

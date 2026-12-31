@@ -189,12 +189,12 @@ export default function AcademicsPage({ kind }) {
 }
 
 function AcademicSessionPage({ kind, studentId }) {
-  const [sessionId, setSessionId] = useState('')
   return (
     <div className="min-w-0 max-w-7xl space-y-4">
       <h1 className="text-2xl font-semibold sm:text-3xl">{views[kind].title}</h1>
-      <SessionFilter sessionId={sessionId} onChange={setSessionId} />
-      <AcademicRead key={sessionId} studentId={studentId} kind={kind} sessionId={sessionId} />
+      <SessionFilter studentId={studentId}>
+        {(sessionId) => <AcademicRead key={sessionId} studentId={studentId} kind={kind} sessionId={sessionId} />}
+      </SessionFilter>
     </div>
   )
 }

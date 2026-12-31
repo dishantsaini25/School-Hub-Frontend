@@ -6,12 +6,23 @@ const endpoint = '/student/dashboard'
 const mountResponse = { untilCleared: true }
 
 async function academicRead(page, path, reply) {
-  await page.route(apiBase + path, (route) => {
+  await page.route((url) => url.href === apiBase + path, (route) => {
     const headers = { 'Access-Control-Allow-Origin': portalOrigin, 'Access-Control-Allow-Headers': 'Authorization' }
-    return route.request().method() === 'OPTIONS'
-      ? route.fulfill({ status: 204, headers })
-      : route.fulfill({ status: reply.status, json: reply.body, headers })
+    const request = route.request()
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    expect(request.method()).toBe('GET')
+    expect(request.headers().authorization).toMatch(/^Bearer /)
+    return route.fulfill({ status: reply.status, json: reply.body, headers })
   })
+}
+
+function mockCurrentSession(page) {
+  const currentSessionId = 'a'.repeat(24)
+  return academicRead(page, '/student/academic-sessions?page=1&limit=25', mockSuccess({
+    currentSessionId,
+    sessions: [{ _id: currentSessionId, name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: true }],
+    pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+  }))
 }
 
 function assertSingleMount(mock) {
@@ -118,6 +129,7 @@ test('rejects inconsistent published marks and renders the corrected dashboard r
 })
 
 test('cancels an obsolete dashboard read when navigating away and back', async ({ page, mock }) => {
+  await mockCurrentSession(page)
   await academicRead(page, '/student/attendance', mockFailure(404, 'NOT_FOUND'))
   const first = mock.nextRead(endpoint, mockSuccess({ ...studentDashboard, name: 'Obsolete student' }), { pause: true, ...mountResponse })
   await signIn(page)
@@ -171,7 +183,10 @@ test('clears a loaded student dashboard across sign-out and a new session', asyn
 
 for (const [width, columns] of [[375, 1], [820, 2], [1440, 4]]) {
   test('lays out the student dashboard at ' + width + 'px', async ({ page, mock }) => {
-    if (width === 375) await academicRead(page, '/student/exams', mockSuccess([]))
+    if (width === 375) {
+      await mockCurrentSession(page)
+      await academicRead(page, '/student/exams', mockSuccess([]))
+    }
     await page.setViewportSize({ width, height: 900 })
     await signIn(page)
     await expect(card(page, 'Section')).toBeVisible()
@@ -186,6 +201,7 @@ for (const [width, columns] of [[375, 1], [820, 2], [1440, 4]]) {
       await menu.getByRole('link', { name: 'Examinations' }).click()
       await expect(menu).toBeHidden()
       await expect(page.getByRole('heading', { name: 'Examinations', exact: true })).toBeVisible()
+      await expect(page.getByRole('combobox', { name: 'Academic session' })).toBeEnabled()
       expect(mock.count(endpoint)).toBe(reads)
     }
   })
