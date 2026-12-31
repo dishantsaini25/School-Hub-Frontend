@@ -39,20 +39,20 @@ const columns = [
 ]
 
 function InvoiceDetails({ invoice, close, context, adapter, onPaid }) {
-  const [confirmedPaid, setConfirmedPaid] = useState(false)
   return (
     <Modal open title="Invoice details" onClose={close}>
       <dl className="grid grid-cols-2 gap-3 break-words">
         {columns.map(({ key, header, render }) => (
           <div key={key}>
-            <dt className="text-sm text-accessible-muted">{header}</dt>
-            <dd className="font-semibold">{key === 'paid' && confirmedPaid ? 'Paid' : render ? render(invoice) : invoice[key]}</dd>
+            <dt className="text-sm text-accessible-muted">{key === 'paid' ? 'Recorded invoice status' : header}</dt>
+            <dd className="font-semibold">{render ? render(invoice) : invoice[key]}</dd>
           </div>
         ))}
       </dl>
-      {!invoice.archived && !invoice.applicationId && <InvoiceCheckout key={invoice.id + ':' + invoice.amountPaise}
-        invoice={invoice} context={context} adapter={adapter}
-        onPaid={() => { setConfirmedPaid(true); onPaid() }} />}
+      {!invoice.archived && !invoice.applicationId
+        ? <InvoiceCheckout key={invoice.id + ':' + invoice.amountPaise}
+          invoice={invoice} context={context} adapter={adapter} onPaid={onPaid} />
+        : invoice.paid && <p role="status">Payment confirmation is unavailable for this invoice.</p>}
     </Modal>
   )
 }

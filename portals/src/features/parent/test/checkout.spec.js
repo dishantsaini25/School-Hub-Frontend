@@ -40,6 +40,9 @@ async function setup(page, mock, options = {}) {
         const override = await state.beforeStatus?.()
         if (request.failure()) return
         if (override) return success(override)
+        if (state.statusError === 'network') return route.abort('failed')
+        if (state.statusError === 409) return error(409, 'CONFLICT')
+        if (state.statusError === 404) return error(404, 'NOT_FOUND')
         if (state.statusError) return error(500, 'INTERNAL')
         const current = state.invoice.paid ? 'paid' : state.checkoutState
         return success({ invoiceId, amountPaise: state.invoice.amountPaise, currency: 'INR',
@@ -85,6 +88,8 @@ async function start(dialog) {
 }
 
 const mutations = (state) => state.calls.filter(({ method }) => method === 'POST')
+const statusReads = (state) => state.calls.filter(({ path }) => path === statusPath)
+const recordedStatus = (dialog) => dialog.getByText('Recorded invoice status', { exact: true }).locator('..').locator('dd')
 
 test('production checkout is unavailable and cannot create a payment order', async ({ page, mock }) => {
   const { state } = await setup(page, mock, { production: true })
@@ -103,6 +108,61 @@ for (const restriction of ['paid', 'archived', 'applicationId']) {
     expect(mutations(state)).toHaveLength(0)
   })
 }
+
+for (const [condition, options] of [
+  ['a conflict', { statusError: 409 }],
+  ['an opaque refusal', { statusError: 404 }],
+  ['a server error', { statusError: 500 }],
+  ['a dropped connection', { statusError: 'network' }],
+  ['a non-paid backend state', { statusPatch: { state: 'created' } }],
+  ['a mismatched paid response', { statusPatch: { amountPaise: invoice.amountPaise + 1 } }],
+]) {
+  test('a recorded paid invoice stays unconfirmed after ' + condition, async ({ page, mock }) => {
+    const { state } = await setup(page, mock, { invoice: { ...invoice, paid: true }, ...options })
+    const dialog = await detail(page)
+    await expect(recordedStatus(dialog)).toHaveText('Paid')
+    await expect(dialog.getByRole('status').filter({ hasText: /This payment could not be confirmed/ })).toBeVisible()
+    await expect(dialog.getByText('Payment confirmed paid.', { exact: true })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'View confirmed receipt' })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Start checkout' })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Check payment status' })).toBeEnabled()
+    expect(statusReads(state)).toHaveLength(1)
+    expect(mutations(state)).toHaveLength(0)
+  })
+}
+
+test('a recorded paid invoice waits for matching confirmation and still requires receipt authorization', async ({ page, mock }) => {
+  const arrived = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const { state } = await setup(page, mock, {
+    invoice: { ...invoice, paid: true },
+    denyReceipt: true,
+    beforeStatus() { arrived.resolve(); return release.promise },
+  })
+  try {
+    await expect(page.getByRole('button', { name: 'View invoice for Tuition' })).toBeVisible()
+    expect(statusReads(state)).toHaveLength(0)
+    const dialog = await detail(page)
+    await arrived.promise
+    await expect(recordedStatus(dialog)).toHaveText('Paid')
+    await expect(dialog.getByRole('status').filter({ hasText: 'Checking payment status…' })).toBeVisible()
+    await expect(dialog.getByText('Payment confirmed paid.', { exact: true })).toHaveCount(0)
+    const receipt = dialog.getByRole('button', { name: 'View confirmed receipt' })
+    await expect(receipt).toHaveCount(0)
+    release.resolve()
+    await expect(dialog.getByText('Payment confirmed paid.', { exact: true })).toBeVisible()
+    await expect(receipt).toBeVisible()
+    await receipt.click()
+    await expect(dialog.getByText(/Receipt unavailable/)).toBeVisible()
+    await expect(dialog.getByText('Payment confirmed paid.', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('Test-mode receipt')).toHaveCount(0)
+    expect(statusReads(state)).toHaveLength(1)
+    expect(state.calls.filter(({ path }) => path.endsWith('/receipt')).map(({ path }) => path)).toEqual([
+      '/payments/' + paymentId + '/receipt',
+    ])
+    expect(mutations(state)).toHaveLength(0)
+  } finally { release.resolve() }
+})
 
 for (const checkoutState of ['creating', 'created']) {
   test('authoritative ' + checkoutState + ' blocks checkout on first view and reload without a local marker', async ({ page, mock }) => {
@@ -206,7 +266,7 @@ test('exact paise, duplicate lock, authoritative paid verification, authorized r
     await expect(dialog.getByRole('button', { name: 'View confirmed receipt' })).toHaveCount(0)
     release.resolve()
     await expect(dialog.getByText('Payment confirmed paid.')).toBeVisible()
-    await expect(dialog.getByText('Paid', { exact: true })).toBeVisible()
+    await expect(recordedStatus(dialog)).toHaveText('Unpaid')
     expect(mutations(state).map(({ path, body }) => ({ path, body }))).toEqual([
       { path: '/payments/orders', body: { invoiceId } }, { path: '/payments/verify', body: proof },
     ])
@@ -218,7 +278,7 @@ test('exact paise, duplicate lock, authoritative paid verification, authorized r
     await dialog.getByRole('button', { name: 'View confirmed receipt' }).click()
     await expect(dialog.getByText(/TEST-.*₹3,500.01/)).toBeVisible()
     await dialog.getByRole('button', { name: 'Close dialog' }).click()
-    await expect(page.getByRole('row', { name: /Tuition/ })).toContainText('Paid')
+    await expect(page.getByRole('row', { name: /Tuition/ }).getByRole('cell', { name: 'Paid', exact: true })).toBeVisible()
     await expect(page.getByRole('combobox', { name: 'Sort invoices' })).toHaveValue('due-desc')
     await expect(page.getByRole('table', { name: 'Payment history' })).toContainText('Paid')
   } finally { release.resolve() }

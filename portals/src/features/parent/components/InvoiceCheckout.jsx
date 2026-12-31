@@ -59,12 +59,11 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
 
   function paid(id) {
     setPaymentId(id)
-    setMessage('Payment confirmed paid.')
     try {
       clearCheckoutRecovery(owner, invoice.id)
       setEvidence(null)
     } catch {
-      setMessage('Payment confirmed paid. Local review could not be cleared.')
+      setMessage('Local payment review could not be cleared.')
     }
     if (!invoice.paid) onPaid()
   }
@@ -165,7 +164,9 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
     } catch {
       if (current(controller)) {
         setStatus(null)
-        setMessage('Payment status is unavailable. Checkout remains blocked until the status can be checked.')
+        setMessage(invoice.paid
+          ? 'Payment status is unavailable. This payment could not be confirmed.'
+          : 'Payment status is unavailable. Checkout remains blocked until the status can be checked.')
       }
     } finally { finish(controller) }
   }
@@ -194,8 +195,11 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
   const available = checkoutAvailable(adapter)
   const needsReview = evidence || reservationSeen
   const canStart = !paymentId && !needsReview && status === 'none' && available && eligibleInvoice(invoice)
+  const checkingRecordedPayment = invoice.paid && !paymentId && !message
   return <div className="space-y-3 border-t border-silver-linen pt-4">
-    {busy && <p role="status">{busy}</p>}
+    <h3 className="font-semibold">Payment confirmation</h3>
+    {(busy || checkingRecordedPayment) && <p role="status">{busy || 'Checking payment status…'}</p>}
+    {paymentId && <p role="status">Payment confirmed paid.</p>}
     {message && <p role="status">{message}</p>}
     {receipt && <div className="break-words">
       <h3 className="font-semibold">Test-mode receipt</h3>
