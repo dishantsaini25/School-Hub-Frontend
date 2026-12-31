@@ -37,8 +37,8 @@ async function mockApi(page, endpoints, user = student) {
         attendancePercent: 50, assignments: 0, latestResult: null }),
       '/teacher/dashboard': ok({ allocations: 0, assignments: 0, pendingLeaves: 0 }),
     }
-    const handler = endpoints[path]
-    const response = typeof handler === 'function' ? await handler() : handler ?? standard[path]
+    const handler = endpoints[path] ?? endpoints[path.split('?')[0]]
+    const response = typeof handler === 'function' ? await handler(path) : handler ?? standard[path]
     if (response) {
       if (signedIn && (path === '/auth/login' || path === '/auth/refresh')) {
         headers['Set-Cookie'] = 'school=synthetic-session; Path=/api/v1/auth; HttpOnly; SameSite=Strict'
@@ -177,18 +177,61 @@ test('non-student roles are denied before any student academic read', async ({ p
   const calls = await mockApi(page, {}, { ...student, role: 'teacher' })
   await signIn(page)
   await expect(page).toHaveURL(/\/teacher\/dashboard/)
-  await page.goto('/student/results')
-  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  for (const route of ['/student/results', '/student/resources']) {
+    await page.goto(route)
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+  }
   expect(calls.filter((path) => path.startsWith('/student/'))).toEqual([])
 })
 
 test('signed-out visitors are redirected before any student academic read', async ({ page }) => {
   const calls = await mockApi(page, {})
-  for (const pageName of ['attendance', 'timetable', 'examinations', 'results', 'teachers']) {
+  for (const pageName of ['attendance', 'timetable', 'examinations', 'results', 'teachers', 'resources']) {
     await page.goto(`/student/${pageName}`)
     await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
   }
   expect(calls.filter((path) => path.startsWith('/student/'))).toEqual([])
+})
+
+test('resources show only safe links and discard late historical responses', async ({ page }) => {
+  const sectionId = id(31)
+  const teacherId = id(32)
+  const subjectId = id(33)
+  const sessionId = id(34)
+  const row = { _id: id(35), title: 'Science worksheet', description: 'Practice questions', sectionId, teacherId, subjectId }
+  const delayed = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const calls = await mockApi(page, {
+    '/student/resources': (path) => {
+      if (path.endsWith(sessionId)) { started.resolve(); return delayed.promise }
+      return ok([{ ...row, url: 'https://example.test/worksheet' },
+        { ...row, _id: id(36), title: 'Unsafe resource', url: 'javascript:alert(1)' }])
+    },
+    '/student/teachers': ok([{ _id: id(37), sectionId,
+      teacherId: { _id: teacherId, name: 'Teacher' }, subjectId: { _id: subjectId, name: 'Science' } }]),
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Resources', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Open Science worksheet (new tab)' })).toHaveAttribute('href', 'https://example.test/worksheet')
+  await expect(page.getByRole('link', { name: /Open Unsafe resource/ })).toHaveCount(0)
+  await expect(page.getByText('Science', { exact: true }).first()).toBeVisible()
+  for (const width of [320, 375, 768, 1440]) {
+    await page.setViewportSize({ width, height: 850 })
+    expect(await page.locator('html').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+  await page.getByLabel('Academic session', { exact: true }).selectOption('historical')
+  await page.getByLabel('Session ID').fill(sessionId)
+  try {
+    await page.getByRole('button', { name: 'Load session' }).click()
+    await started.promise
+    await expect(page.getByRole('heading', { name: row.title })).toHaveCount(0)
+    await page.getByLabel('Academic session', { exact: true }).selectOption('current')
+    await expect(page.getByRole('heading', { name: row.title })).toBeVisible()
+  } finally {
+    delayed.resolve(ok([{ ...row, title: 'Historical worksheet' }]))
+  }
+  await expect(page.getByRole('heading', { name: 'Historical worksheet' })).toHaveCount(0)
+  expect(calls).toContain(`/student/resources?sessionId=${sessionId}`)
 })
 
 test('student directory handles loading, missing enrollment, empty and populated results', async ({ page }) => {

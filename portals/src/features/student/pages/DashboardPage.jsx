@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { DashboardCard } from '../../../shared/components/ui/DashboardCard.jsx'
+import { DashboardCard, RoutePills } from '../../../shared/components/ui/index.js'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { getStudentDashboard } from '../api.js'
 import { readStudentDashboard } from '../dashboardRequest.js'
+
+const quickLinks = [
+  { to: '/student/attendance', label: 'Review daily records' },
+  { to: '/student/timetable', label: 'View weekly schedule' },
+  { to: '/student/results', label: 'See published marks' },
+  { to: '/student/resources', label: 'Browse learning materials' },
+]
 
 export default function DashboardPage() {
   const [result, setResult] = useState({ status: 'loading', dashboard: null, error: null })
@@ -43,9 +50,9 @@ export default function DashboardPage() {
   const latestResult = dashboard?.latestResult
 
   return (
-    <section className="min-w-0 space-y-6">
+    <section className="min-w-0 max-w-7xl space-y-6">
       <header>
-        <h1 className="text-3xl font-semibold">Student dashboard</h1>
+        <h1 className="text-2xl font-semibold sm:text-3xl">Student dashboard</h1>
         <p className="mt-2 text-accessible-muted">
           {dashboard ? `Welcome, ${dashboard.name}.` : 'Welcome.'}
         </p>
@@ -55,6 +62,7 @@ export default function DashboardPage() {
       {result.status === 'error' && <ErrorState message={result.error.message} onRetry={reload} />}
       {result.status === 'success' && (
         <>
+          <RoutePills label="Academic shortcuts" links={quickLinks} />
           <div className="grid min-w-0 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <DashboardCard title="Section" value={dashboard.section} />
             <DashboardCard title="Roll number" value={dashboard.rollNo} />
@@ -79,7 +87,7 @@ export default function DashboardPage() {
                 {latestResult.isAbsent
                   ? <span>Absent</span>
                   : `${latestResult.marksObtained}/${latestResult.maxMarks} · ${latestResult.percentage}%`}
-                {` · Grade ${latestResult.grade}`}
+                {!latestResult.isAbsent && ` · Grade ${latestResult.grade}`}
               </p>
             </article>
           ) : (

@@ -13,14 +13,15 @@ const originalSession = {
   _id: ids.session, name: '2026–2027', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: true,
 }
 const originalClass = { _id: ids.class, name: 'Grade 7' }
-const teacher = { _id: ids.teacher, name: 'Teacher One', role: 'teacher' }
+const teacher = { _id: ids.teacher, name: 'Teacher One', role: 'teacher', email: 'teacher@school.test',
+  archived: false, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }
 
 async function installAcademicApi(page, { sessions = [originalSession], classes = [originalClass], sections = [], subjects = [] } = {}) {
   const data = Object.fromEntries(Object.entries({ sessions, classes, sections, subjects })
     .map(([kind, rows]) => [kind, rows.map((row) => ({ archived: false, ...row }))]))
   const counters = { sessions: 10, classes: 20, sections: 30, subjects: 40 }
   const calls = []
-  const academicPath = /^\/api\/v1\/admin\/(?:(?:sessions|classes|sections|subjects)(?:\/[a-f0-9]{24}(?:\/restore)?)?|teachers)$/
+  const academicPath = /^\/api\/v1\/admin\/(?:(?:sessions|classes|sections|subjects)(?:\/[a-f0-9]{24}(?:\/restore)?)?|teachers(?:\/[a-f0-9]{24})?)$/
   await page.route((url) => url.href.startsWith(apiBase + '/') && academicPath.test(url.pathname), async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -33,7 +34,8 @@ async function installAcademicApi(page, { sessions = [originalSession], classes 
       success: true, message: 'OK', data: value, ...(pagination ? { pagination } : {}),
     })
     if (request.method() === 'GET' && kind === 'teachers') {
-      return success([teacher], { page: 1, limit: 100, total: 1, totalPages: 1 })
+      const limit = Number(url.searchParams.get('limit') ?? 25)
+      return path[1] ? success(teacher) : success([teacher], { page: 1, limit, total: 1, totalPages: 1 })
     }
     if (!resource || !data[resource]) return respond(404, { success: false, code: 'NOT_FOUND', message: 'Not found' })
     const collection = data[resource]
@@ -187,7 +189,8 @@ test('section and subject forms load authorized options and submit selected depe
   await sectionDialog.getByLabel('Class*').selectOption(ids.class)
   await page.getByLabel('Section name').fill('B')
   await page.getByLabel('Capacity').fill('24')
-  await sectionDialog.getByLabel('Class teacher*').selectOption(ids.teacher)
+  await sectionDialog.getByRole('combobox', { name: 'Class teacher' }).click()
+  await sectionDialog.getByRole('option', { name: /Teacher One/ }).click()
   await sectionDialog.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByRole('row').filter({ hasText: 'Teacher One' })).toBeVisible()
   const sectionPost = api.calls.find(({ method, path }) => method === 'POST' && path.endsWith('/sections'))
@@ -227,7 +230,7 @@ test('failed dependency loading displays retry and recovers', async ({ page, moc
   await signInAs(page, 'admin', mock)
   await installAcademicApi(page)
   let fail = true
-  await page.route(/\/admin\/teachers(?:\?|$)/, (route) => {
+  await page.route(/\/admin\/classes(?:\?|$)/, (route) => {
     if (fail) return route.fulfill({
       status: 500, json: { success: false, code: 'INTERNAL', message: 'Unavailable' },
     })
@@ -239,7 +242,8 @@ test('failed dependency loading displays retry and recovers', async ({ page, moc
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('heading', { name: 'Sections', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Add section' }).click()
-  await expect(page.getByRole('dialog').getByLabel('Class teacher*')).toContainText('Teacher One')
+  await page.getByRole('dialog').getByRole('combobox', { name: 'Class teacher' }).click()
+  await expect(page.getByRole('dialog').getByRole('option', { name: /Teacher One/ })).toBeVisible()
 })
 
 test('synchronous form submissions dispatch only one create', async ({ page, mock }) => {
@@ -283,9 +287,10 @@ test('lost create response requires acknowledgement after closing and reopening'
   await page.getByRole('button', { name: 'Create', exact: true }).click()
   await expect(page.getByText('An active record matches the submitted values.', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: 'Cancel' }).click()
-  await page.getByRole('link', { name: 'Subjects' }).click()
+  const academicNav = page.getByRole('navigation', { name: 'Academic management' })
+  await academicNav.getByRole('link', { name: 'Subjects' }).click()
   await expect(page.getByRole('heading', { name: 'Subjects', exact: true })).toBeVisible()
-  await page.getByRole('link', { name: 'Classes' }).click()
+  await academicNav.getByRole('link', { name: 'Classes' }).click()
   await page.getByRole('button', { name: 'Add class' }).click()
   await page.getByLabel('Class name').fill('Grade 10')
   await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled()
@@ -445,8 +450,8 @@ test('master discovery rejects missing and malformed archival state before showi
   } }))
   await page.goto('/admin/academics/classes')
   await page.getByLabel('Visibility').selectOption('all')
-  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Archive', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Edit for / })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Archive for / })).toBeVisible()
   for (const state of states) {
     archived = state
     const reply = page.waitForResponse((response) => response.url().startsWith(`${apiBase}/admin/classes?`))
@@ -454,11 +459,11 @@ test('master discovery rejects missing and malformed archival state before showi
     else await page.getByRole('button', { name: 'Try again' }).click()
     await reply
     await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
-    await expect(page.getByRole('button', { name: /^(Edit|Archive|Restore)$/ })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /^(Edit|Archive|Restore) for / })).toHaveCount(0)
     await expect(page.getByRole('rowheader', { name: originalClass.name })).toHaveCount(0)
   }
   archived = true
   await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.getByRole('button', { name: 'Restore', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: /^(Edit|Archive)$/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^Restore for / })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(Edit|Archive) for / })).toHaveCount(0)
 })

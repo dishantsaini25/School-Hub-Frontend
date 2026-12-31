@@ -98,3 +98,26 @@ export function parseTeachers(data) {
     id, name, subjects: [...subjects.values()].sort((a, b) => a.localeCompare(b)),
   })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
 }
+
+export function parseResources(data) {
+  return activeRows(data, ({ _id, sectionId, teacherId, subjectId, title, description, url }) => {
+    if (![sectionId, teacherId, subjectId].every(isId) || !isText(title) || !isText(description) ||
+        (url !== undefined && typeof url !== 'string')) invalid()
+    let link = null
+    if (url && URL.canParse(url)) {
+      const parsed = new URL(url)
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) link = parsed.href
+    }
+    return { _id, sectionId, teacherId, subjectId, title, description, link }
+  })
+}
+
+export function resourceSubjects(data) {
+  const names = new Map()
+  activeRows(data, ({ sectionId, teacherId, subjectId }) => {
+    if (!isId(sectionId)) invalid()
+    const name = referenceName(subjectId)
+    if (referenceName(teacherId) && name) names.set(`${sectionId}/${teacherId._id}/${subjectId._id}`, name)
+  })
+  return names
+}

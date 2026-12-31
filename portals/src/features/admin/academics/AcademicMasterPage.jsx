@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useSelector } from 'react-redux'
-import { Archive, Pencil, Plus } from 'lucide-react'
-import { Button } from '../../../shared/components/ui/Button.jsx'
-import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
-import { Input } from '../../../shared/components/ui/Input.jsx'
-import { Modal } from '../../../shared/components/ui/Modal.jsx'
-import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
+import { Archive, Pencil, Plus, RotateCcw } from 'lucide-react'
+import { Button, DataTable, Input, Modal, Pagination, RowActions, Select } from '../../../shared/components/ui/index.js'
 import { isManagementId } from '../cms/api.js'
-import { Select } from '../../../shared/components/ui/Select.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
-import { listAllMasterRecords, listAllTeachers, listMasterRecords, saveMasterRecord, archiveMasterRecord, restoreMasterRecord, masterMutationContext, reconcileMaster } from './api.js'
+import { listAllMasterRecords, listMasterRecords, saveMasterRecord, archiveMasterRecord, restoreMasterRecord, masterMutationContext, reconcileMaster } from './api.js'
+import AccountPicker from './AccountPicker.jsx'
+import { useAcademicAccountNames } from './useAcademicAccountNames.js'
+import AcademicPills from './AcademicPills.jsx'
 import { beginMasterMutation, finishMasterMutation, getMasterMutations, relatedMasterMutations, subscribeMasterMutations, updateMasterMutation } from './mutations.js'
 import { initialMasterValues, validateMasterForm } from './form.js'
 
@@ -39,7 +37,9 @@ function AcademicMasterContent({ kind, owner }) {
   const [query, setQuery] = useState({})
   const [recordId, setRecordId] = useState('')
   const [idError, setIdError] = useState('')
-  const [result, setResult] = useState({ status: 'loading', rows: [], pagination: null, references: {} })
+  const [settled, setResult] = useState(null)
+  const result = settled?.query === query && settled.page === page && settled.attempt === attempt
+    ? settled : { status: 'loading', rows: [], pagination: null, references: {} }
   const [dialog, setDialog] = useState(null)
   const [values, setValues] = useState({})
   const [reason, setReason] = useState('')
@@ -51,6 +51,8 @@ function AcademicMasterContent({ kind, owner }) {
   const [acknowledged, setAcknowledged] = useState([])
   const [checking, setChecking] = useState(false)
   const request = useRef(null)
+  const opener = useRef(null)
+  const addButton = useRef(null)
   const readController = useRef(null)
   const mounted = useRef(false)
   const mutations = useSyncExternalStore(subscribeMasterMutations, () => getMasterMutations(owner))
@@ -67,7 +69,6 @@ function AcademicMasterContent({ kind, owner }) {
     const controller = new AbortController()
     let current = true
     async function load() {
-      setResult({ status: 'loading', rows: [], pagination: null, references: {} })
       try {
         const [list, references] = await Promise.all([
           listMasterRecords(kind, { page, limit, ...query, signal: controller.signal }),
@@ -75,17 +76,16 @@ function AcademicMasterContent({ kind, owner }) {
             ? Promise.all([
               listAllMasterRecords('sessions', controller.signal),
               listAllMasterRecords('classes', controller.signal),
-              listAllTeachers(controller.signal),
-            ]).then(([sessions, classes, teachers]) => ({ sessions, classes, teachers }))
+            ]).then(([sessions, classes]) => ({ sessions, classes }))
             : kind === 'subjects'
               ? listAllMasterRecords('classes', controller.signal).then((classes) => ({ classes }))
               : Promise.resolve({}),
         ])
         if (current && !controller.signal.aborted)
-          setResult({ status: 'ready', rows: list.rows, pagination: list.pagination, references })
+          setResult({ query, page, attempt, status: 'ready', rows: list.rows, pagination: list.pagination, references })
       } catch (error) {
         if (current && !controller.signal.aborted && !ignored(error))
-          setResult({ status: 'error', error, rows: [], pagination: null, references: {} })
+          setResult({ query, page, attempt, status: 'error', error, rows: [], pagination: null, references: {} })
       }
     }
     void load()
@@ -106,7 +106,14 @@ function AcademicMasterContent({ kind, owner }) {
   const sessionOptions = useMemo(() => (references.sessions ?? []).map((row) => ({
     value: row._id, label: `${row.name}${row.isCurrent ? ' · Current' : ''}`,
   })), [references.sessions])
-  const teacherOptions = useMemo(() => (references.teachers ?? []).map((row) => ({ value: row._id, label: row.name })), [references.teachers])
+  const teacherNames = useAcademicAccountNames('teachers', result.rows.map(({ classTeacherId }) => classTeacherId))
+
+  useEffect(() => {
+    if (dialog || !opener.current) return
+    const target = opener.current.isConnected ? opener.current : addButton.current
+    opener.current = null
+    target?.focus()
+  }, [dialog])
 
   function closeDialog() {
     if (saving || checking) return
@@ -117,7 +124,8 @@ function AcademicMasterContent({ kind, owner }) {
     if (getMasterMutations(owner).some((item) => item.kind === kind)) setAttempt((value) => value + 1)
   }
 
-  function openEditor(record = null) {
+  function openEditor(record = null, trigger = null) {
+    opener.current = trigger
     setDialog({ mode: record ? 'edit' : 'create', record })
     setValues(initialMasterValues(kind, record ?? {}))
     setFieldErrors({})
@@ -125,7 +133,8 @@ function AcademicMasterContent({ kind, owner }) {
     setAcknowledged([])
   }
 
-  function openArchive(record) {
+  function openArchive(record, trigger) {
+    opener.current = trigger
     setDialog({ mode: record.archived === true ? 'restore' : 'archive', record })
     setConfirmedTeacher(false)
     setReason('')
@@ -248,7 +257,7 @@ function AcademicMasterContent({ kind, owner }) {
     { key: 'class', header: 'Class', render: (row) => displayReference(result.references.classes ?? [], row.classId) },
     { key: 'session', header: 'Session', render: (row) => displayReference(result.references.sessions ?? [], row.sessionId) },
     { key: 'capacity', header: 'Capacity' },
-    { key: 'teacher', header: 'Class teacher', render: (row) => displayReference(result.references.teachers ?? [], row.classTeacherId) },
+    { key: 'teacher', header: 'Class teacher', render: (row) => teacherNames?.get(row.classTeacherId) ?? 'Teacher unavailable' },
   ] : [
     { key: 'name', header: 'Subject', rowHeader: true },
     { key: 'code', header: 'Code' },
@@ -266,20 +275,21 @@ function AcademicMasterContent({ kind, owner }) {
   const options = (items) => items.map(([value, label]) => ({ value, label }))
   const any = { value: '', label: 'Any' }
   const formTitle = `${editing ? 'Edit' : 'Create'} ${definition.singular}`
-  const dependentUnavailable = kind === 'sections' && (!sessionOptions.length || !classOptions.length || !teacherOptions.length) ||
+  const dependentUnavailable = kind === 'sections' && (!sessionOptions.length || !classOptions.length) ||
     kind === 'subjects' && !classOptions.length
 
   return (
     <section className="min-w-0 space-y-5" aria-labelledby="academic-master-heading">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 id="academic-master-heading" className="text-3xl font-semibold">{definition.title}</h1>
+          <h1 id="academic-master-heading" className="text-2xl font-semibold sm:text-3xl">{definition.title}</h1>
           <p className="mt-2 text-accessible-muted">Manage academic master records.</p>
         </div>
-        <Button onClick={() => openEditor()} leadingIcon={<Plus className="size-4" />}>
+        <Button ref={addButton} onClick={(event) => openEditor(null, event.currentTarget)} leadingIcon={<Plus className="size-4" />}>
           Add {definition.singular}
         </Button>
       </header>
+      <AcademicPills />
       <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
         event.preventDefault()
         const id = recordId.trim()
@@ -294,7 +304,7 @@ function AcademicMasterContent({ kind, owner }) {
         <Button type="submit" variant="outline">Apply ID filter</Button>
       </form>
       {idError && <p role="alert">{idError}</p>}
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid items-start gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-2 xl:grid-cols-3">
         <Input label="Search" value={search} maxLength={180} onChange={(event) => setSearch(event.target.value)} />
         <Select label="Visibility" value={query.status ?? 'active'} options={options([['active', 'Active'], ['archived', 'Archived'], ['all', 'All']])}
           onChange={(event) => filter('status', event.target.value)} />
@@ -306,8 +316,8 @@ function AcademicMasterContent({ kind, owner }) {
         {kind === 'sections' && <>
           <Select label="Filter by session" value={query.sessionId ?? ''} options={[any, ...sessionOptions]}
             onChange={(event) => filter('sessionId', event.target.value)} />
-          <Select label="Filter by teacher" value={query.classTeacherId ?? ''} options={[any, ...teacherOptions]}
-            onChange={(event) => filter('classTeacherId', event.target.value)} />
+          <AccountPicker scope="teachers" label="Filter by teacher" value={query.classTeacherId ?? ''}
+            allowClear onChange={(value) => filter('classTeacherId', value)} />
         </>}
         {kind === 'sessions' && <Select label="Current session" value={query.isCurrent ?? ''}
           options={options([['', 'Any'], ['true', 'Current'], ['false', 'Not current']])}
@@ -328,18 +338,15 @@ function AcademicMasterContent({ kind, owner }) {
             getRowId={(row) => row._id}
             emptyTitle={`No ${definition.title.toLowerCase()} yet`}
             emptyDescription={`Add a ${definition.singular} to begin managing academic records.`}
-            renderActions={(row) => row.archived === true ? (
-              <Button variant="outline" size="sm" onClick={() => openArchive(row)}>Restore</Button>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                <Button variant="outline" size="sm" onClick={() => openEditor(row)} leadingIcon={<Pencil className="size-4" />}>Edit</Button>
-                <Button variant="destructive" size="sm" disabled={kind === 'sessions' && row.isCurrent}
-                  title={kind === 'sessions' && row.isCurrent ? 'The current session cannot be archived.' : undefined}
-                  onClick={() => openArchive(row)} leadingIcon={<Archive className="size-4" />}>Archive</Button>
-              </div>
-            )}
+            renderActions={(row) => <RowActions subject={row.name} primary={row.archived ? [
+              { label: 'Restore', icon: RotateCcw, onAction: (trigger) => openArchive(row, trigger) },
+            ] : [
+              { label: 'Edit', icon: Pencil, onAction: (trigger) => openEditor(row, trigger) },
+              { label: 'Archive', icon: Archive, disabled: kind === 'sessions' && row.isCurrent,
+                onAction: (trigger) => openArchive(row, trigger) },
+            ]} />}
           />
-          <Pagination pagination={result.pagination} onPageChange={setPage} onPageSizeChange={undefined} label={`${definition.title} pages`} />
+          <Pagination pagination={result.pagination} onPageChange={setPage} showPageJump label={`${definition.title} pages`} />
         </>
       )}
 
@@ -382,7 +389,7 @@ function AcademicMasterContent({ kind, owner }) {
                 onChange={(event) => { setReason(event.target.value); setAcknowledged([]) }} autoComplete="off" />
               {needsTeacher && <label className="flex items-start gap-2">
                 <input type="checkbox" checked={confirmedTeacher} onChange={(event) => setConfirmedTeacher(event.target.checked)} />
-                Confirm class teacher {displayReference(references.teachers ?? [], dialog.record.classTeacherId)} ({dialog.record.classTeacherId})
+                Confirm class teacher {teacherNames?.get(dialog.record.classTeacherId) ?? `(${dialog.record.classTeacherId})`}
               </label>}
               </>
             ) : (
@@ -406,8 +413,8 @@ function AcademicMasterContent({ kind, owner }) {
                     placeholder="Choose a class" options={classOptions} onChange={(event) => update('classId', event.target.value)} />
                   <Input label="Section name" required maxLength={180} value={values.name} error={fieldErrors.name} onChange={(event) => update('name', event.target.value)} />
                   <Input label="Capacity" required type="number" min="1" max="100000000" step="1" value={values.capacity} error={fieldErrors.capacity} onChange={(event) => update('capacity', event.target.value)} />
-                  <Select label="Class teacher" required value={values.classTeacherId} error={fieldErrors.classTeacherId}
-                    placeholder="Choose a teacher" options={teacherOptions} onChange={(event) => update('classTeacherId', event.target.value)} />
+                  <AccountPicker scope="teachers" label="Class teacher" value={values.classTeacherId}
+                    error={fieldErrors.classTeacherId} onChange={(value) => update('classTeacherId', value)} />
                 </>}
                 {kind === 'subjects' && <>
                   <Select label="Class" required disabled={editing || !classOptions.length} value={values.classId} error={fieldErrors.classId}

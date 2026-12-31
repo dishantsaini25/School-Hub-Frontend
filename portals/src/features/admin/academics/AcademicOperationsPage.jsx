@@ -1,15 +1,13 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useSelector } from 'react-redux'
-import { Button } from '../../../shared/components/ui/Button.jsx'
-import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
-import { Input } from '../../../shared/components/ui/Input.jsx'
-import { Modal } from '../../../shared/components/ui/Modal.jsx'
-import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
-import { Select } from '../../../shared/components/ui/Select.jsx'
+import { Archive, Pencil, Send } from 'lucide-react'
+import { Button, DataTable, Input, Modal, Pagination, RowActions, Select } from '../../../shared/components/ui/index.js'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { isManagementId } from '../cms/api.js'
-import { loadLinkAccounts } from '../parent-links/api.js'
-import { listAcademicOperations, listAllMasterRecords, listAllTeachers, publishAcademicExam, readExamPublication, writeAcademicOperation } from './api.js'
+import { listAcademicOperations, listAllMasterRecords, publishAcademicExam, readExamPublication, writeAcademicOperation } from './api.js'
+import AccountPicker from './AccountPicker.jsx'
+import { useAcademicAccountNames } from './useAcademicAccountNames.js'
+import AcademicPills from './AcademicPills.jsx'
 import { beginMasterMutation, finishMasterMutation, getMasterMutations, relatedMasterMutations, subscribeMasterMutations, updateMasterMutation } from './mutations.js'
 
 const operations = {
@@ -34,7 +32,8 @@ const orderedOptions = (count) => options(Array.from({ length: count }, (_, i) =
 const baseOptions = { day: orderedOptions(6), period: orderedOptions(8),
   published: options([['true', 'Published'], ['false', 'Unpublished']]) }
 const selectorKinds = { sessionId: 'sessions', sectionId: 'sections', subjectId: 'subjects' }
-const usesReference = (field) => field === 'studentId' || field === 'teacherId' || Object.hasOwn(selectorKinds, field)
+const accountScopes = { studentId: 'students', teacherId: 'teachers' }
+const usesReference = (field) => Object.hasOwn(selectorKinds, field)
 
 export default function AcademicOperationsPage({ kind }) {
   const owner = useSelector((state) => state.auth.user?.id)
@@ -49,7 +48,9 @@ function OperationsContent({ kind, owner }) {
   const [idError, setIdError] = useState('')
   const [page, setPage] = useState(1)
   const [version, setVersion] = useState(0)
-  const [result, setResult] = useState({ status: 'loading', rows: [] })
+  const [settled, setResult] = useState(null)
+  const result = settled?.filters === filters && settled.page === page && settled.version === version
+    ? settled : { status: 'loading', rows: [] }
   const [references, setReferences] = useState(null)
   const [dialog, setDialog] = useState(null)
   const [values, setValues] = useState({})
@@ -58,11 +59,15 @@ function OperationsContent({ kind, owner }) {
   const [busy, setBusy] = useState(false)
   const [acknowledged, setAcknowledged] = useState(false)
   const pending = useRef(false)
+  const opener = useRef(null)
+  const addButton = useRef(null)
   const checkingPublication = useRef(false)
   const mounted = useRef(false)
   const mutations = useSyncExternalStore(subscribeMasterMutations, () => getMasterMutations(owner))
   const currentReferences = references?.version === version ? references : null
   const referenceOptions = currentReferences?.options
+  const studentNames = useAcademicAccountNames('students', result.rows.map(({ studentId }) => studentId))
+  const teacherNames = useAcademicAccountNames('teachers', result.rows.map(({ teacherId }) => teacherId))
   const reload = () => setVersion((current) => current + 1)
 
   useEffect(() => {
@@ -71,21 +76,23 @@ function OperationsContent({ kind, owner }) {
   }, [])
 
   useEffect(() => {
+    if (dialog || !opener.current) return
+    const target = opener.current.isConnected ? opener.current : addButton.current
+    opener.current = null
+    target?.focus()
+  }, [dialog])
+
+  useEffect(() => {
     const controller = new AbortController()
     const fields = [...new Set([...definition.fields, ...definition.filters])].filter(usesReference)
     async function loadReferences() {
       try {
         const entries = await Promise.all(fields.map(async (field) => {
-          if (field === 'studentId') {
-            const accounts = await loadLinkAccounts('students', controller.signal)
-            return [field, options([...accounts].map(([id, row]) => [id, row.name]))]
-          }
-          if (field === 'teacherId') {
-            const teachers = await listAllTeachers(controller.signal)
-            return [field, options(teachers.map(({ _id, name }) => [_id, name]))]
-          }
           const rows = await listAllMasterRecords(selectorKinds[field], controller.signal)
-          return [field, options(rows.map(({ _id, name, code }) => [_id, code ? `${name} (${code})` : name]))]
+          return [field, rows.map(({ _id, name, code, sessionId, classId, isCurrent }) => ({
+            value: _id, label: code ? `${name} (${code})` : isCurrent ? `${name} · Current` : name,
+            sessionId, classId,
+          }))]
         }))
         if (!controller.signal.aborted) setReferences({ version, options: Object.fromEntries(entries) })
       } catch {
@@ -99,12 +106,11 @@ function OperationsContent({ kind, owner }) {
   useEffect(() => {
     const controller = new AbortController()
     const load = async () => {
-      setResult({ status: 'loading', rows: [] })
       try {
         const list = await listAcademicOperations(kind, { page, ...filters }, controller.signal)
-        if (!controller.signal.aborted) setResult({ status: 'ready', ...list })
+        if (!controller.signal.aborted) setResult({ filters, page, version, status: 'ready', ...list })
       } catch (error) {
-        if (!controller.signal.aborted) setResult({ status: 'error', rows: [], error })
+        if (!controller.signal.aborted) setResult({ filters, page, version, status: 'error', rows: [], error })
       }
     }
     void load()
@@ -130,7 +136,8 @@ function OperationsContent({ kind, owner }) {
   const publicationBlocked = related.some((operation) => operation.mode === 'publish' &&
     (!publishing || !operation.canRetryPublication))
 
-  function open(mode, record) {
+  function open(mode, record, trigger) {
+    opener.current = trigger
     setDialog({ mode, record })
     setValues(record ? Object.fromEntries(definition.fields.map((field) => [field, String(record[field] ?? '')])) : {})
     setError('')
@@ -138,7 +145,12 @@ function OperationsContent({ kind, owner }) {
   }
 
   function changeFilter(field, value) {
-    setFilters((current) => ({ ...current, [field]: value || undefined }))
+    setFilters((current) => ({
+      ...current,
+      ...(field === 'sessionId' ? { sectionId: undefined, subjectId: undefined } : {}),
+      ...(field === 'sectionId' ? { subjectId: undefined } : {}),
+      [field]: value || undefined,
+    }))
     setPage(1)
   }
 
@@ -207,6 +219,10 @@ function OperationsContent({ kind, owner }) {
     for (const field of publishing ? [] : dialog.mode === 'archive' ? ['reason'] : fields) {
       const raw = values[field]?.trim()
       if (!raw || raw.length > 180) { setError(`Enter a valid ${labels[field] ?? 'reason'}.`); return }
+      if (accountScopes[field] && !isManagementId(raw)) {
+        setError(`Select an available ${labels[field].toLowerCase()}.`)
+        return
+      }
       if (usesReference(field) && !referenceOptions[field]?.some(({ value }) => value === raw)) {
         setError(`Select an available ${labels[field].toLowerCase()}.`)
         return
@@ -257,12 +273,20 @@ function OperationsContent({ kind, owner }) {
   }
 
   function input(field, selected, onChange, filtering = false) {
+    const label = (filtering ? 'Filter by ' : '') + (labels[field] ?? 'Reason')
+    if (accountScopes[field]) return <AccountPicker key={field} label={label} value={selected}
+      scope={accountScopes[field]} allowClear={filtering} onChange={onChange} />
     const remote = usesReference(field)
     let choices = remote ? referenceOptions?.[field] ?? [] : baseOptions[field]
-    if (filtering && remote && referenceOptions && selected && !choices.some(({ value }) => value === selected)) {
-      choices = [...choices, { value: selected, label: `Unavailable reference (${selected})`, disabled: true }]
+    const context = filtering ? filters : values
+    if (field === 'sectionId' && context.sessionId) choices = choices.filter((option) => option.sessionId === context.sessionId)
+    if (field === 'subjectId' && context.sectionId) {
+      const section = referenceOptions?.sectionId?.find(({ value }) => value === context.sectionId)
+      if (section) choices = choices.filter((option) => option.classId === section.classId)
     }
-    const label = (filtering ? 'Filter by ' : '') + (labels[field] ?? 'Reason')
+    if (filtering && remote && referenceOptions && selected && !choices.some(({ value }) => value === selected)) {
+      choices = [...choices, { value: selected, label: 'Unavailable reference', disabled: true }]
+    }
     if (choices) return <Select key={field} label={label} value={choices.some(({ value }) => value === selected) ? selected : ''}
       disabled={remote && !referenceOptions} onChange={(event) => onChange(event.target.value)}
       options={[{ value: '', label: filtering ? 'Any' : 'Select' }, ...choices]} required={!filtering} />
@@ -271,10 +295,18 @@ function OperationsContent({ kind, owner }) {
       required={!filtering} min={type === 'number' ? 1 : undefined} maxLength={180} />
   }
 
-  const display = (field, value) => referenceOptions?.[field]?.find((entry) => entry.value === String(value))?.label ?? String(value ?? '')
-  return <section className="min-w-0 space-y-4">
-    <h1 className="text-3xl font-semibold">{definition.title}</h1>
-    <Button disabled={!referenceOptions} onClick={() => open('create')}>Add record</Button>
+  const display = (field, value) => {
+    if (field === 'studentId') return studentNames?.get(value) ?? 'Student unavailable'
+    if (field === 'teacherId') return teacherNames?.get(value) ?? 'Teacher unavailable'
+    if (usesReference(field)) return referenceOptions?.[field]?.find((entry) => entry.value === value)?.label ?? 'Unavailable reference'
+    return String(value ?? '')
+  }
+  return <section className="min-w-0 max-w-7xl space-y-4">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="text-2xl font-semibold sm:text-3xl">{definition.title}</h1>
+      <Button ref={addButton} disabled={!referenceOptions} onClick={(event) => open('create', undefined, event.currentTarget)}>Add record</Button>
+    </header>
+    <AcademicPills />
     {currentReferences?.failed ? <ErrorState title="Active reference options unavailable"
       message="Retry to load the options needed to add or edit records." onRetry={reload} retryLabel="Retry references" />
       : !referenceOptions && <p role="status">Loading active reference options…</p>}
@@ -295,7 +327,7 @@ function OperationsContent({ kind, owner }) {
       <Button type="submit" variant="outline">Apply ID filter</Button>
     </form>
     {idError && <p role="alert">{idError}</p>}
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid items-start gap-3 rounded-card border border-silver-linen bg-porcelain p-3 sm:grid-cols-2 xl:grid-cols-3">
       <Select label="Visibility" value={filters.status ?? 'active'} options={options([['active', 'Active'], ['archived', 'Archived'], ['all', 'All']])}
         onChange={(event) => changeFilter('status', event.target.value)} />
       <Select label="Sort" value={filters.sort ?? 'newest'} options={options([['newest', 'Newest'], ['oldest', 'Oldest'], ...(definition.sort ? [definition.sort] : [])])}
@@ -307,14 +339,19 @@ function OperationsContent({ kind, owner }) {
       onRetry={reload} /> : <>
       <DataTable caption={definition.title} rows={result.rows} loading={result.status === 'loading'} getRowId={(row) => row._id}
         columns={[...definition.fields.map((field) => ({ key: field, header: labels[field], render: (row) => display(field, row[field]) })),
-          { key: 'state', header: 'State', render: (row) => row.archived ? 'Archived' : row.published ? 'Published' : 'Active' }]}
-        renderActions={(row) => row.archived || row.published ? null : <div className="flex flex-wrap gap-2">
-          {kind === 'exams' && row.published === false &&
-            <Button onClick={() => open('publish', row)}>Publish</Button>}
-          <Button variant="outline" disabled={!referenceOptions} onClick={() => open('edit', row)}>Edit</Button>
-          <Button variant="destructive" onClick={() => open('archive', row)}>Archive</Button>
-        </div>} />
-      {result.pagination && <Pagination pagination={result.pagination} onPageChange={setPage} />}
+          { key: 'state', header: 'State', render: (row) => row.archived ? 'Archived' :
+            kind === 'exams' ? row.published ? 'Published' : 'Unpublished' : 'Active' }]}
+        renderActions={(row) => {
+          if (row.archived || row.published) return null
+          const subject = row.name ?? row.rollNo ?? definition.fields.map((field) => display(field, row[field])).join(' · ')
+          const archive = { label: 'Archive', icon: Archive, onAction: (trigger) => open('archive', row, trigger) }
+          const edit = { label: 'Edit', icon: Pencil, disabled: !referenceOptions,
+            onAction: (trigger) => open('edit', row, trigger) }
+          return <RowActions subject={subject} primary={kind === 'exams' && row.published === false ? [
+            { label: 'Publish', icon: Send, onAction: (trigger) => open('publish', row, trigger) }, edit,
+          ] : [edit, archive]} secondary={kind === 'exams' && row.published === false ? [archive] : []} />
+        }} />
+      {result.pagination && <Pagination pagination={result.pagination} onPageChange={setPage} showPageJump />}
     </>}
     <Modal open={Boolean(dialog)} title={publishing ? 'Publish exam results' :
       dialog?.mode === 'archive' ? 'Archive record' : dialog?.mode === 'edit' ? 'Edit record' : 'Add record'}
@@ -333,7 +370,13 @@ function OperationsContent({ kind, owner }) {
           I reviewed the unresolved outcome and want to submit a new attempt.
         </label>}
         {(publishing ? [] : dialog.mode === 'archive' ? ['reason'] : fields).map((field) => input(field, values[field] ?? '', (value) => {
-          setValues((current) => ({ ...current, [field]: value }))
+          setValues((current) => ({
+            ...current,
+            ...(current[field] !== value && field === 'sessionId' ? { sectionId: '', subjectId: '', teacherId: '' } : {}),
+            ...(current[field] !== value && field === 'sectionId' ? { subjectId: '', teacherId: '' } : {}),
+            ...(current[field] !== value && field === 'subjectId' && fields.includes('teacherId') ? { teacherId: '' } : {}),
+            [field]: value,
+          }))
           setAcknowledged(false)
         }))}
         <Button type="submit" loading={busy} disabled={(needsReferences && !referenceOptions) || matchingPending || publicationBlocked ||

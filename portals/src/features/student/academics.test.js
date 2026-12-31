@@ -1,10 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { attendanceSummary, parseAttendance, parseExams, parseResults, parseTeachers, parseTimetable } from './academicContract.js'
+import { attendanceSummary, parseAttendance, parseExams, parseResources, parseResults, parseTeachers, parseTimetable } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
 const invalid = { code: 'INVALID_RESPONSE' }
+
+test('resources reject malformed metadata and expose only credential-free HTTPS links', () => {
+  const row = { _id: id(1), sectionId: id(2), teacherId: id(3), subjectId: id(4), title: 'Notes', description: 'Read chapter 1' }
+  assert.equal(parseResources([{ ...row, url: 'https://example.test/notes' }])[0].link, 'https://example.test/notes')
+  for (const url of ['javascript:alert(1)', 'http://example.test', 'https://name:secret@example.test', undefined]) {
+    assert.equal(parseResources([{ ...row, url }])[0].link, null)
+  }
+  assert.deepEqual(parseResources([]), [])
+  assert.throws(() => parseResources([{ ...row, subjectId: 'bad' }]), invalid)
+  assert.throws(() => parseResources([row, row]), invalid)
+})
 
 test('teacher directory groups authorized subject allocations and rejects malformed or mixed-section records', () => {
   const teacherId = { _id: id(4), name: 'Teacher One' }
