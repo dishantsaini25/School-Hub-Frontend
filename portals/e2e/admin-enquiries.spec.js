@@ -160,3 +160,28 @@ test('signed-out and non-admin direct visits are denied before reading enquiries
   await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   expect(calls).toEqual([])
 })
+
+for (const fail of [false, true]) {
+  test('shows the original enquiry reference and reports clipboard ' + (fail ? 'failure' : 'success'), async ({ page, mock }) => {
+    await page.addInitScript((reject) => {
+      Object.defineProperty(globalThis.navigator, 'clipboard', { value: { async writeText(value) {
+        if (reject) throw new Error('Clipboard denied in fixture')
+        document.body.dataset.copied = value
+      } } })
+    }, fail)
+    await signIn(page, mock)
+    await mockInbox(page, (route) => route.fulfill({ json: reply([active]) }))
+    await page.goto(path)
+    const opener = page.getByRole('button', { name: 'View enquiry for ' + active.name })
+    await opener.press('Enter')
+    const details = page.getByRole('dialog', { name: 'Enquiry details' })
+    await expect(details.getByText(active._id, { exact: true })).toBeVisible()
+    await expect(details.locator('img, script')).toHaveCount(0)
+    await details.getByRole('button', { name: 'Copy reference' }).click()
+    await expect(details.getByRole(fail ? 'alert' : 'status')).toContainText(fail ? 'Copy failed' : 'Reference copied')
+    if (!fail) await expect(page.locator('body')).toHaveAttribute('data-copied', active._id)
+    else await expect(page.locator('body')).not.toHaveAttribute('data-copied', active._id)
+    await page.keyboard.press('Escape')
+    await expect(opener).toBeFocused()
+  })
+}

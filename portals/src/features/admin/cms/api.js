@@ -55,8 +55,12 @@ function collection(kind) {
 
 export async function listCms(kind, query, signal) {
   const path = kind === 'media' ? '/admin/media/catalog' : collection(kind)
-  const response = await apiClient.get(path, { params: query, signal })
-  return parseManagementPage(response, (row) => cmsRecord(kind, row, query))
+  const read = async (params) => parseManagementPage(
+    await apiClient.get(path, { params, signal }), (row) => cmsRecord(kind, row, params),
+  )
+  const result = await read(query)
+  const last = Math.max(1, result.pagination.totalPages)
+  return query.page > last && !signal.aborted ? read({ ...query, page: last }) : result
 }
 
 export async function readCmsDetail(kind, id, archived, signal) {

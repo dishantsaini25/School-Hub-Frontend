@@ -158,3 +158,62 @@ test('tracking discards a superseded response when the visitor changes a field',
   assert.match(container.querySelector('[role="status"]').textContent, /Approved/)
   assert.doesNotMatch(container.textContent, /Rejected/)
 })
+
+test('tracking checkout fails closed by default and explicit consent precedes mocked orders', async t => {
+  const calls = []
+  const invoice = { _id: classId, amountPaise: 2001, paid: false }
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    calls.push({ url, init })
+    return Promise.resolve(success({ status: 'approved', invoice }))
+  })
+  const { container, submit, button } = await mount(t, <TrackApplication />)
+  container.querySelector('[name="reference"]').value = reference
+  container.querySelector('[name="statusToken"]').value = token
+  await act(() => submit())
+  assert.match(container.textContent, /Online payment is currently unavailable/)
+  assert.equal(button('Continue to payment'), undefined)
+  assert.equal(calls.length, 1)
+})
+
+test('checkout exposes receipt only after verified payment and hides it on credential change', async t => {
+  const invoice = { _id: classId, amountPaise: 2001, paid: false }
+  const paymentId = 'd'.repeat(24)
+  const orderId = 'order_fixture'
+  const receipt = { receiptNo: 'TEST-' + paymentId, amountPaise: 2001, currency: 'INR', paidAt: '2026-01-02T03:04:05.000Z' }
+  const calls = []
+  const verify = Promise.withResolvers()
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    calls.push({ url, init })
+    if (url.endsWith('/orders')) return Promise.resolve(success({ paymentId, orderId,
+      keyId: 'rzp_test_fixture', amount: 2001, currency: 'INR' }, 201))
+    if (url.endsWith('/verify')) return verify.promise
+    if (url.endsWith('/receipt')) return Promise.resolve(success(receipt))
+    return Promise.resolve(success({ status: 'approved', invoice }))
+  })
+  const adapter = { available: () => true, async launch() {
+    return { kind: 'completed', proof: { razorpay_order_id: orderId, razorpay_payment_id: 'pay_fixture',
+      razorpay_signature: 'e'.repeat(64) } }
+  } }
+  const { container, submit, button, window } = await mount(t, <TrackApplication checkoutAdapter={adapter} />)
+  container.querySelector('[name="reference"]').value = reference
+  const input = container.querySelector('[name="statusToken"]')
+  input.value = token
+  await act(() => submit())
+  assert.match(container.textContent, /₹20.01/)
+  await act(() => button('Continue to payment').click())
+  await act(() => button('Cancel').click())
+  assert.equal(calls.length, 1)
+  await act(() => button('Continue to payment').click())
+  await act(() => button('Confirm payment').click())
+  assert.equal(button('View receipt'), undefined)
+  assert.match(container.textContent, /Verifying payment/)
+  await act(() => verify.resolve(success({ paymentId, status: 'paid' })))
+  await act(() => button('View receipt').click())
+  assert.match(container.textContent, new RegExp(receipt.receiptNo))
+  assert.doesNotMatch(container.textContent, new RegExp(token))
+  const valueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  valueSetter.call(input, 'f'.repeat(64))
+  await act(() => input.dispatchEvent(new window.Event('input', { bubbles: true })))
+  assert.doesNotMatch(container.textContent, new RegExp(receipt.receiptNo))
+  assert.equal(calls.filter(({ init }) => init.method === 'POST').length, 2)
+})

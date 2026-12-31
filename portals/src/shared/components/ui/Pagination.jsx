@@ -33,6 +33,12 @@ export function Pagination({
   pagination: { page, limit, total, totalPages: reportedPages }, onPageChange, onPageSizeChange,
   pageSizes = defaultPageSizes, label = 'Pagination', showPageJump = false,
 }) {
+  if (total === 0) {
+    return <nav aria-label={label}>
+      <p className="text-sm text-accessible-muted" aria-live="polite">0 items</p>
+    </nav>
+  }
+
   // Some callers already cap totalPages. The original result count still reveals truncated pages.
   const totalPages = reportedPages === maxBackendPage && limit > 0
     ? Math.max(reportedPages, Math.ceil(total / limit))
@@ -50,7 +56,7 @@ export function Pagination({
   return (
     <nav aria-label={label} className="flex flex-wrap items-center justify-between gap-3">
       <p className="text-sm text-accessible-muted" aria-live="polite">
-        {total === 0 ? '0 items' : `${total} ${total === 1 ? 'item' : 'items'}`} · {last > 0 && !currentIsAvailable ? 'Current page unavailable' : 'Page ' + current + ' of ' + totalPages}
+        {`${total} ${total === 1 ? 'item' : 'items'}`} · {currentIsAvailable ? 'Page ' + current + ' of ' + totalPages : 'Current page unavailable'}
         {totalPages > last && <span className="block">Only the first 10,000 pages are available. Refine your search to find additional results.</span>}
       </p>
       <div className="flex flex-wrap items-end gap-2">
