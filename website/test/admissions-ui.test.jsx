@@ -12,6 +12,9 @@ const token = 'b'.repeat(64)
 const classId = 'c'.repeat(24)
 const success = (data, status = 200) => Response.json({ success: true, message: 'OK', data }, { status })
 const error = (status, code, message = code) => Response.json({ success: false, code, message, fieldErrors: {} }, { status })
+const paymentStatusPath = '/payments/invoices/' + classId + '/status'
+const status = (state, paymentId = null) => ({ invoiceId: classId, amountPaise: 2001, currency: 'INR', state, paymentId })
+const paymentRecoveryKey = 'schoolhub.applicant.checkout.' + reference + '.' + classId
 
 async function mount(t, view) {
   const window = new Window()
@@ -39,6 +42,7 @@ async function mount(t, view) {
   await act(() => root.render(view))
   return {
     container, document, window,
+    render: view => act(() => root.render(view)),
     submit: () => container.querySelector('form').dispatchEvent(
       new window.Event('submit', { bubbles: true, cancelable: true }),
     ),
@@ -164,7 +168,7 @@ test('tracking checkout fails closed by default and explicit consent precedes mo
   const invoice = { _id: classId, amountPaise: 2001, paid: false }
   t.mock.method(globalThis, 'fetch', (url, init) => {
     calls.push({ url, init })
-    return Promise.resolve(success({ status: 'approved', invoice }))
+    return Promise.resolve(success(url.endsWith(paymentStatusPath) ? status('none') : { status: 'approved', invoice }))
   })
   const { container, submit, button } = await mount(t, <TrackApplication />)
   container.querySelector('[name="reference"]').value = reference
@@ -172,7 +176,9 @@ test('tracking checkout fails closed by default and explicit consent precedes mo
   await act(() => submit())
   assert.match(container.textContent, /Online payment is currently unavailable/)
   assert.equal(button('Continue to payment'), undefined)
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 2)
+  assert(calls.every(({ init }) => init.method === 'GET'))
+  assert(calls[1].url.endsWith(paymentStatusPath))
 })
 
 test('checkout exposes receipt only after verified payment and hides it on credential change', async t => {
@@ -182,8 +188,10 @@ test('checkout exposes receipt only after verified payment and hides it on crede
   const receipt = { receiptNo: 'TEST-' + paymentId, amountPaise: 2001, currency: 'INR', paidAt: '2026-01-02T03:04:05.000Z' }
   const calls = []
   const verify = Promise.withResolvers()
+  let backendPaid = false
   t.mock.method(globalThis, 'fetch', (url, init) => {
     calls.push({ url, init })
+    if (url.endsWith(paymentStatusPath)) return Promise.resolve(success(backendPaid ? status('paid', paymentId) : status('none')))
     if (url.endsWith('/orders')) return Promise.resolve(success({ paymentId, orderId,
       keyId: 'rzp_test_fixture', amount: 2001, currency: 'INR' }, 201))
     if (url.endsWith('/verify')) return verify.promise
@@ -202,11 +210,14 @@ test('checkout exposes receipt only after verified payment and hides it on crede
   assert.match(container.textContent, /₹20.01/)
   await act(() => button('Continue to payment').click())
   await act(() => button('Cancel').click())
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 2)
   await act(() => button('Continue to payment').click())
   await act(() => button('Confirm payment').click())
   assert.equal(button('View receipt'), undefined)
   assert.match(container.textContent, /Verifying payment/)
+  assert.deepEqual(JSON.parse(window.sessionStorage.getItem(paymentRecoveryKey)),
+    { version: 1, amountPaise: 2001, paymentId })
+  backendPaid = true
   await act(() => verify.resolve(success({ paymentId, status: 'paid' })))
   await act(() => button('View receipt').click())
   assert.match(container.textContent, new RegExp(receipt.receiptNo))
@@ -216,4 +227,63 @@ test('checkout exposes receipt only after verified payment and hides it on crede
   await act(() => input.dispatchEvent(new window.Event('input', { bubbles: true })))
   assert.doesNotMatch(container.textContent, new RegExp(receipt.receiptNo))
   assert.equal(calls.filter(({ init }) => init.method === 'POST').length, 2)
+  assert.equal(calls.filter(({ url }) => url.endsWith(paymentStatusPath)).length, 3)
+})
+
+test('initial status failure blocks Applicant checkout and a stored marker survives a remount with none', async t => {
+  const invoice = { _id: classId, amountPaise: 2001, paid: false }
+  const checkoutAdapter = { available: () => true, launch: () => assert.fail('Unexpected adapter launch') }
+  const writes = []
+  let failed = true
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (init.method !== 'GET') writes.push(url)
+    return url.endsWith(paymentStatusPath)
+      ? (failed ? error(500, 'INTERNAL') : success(status('none')))
+      : success({ status: 'approved', invoice })
+  })
+  const { container, submit, button, window, render } = await mount(t, <TrackApplication checkoutAdapter={checkoutAdapter} />)
+  function fields() {
+    container.querySelector('[name="reference"]').value = reference
+    container.querySelector('[name="statusToken"]').value = token
+  }
+  fields()
+  await act(() => submit())
+  assert.equal(button('Continue to payment'), undefined)
+  assert.match(container.textContent, /payment outcome could not be confirmed/)
+  failed = false
+  await act(() => button('Check payment status').click())
+  assert.ok(button('Continue to payment'))
+  window.sessionStorage.setItem(paymentRecoveryKey, JSON.stringify({ version: 1, amountPaise: 2001, paymentId: null }))
+  await render(<TrackApplication key="remount" checkoutAdapter={checkoutAdapter} />)
+  fields()
+  await act(() => submit())
+  assert.match(container.textContent, /previous payment attempt is still unresolved/)
+  assert.equal(button('Continue to payment'), undefined)
+  assert.equal(button('View receipt'), undefined)
+  assert.equal(writes.length, 0)
+})
+
+test('changing tracking details aborts an old paid status result before it can update the next application context', async t => {
+  const first = Promise.withResolvers()
+  const invoice = { _id: classId, amountPaise: 2001, paid: false }
+  const seen = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (!url.endsWith(paymentStatusPath)) return success({ status: 'approved', invoice })
+    seen.push(init.signal)
+    return seen.length === 1 ? first.promise : success(status('created', 'd'.repeat(24)))
+  })
+  const { container, submit, button, window } = await mount(t, <TrackApplication />)
+  const application = container.querySelector('[name="reference"]')
+  application.value = reference
+  container.querySelector('[name="statusToken"]').value = token
+  await act(() => submit())
+  const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  setValue.call(application, 'f'.repeat(24))
+  await act(() => application.dispatchEvent(new window.Event('input', { bubbles: true })))
+  assert.ok(seen[0].aborted)
+  await act(() => submit())
+  await act(() => first.resolve(success(status('paid', 'd'.repeat(24)))))
+  assert.match(container.textContent, /An order already exists/)
+  assert.equal(button('View receipt'), undefined)
+  assert.equal(button('Continue to payment'), undefined)
 })

@@ -44,13 +44,22 @@ export function parseCheckoutVerification(data, paymentId) {
   return data.status
 }
 
-export function confirmedPayment(invoice, paymentRows, evidence) {
-  if (!invoice?.paid || invoice.archived || invoice.id !== evidence.invoiceId ||
-      invoice.amountPaise !== evidence.amountPaise) return null
-  const matches = paymentRows.filter((row) => row.invoiceId === invoice.id && !row.archived)
-  const [payment] = matches
-  return matches.length === 1 && payment.status === 'paid' && payment.paidAt &&
-    (!evidence.paymentId || payment.id === evidence.paymentId) ? payment.id : null
+export function parseCheckoutStatus(data, invoiceId, amountPaise) {
+  const fields = ['invoiceId', 'amountPaise', 'currency', 'state', 'paymentId']
+  if (!data || typeof data !== 'object' || Array.isArray(data) ||
+      Object.keys(data).length !== fields.length || !fields.every((field) => Object.hasOwn(data, field)) ||
+      !id(invoiceId) || data.invoiceId !== invoiceId || !amount(data.amountPaise) || data.amountPaise !== amountPaise ||
+      data.currency !== 'INR' || !['none', 'creating', 'created', 'paid'].includes(data.state) ||
+      (data.state === 'none' ? data.paymentId !== null : !id(data.paymentId))) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
+  return data
+}
+
+export function statusMatchesRecovery(status, evidence) {
+  return !evidence || evidence.invalid || (status.invoiceId === evidence.invoiceId &&
+    status.amountPaise === evidence.amountPaise &&
+    (status.state === 'none' || evidence.paymentId === null || status.paymentId === evidence.paymentId))
 }
 
 const recoveryKey = (owner, invoiceId) => 'schoolhub.parent.checkout.' + owner + '.' + invoiceId

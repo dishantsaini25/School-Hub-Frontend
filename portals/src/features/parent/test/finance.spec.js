@@ -5,7 +5,7 @@ import { signOut, apiBase, logIn, portalOrigin } from '../../../../e2e/helpers/p
 const id = (number) => String(number).padStart(24, '0')
 const invoicePath = (studentId) => '/parent/children/' + studentId + '/invoices'
 const receiptPath = (paymentId) => '/payments/' + paymentId + '/receipt'
-const financePath = /^\/(?:parent\/children\/[a-f0-9]{24}\/invoices|parent\/payments|payments\/[a-f0-9]{24}\/receipt)$/
+const financePath = /^\/(?:parent\/children\/[a-f0-9]{24}\/invoices|parent\/payments|payments\/(?:[a-f0-9]{24}\/receipt|invoices\/[a-f0-9]{24}\/status))$/
 const selector = (page) => page.getByRole('combobox', { name: 'Select child' })
 const invoice = { _id: id(31), studentId: child.a, head: 'Tuition', amountPaise: 123456, dueDate: '2026-12-30', paid: false, archived: false }
 const paidAt = '2026-12-24T08:30:00.000Z'
@@ -28,7 +28,10 @@ async function interceptFinance(page, respond) {
     expect(Boolean(await request.headerValue('authorization'))).toBe(true)
     const url = new URL(request.url())
     expect(url.search).toBe('')
-    const { status = 200, data, code, finish } = await respond(url.pathname.slice('/api/v1'.length))
+    const endpoint = url.pathname.slice('/api/v1'.length)
+    const { status = 200, data, code, finish } = endpoint === '/payments/invoices/' + invoice._id + '/status'
+      ? ok({ invoiceId: invoice._id, amountPaise: invoice.amountPaise, currency: 'INR', state: 'none', paymentId: null })
+      : await respond(endpoint)
     try {
       if (request.failure()) return
       await route.fulfill({
