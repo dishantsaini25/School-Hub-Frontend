@@ -1,10 +1,29 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { attendanceSummary, parseAttendance, parseExams, parseResources, parseResults, parseTeachers, parseTimetable } from './academicContract.js'
+import { attendanceSummary, parseAcademicSessions, parseAttendance, parseExams, parseResources, parseResults, parseTeachers, parseTimetable } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
 const invalid = { code: 'INVALID_RESPONSE' }
+
+test('session discovery validates session metadata, current identity and page counts', () => {
+  const session = { _id: id(1), name: '2027–28', startDate: '2027-04-01', endDate: '2028-03-31', isCurrent: false }
+  const pagination = { page: 2, limit: 1, total: 2, totalPages: 2 }
+  const data = { currentSessionId: id(2), sessions: [session], pagination }
+  assert.deepEqual(parseAcademicSessions(data, 2, 1), data)
+  assert.deepEqual(parseAcademicSessions({ ...data, currentSessionId: null }, 2, 1).sessions, [session])
+  for (const changes of [{ name: ' ' }, { startDate: '2027-02-29' }, { endDate: session.startDate },
+    { isCurrent: true }, { isCurrent: undefined }, { _id: 123 }, { archived: true }]) {
+    assert.throws(() => parseAcademicSessions({ ...data, sessions: [{ ...session, ...changes }] }, 2, 1), invalid)
+  }
+  assert.throws(() => parseAcademicSessions({ ...data, currentSessionId: 'bad' }, 2, 1), invalid)
+  assert.throws(() => parseAcademicSessions({ ...data, pagination: { ...pagination, totalPages: 3 } }, 2, 1), invalid)
+  assert.throws(() => parseAcademicSessions({ ...data, sessions: [] }, 2, 1), invalid)
+  assert.throws(() => parseAcademicSessions({ ...data, sessions: [session, session] }, 2, 1), invalid)
+  const empty = { currentSessionId: null, sessions: [], pagination: { page: 1, limit: 25, total: 0, totalPages: 0 } }
+  assert.deepEqual(parseAcademicSessions(empty, 1, 25), empty)
+  assert.throws(() => parseAcademicSessions({ ...empty, currentSessionId: id(1) }, 1, 25), invalid)
+})
 
 test('resources reject malformed metadata and expose only credential-free HTTPS links', () => {
   const row = { _id: id(1), sectionId: id(2), teacherId: id(3), subjectId: id(4), title: 'Notes', description: 'Read chapter 1' }

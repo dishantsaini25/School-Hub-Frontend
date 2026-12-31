@@ -12,6 +12,8 @@ test('late submission stays available and list refresh preserves pending and rec
   let writes = 0
   let committed = false
   let recoveryFailed = false
+  const currentId = '507f1f77bcf86cd799439014'
+  const historicalId = '507f1f77bcf86cd799439015'
 
   await page.route(`${apiBase}/**`, async (route) => {
     const request = route.request()
@@ -30,6 +32,15 @@ test('late submission stays available and list refresh preserves pending and rec
     if (path === '/auth/me') return ok(student)
     if (path === '/student/dashboard') return ok({ name: student.name, section: 'A', rollNo: '1',
       attendancePercent: null, assignments: 1, latestResult: null })
+    if (path === '/student/academic-sessions?page=1&limit=25') return ok({
+      currentSessionId: currentId,
+      sessions: [
+        { _id: currentId, name: 'Current year', startDate: '2027-04-01', endDate: '2028-03-31', isCurrent: true },
+        { _id: historicalId, name: 'Past year', startDate: '2026-04-01', endDate: '2027-03-31', isCurrent: false },
+      ],
+      pagination: { page: 1, limit: 25, total: 2, totalPages: 1 },
+    })
+    if (path === `/student/assignments?sessionId=${historicalId}`) return ok([{ ...item, title: 'Historical essay' }])
     if (path === '/student/assignments') {
       if (committed && !recoveryFailed) {
         recoveryFailed = true
@@ -53,6 +64,13 @@ test('late submission stays available and list refresh preserves pending and rec
   await page.getByRole('link', { name: 'Assignments' }).click()
   await expect(page.getByText('Overdue', { exact: true })).toBeVisible()
   const submit = page.getByRole('button', { name: 'Submit assignment' })
+  const selector = page.getByRole('combobox', { name: 'Academic session' })
+  await selector.selectOption(historicalId)
+  await expect(page.getByRole('heading', { name: 'Historical essay' })).toBeVisible()
+  await expect(submit).toHaveCount(0)
+  await expect(page.getByLabel('Your response')).toHaveCount(0)
+  expect(writes).toBe(0)
+  await selector.selectOption(currentId)
   await page.getByLabel('Your response').fill('New answer')
   try {
     await submit.click()

@@ -44,7 +44,9 @@ async function installAcademicApi(page, { sessions = [originalSession], classes 
       const limit = Number(url.searchParams.get('limit') ?? 25)
       const visibility = url.searchParams.get('status') ?? 'active'
       const id = url.searchParams.get('id')
+      const q = url.searchParams.get('q')?.toLowerCase()
       const rows = collection.filter((row) => (!id || row._id === id) &&
+        (!q || row.name.toLowerCase().startsWith(q)) &&
         (visibility === 'all' || Boolean(row.archived) === (visibility === 'archived')))
       return success(rows.slice((pageNumber - 1) * limit, pageNumber * limit), {
         page: pageNumber, limit, total: rows.length, totalPages: Math.ceil(rows.length / limit),
@@ -94,6 +96,50 @@ async function archiveRecord(page, row) {
   await page.getByLabel('Archive reason').fill('No longer required')
   await page.getByRole('dialog').getByRole('button', { name: 'Archive', exact: true }).click()
 }
+
+test('only a changed effective academic search resets pagination', async ({ page, mock }) => {
+  const classes = Array.from({ length: 26 }, (_, index) => ({
+    _id: index.toString(16).padStart(24, '0'), name: 'Fixture ' + index,
+  }))
+  const calls = []
+  await signInAs(page, 'admin', mock)
+  await installAcademicApi(page, { classes })
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (request.method() === 'GET' && url.pathname === '/api/v1/admin/classes') {
+      calls.push(Object.fromEntries(url.searchParams))
+    }
+  })
+  await page.clock.install({ time: new Date('2026-12-24T10:00:00Z') })
+  await page.clock.pauseAt('2026-12-24T10:00:01Z')
+  await page.getByRole('link', { name: 'Classes', exact: true }).click()
+  await page.getByLabel('Visibility').selectOption('all')
+  const next = page.getByRole('button', { name: 'Next page' })
+  const secondPage = page.getByText('26 items · Page 2 of 2')
+  await next.click()
+  await expect(secondPage).toBeVisible()
+  const beforeMountTimer = calls.length
+  await page.clock.runFor(250)
+  await expect(secondPage).toBeVisible()
+  expect(calls).toHaveLength(beforeMountTimer)
+
+  const search = page.getByLabel('Search', { exact: true })
+  await search.fill('  Fixture  ')
+  await page.clock.runFor(249)
+  await expect(secondPage).toBeVisible()
+  expect(calls).toHaveLength(beforeMountTimer)
+  await page.clock.runFor(1)
+  await expect(page.getByText('26 items · Page 1 of 2')).toBeVisible()
+  expect(calls.at(-1)).toMatchObject({ page: '1', q: 'Fixture', status: 'all' })
+
+  await next.click()
+  await expect(secondPage).toBeVisible()
+  const beforeWhitespace = calls.length
+  await search.fill('Fixture ')
+  await page.clock.runFor(250)
+  await expect(secondPage).toBeVisible()
+  expect(calls).toHaveLength(beforeWhitespace)
+})
 
 test('exact record ID validates, resets pagination and preserves the visibility filter', async ({ page, mock }) => {
   const calls = []

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { apiBase, logIn, portalOrigin } from '../../../e2e/helpers/portal.js'
+import { apiBase, logIn, portalOrigin, signOut } from '../../../e2e/helpers/portal.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
 const student = { _id: id(1), role: 'student', name: 'Academic student' }
@@ -13,6 +13,13 @@ const subjectId = { _id: id(7), name: 'Science' }
 const exam = { _id: id(8), name: 'Midterm', date: '2028-02-29', maxMarks: 20, subjectId, published: true }
 const result = { name: 'Midterm', subject: 'Science', date: '2028-02-29',
   marksObtained: 0, maxMarks: 20, percentage: 0, grade: 'F', isAbsent: false }
+const sessionRow = (number, name, isCurrent = false) => ({
+  _id: id(number), name, isCurrent, startDate: '2027-04-01', endDate: '2028-03-31',
+})
+const current = sessionRow(40, '2027–28', true)
+const history = sessionRow(41, '2026–27')
+const sessionsPage = (sessions = [current, history], { currentId = current._id, page = 1, total = sessions.length } = {}) =>
+  ok({ currentSessionId: currentId, sessions, pagination: { page, limit: 25, total, totalPages: Math.ceil(total / 25) } })
 
 async function mockApi(page, endpoints, user = student) {
   const calls = []
@@ -29,10 +36,17 @@ async function mockApi(page, endpoints, user = student) {
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
     calls.push(path)
     if (path === '/auth/login') signedIn = true
+    if (path === '/auth/logout') {
+      signedIn = false
+      headers['Set-Cookie'] = 'school=; Max-Age=0; Path=/api/v1/auth; HttpOnly; SameSite=Strict'
+    }
+    const identity = typeof user === 'function' ? user() : user
     const standard = {
-      '/auth/login': ok({ user, accessToken: 'synthetic-academic-session' }),
-      '/auth/me': ok(user),
-      '/auth/refresh': signedIn ? ok({ user, accessToken: 'synthetic-academic-session' }) : fail(401, 'UNAUTHORIZED'),
+      '/auth/login': ok({ user: identity, accessToken: 'synthetic-academic-session' }),
+      '/auth/logout': ok(null),
+      '/auth/me': ok(identity),
+      '/auth/refresh': signedIn ? ok({ user: identity, accessToken: 'synthetic-academic-session' }) : fail(401, 'UNAUTHORIZED'),
+      '/student/academic-sessions?page=1&limit=25': sessionsPage(),
       '/student/dashboard': ok({ name: student.name, section: 'A', rollNo: '01',
         attendancePercent: 50, assignments: 0, latestResult: null }),
       '/teacher/dashboard': ok({ allocations: 0, assignments: 0, pendingLeaves: 0 }),
@@ -95,6 +109,98 @@ test('attendance month changes update both records and daily summary without net
   await expect(page.getByRole('cell', { name: 'Period 1' })).toBeVisible()
   expect(reads.every((path) => path === '/student/attendance')).toBe(true)
   expect(calls.filter((path) => path.startsWith('/student/attendance'))).toEqual(reads)
+})
+
+test('a session on a later page is selectable and current reads omit the session ID', async ({ page }) => {
+  const last = sessionRow(99, 'Earlier placement')
+  const firstPage = [current, ...Array.from({ length: 24 }, (_, index) => sessionRow(50 + index, `Placement ${index + 1}`))]
+  const calls = await mockApi(page, {
+    '/student/academic-sessions?page=1&limit=25': sessionsPage(firstPage, { total: 26 }),
+    '/student/academic-sessions?page=2&limit=25': sessionsPage([last], { page: 2, total: 26 }),
+    '/student/attendance': (path) => ok(path.includes('?') ? { days: 0, percentage: null, records: [] } : attendance),
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Attendance' }).click()
+  const selector = page.getByRole('combobox', { name: 'Academic session' })
+  await expect(selector).toHaveValue(current._id)
+  await expect(page.getByText('50%', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await selector.selectOption(last._id)
+  await expect(page.getByText('No attendance records')).toBeVisible()
+  expect(calls).toContain(`/student/attendance?sessionId=${last._id}`)
+  await page.getByRole('button', { name: 'Previous page' }).click()
+  await expect(selector).toHaveValue(last._id)
+  const currentReadsBefore = calls.filter((path) => path === '/student/attendance').length
+  await selector.selectOption(current._id)
+  await expect(page.getByText('50%', { exact: true })).toBeVisible()
+  expect(calls.filter((path) => path === '/student/attendance').length).toBeGreaterThan(currentReadsBefore)
+})
+
+test('session discovery retries a failure and allows history without a current enrollment', async ({ page }) => {
+  const pending = Promise.withResolvers()
+  let response = pending.promise
+  const calls = await mockApi(page, {
+    '/student/academic-sessions': () => response, '/student/results': ok([result]),
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Results' }).click()
+  await expect(page.getByText('Loading academic sessions…')).toBeVisible()
+  pending.resolve(fail(500, 'INTERNAL'))
+  await expect(page.getByRole('heading', { name: 'Unable to load academic sessions' })).toBeVisible()
+  response = sessionsPage([], { currentId: null })
+  await page.getByRole('button', { name: 'Retry sessions' }).click()
+  await expect(page.getByRole('heading', { name: 'No academic sessions' })).toBeVisible()
+  expect(calls.some((path) => path.startsWith('/student/results'))).toBe(false)
+  response = sessionsPage([history], { currentId: null })
+  await page.getByRole('link', { name: 'Dashboard' }).click()
+  await page.getByRole('link', { name: 'Results' }).click()
+  await expect(page.getByText('No current enrollment.', { exact: false })).toBeVisible()
+  await page.getByRole('combobox', { name: 'Academic session' }).selectOption(history._id)
+  await expect(page.getByText('Marks: 0/20', { exact: false })).toBeVisible()
+  expect(new Set(calls.filter((path) => path.startsWith('/student/results')))).toEqual(
+    new Set([`/student/results?sessionId=${history._id}`]),
+  )
+})
+
+test('session discovery ignores a previous student’s response after account switching', async ({ page }) => {
+  const pending = Promise.withResolvers()
+  let identity = student
+  const newHistory = sessionRow(42, 'New student history')
+  const calls = await mockApi(page, {
+    '/student/academic-sessions': () => identity === student ? pending.promise : sessionsPage([newHistory], { currentId: null }),
+    '/student/results': ok([]),
+  }, () => identity)
+  await signIn(page)
+  await page.getByRole('link', { name: 'Results' }).click()
+  await expect.poll(() => calls.some((path) => path.startsWith('/student/academic-sessions'))).toBe(true)
+  try {
+    await Promise.all([
+      page.waitForResponse((response) => response.url() === apiBase + '/auth/logout' && response.ok()),
+      signOut(page),
+    ])
+    await expect(page.getByLabel('Email address')).toBeEnabled()
+    identity = { ...student, _id: id(43), name: 'Second student' }
+    await logIn(page, 'second-student@school.test', 'synthetic-only-password')
+    await page.getByRole('link', { name: 'Results' }).click()
+    await expect(page.getByRole('option', { name: /New student history/ })).toBeAttached()
+  } finally {
+    pending.resolve(sessionsPage())
+  }
+  await expect(page.getByRole('option', { name: /2027–28/ })).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Academic session' })).toHaveValue('')
+  expect(calls.some((path) => path.startsWith('/student/results'))).toBe(false)
+})
+
+test('historical timetable, exams and teacher directory read the selected session', async ({ page }) => {
+  const workflows = [['Timetable', 'timetable'], ['Examinations', 'exams'], ['My Teachers', 'teachers']]
+  const calls = await mockApi(page, Object.fromEntries(workflows.map(([, path]) => ['/student/' + path, ok([])])))
+  await signIn(page)
+  for (const [label, path] of workflows) {
+    await page.getByRole('link', { name: label, exact: true }).click()
+    await expect.poll(() => calls.includes('/student/' + path)).toBe(true)
+    await page.getByRole('combobox', { name: 'Academic session' }).selectOption(history._id)
+    await expect.poll(() => calls.includes(`/student/${path}?sessionId=${history._id}`)).toBe(true)
+  }
 })
 
 test('timetable orders periods at mobile width and handles empty schedules', async ({ page }) => {
@@ -197,7 +303,7 @@ test('resources show only safe links and discard late historical responses', asy
   const sectionId = id(31)
   const teacherId = id(32)
   const subjectId = id(33)
-  const sessionId = id(34)
+  const sessionId = history._id
   const row = { _id: id(35), title: 'Science worksheet', description: 'Practice questions', sectionId, teacherId, subjectId }
   const delayed = Promise.withResolvers()
   const started = Promise.withResolvers()
@@ -219,19 +325,22 @@ test('resources show only safe links and discard late historical responses', asy
     await page.setViewportSize({ width, height: 850 })
     expect(await page.locator('html').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(width)
   }
-  await page.getByLabel('Academic session', { exact: true }).selectOption('historical')
-  await page.getByLabel('Session ID').fill(sessionId)
+  const selector = page.getByRole('combobox', { name: 'Academic session' })
   try {
-    await page.getByRole('button', { name: 'Load session' }).click()
+    await selector.selectOption(sessionId)
     await started.promise
     await expect(page.getByRole('heading', { name: row.title })).toHaveCount(0)
-    await page.getByLabel('Academic session', { exact: true }).selectOption('current')
+    await selector.selectOption(current._id)
     await expect(page.getByRole('heading', { name: row.title })).toBeVisible()
   } finally {
     delayed.resolve(ok([{ ...row, title: 'Historical worksheet' }]))
   }
   await expect(page.getByRole('heading', { name: 'Historical worksheet' })).toHaveCount(0)
   expect(calls).toContain(`/student/resources?sessionId=${sessionId}`)
+  await selector.selectOption(sessionId)
+  await expect(page.getByRole('heading', { name: 'Historical worksheet' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: row.title })).toHaveCount(0)
+  expect(calls).toContain(`/student/teachers?sessionId=${sessionId}`)
 })
 
 test('student directory handles loading, missing enrollment, empty and populated results', async ({ page }) => {
