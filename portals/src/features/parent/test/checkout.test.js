@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkoutAvailable, checkoutProof, confirmedPayment, eligibleInvoice, parseCheckoutOrder,
-  parseCheckoutVerification, sameInvoice, unavailableCheckout } from '../checkoutData.js'
+import { checkoutAvailable, checkoutProof, eligibleInvoice, parseCheckoutOrder, parseCheckoutStatus,
+  parseCheckoutVerification, readCheckoutRecovery, sameInvoice, statusMatchesRecovery, unavailableCheckout } from '../checkoutData.js'
 
 const paymentId = '1'.repeat(24)
 const invoiceId = '2'.repeat(24)
@@ -31,12 +31,38 @@ test('provider proof is projected and bound to the order and verified response t
   assert.throws(() => parseCheckoutVerification({ paymentId: invoiceId, status: 'paid' }, paymentId))
 })
 
-test('readback requires the active paid invoice and a unique captured payer record', () => {
-  const paid = { ...invoice, paid: true }
-  const evidence = { invoiceId, amountPaise: invoice.amountPaise, paymentId }
-  const row = { invoiceId, status: 'paid', id: paymentId, paidAt: '2027-01-01T00:00:00.000Z', archived: false }
-  assert.equal(confirmedPayment(paid, [row], evidence), paymentId)
-  for (const records of [[], [row, row], [{ ...row, status: 'created' }], [{ ...row, id: invoiceId }],
-    [{ ...row, archived: true }]]) assert.equal(confirmedPayment(paid, records, evidence), null)
-  assert.equal(confirmedPayment(invoice, [row], evidence), null)
+const none = { invoiceId, amountPaise: invoice.amountPaise, currency: 'INR', state: 'none', paymentId: null }
+
+test('status requires matching invoice and exact amount, fields, currency and payment identity', () => {
+  for (const state of ['none', 'creating', 'created', 'paid']) {
+    const status = { ...none, state, paymentId: state === 'none' ? null : paymentId }
+    assert.deepEqual(parseCheckoutStatus(status, invoiceId, invoice.amountPaise), status)
+  }
+  for (const changes of [{ invoiceId: paymentId }, { amountPaise: 350_000 }, { currency: 'USD' },
+    { amountPaise: 350_001.5 }, { paymentId }, { state: 'paid' }, { state: 'created', paymentId: 'pay_external' },
+    { state: 'unknown', paymentId }, { providerId: 'unnecessary' }, { paymentId: undefined }]) {
+    assert.throws(() => parseCheckoutStatus({ ...none, ...changes }, invoiceId, invoice.amountPaise), { code: 'INVALID_RESPONSE' })
+  }
+})
+
+test('existing Parent version 1 markers stay scoped by account, child and invoice', (t) => {
+  const owner = '3'.repeat(24)
+  const child = '4'.repeat(24)
+  const evidence = { version: 1, invoiceId, childId: child, amountPaise: invoice.amountPaise, paymentId, stage: 'verification' }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: (key) => key === 'schoolhub.parent.checkout.' + owner + '.' + invoiceId ? JSON.stringify(evidence) : null,
+  } })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original)
+    else delete globalThis.sessionStorage
+  })
+  assert.deepEqual(readCheckoutRecovery(owner, child, invoiceId), evidence)
+  assert.deepEqual(readCheckoutRecovery(owner, owner, invoiceId), { invalid: true })
+  assert.equal(readCheckoutRecovery(child, child, invoiceId), null)
+  assert.equal(readCheckoutRecovery(owner, child, paymentId), null)
+  assert.equal(statusMatchesRecovery({ ...none, state: 'paid', paymentId }, evidence), true)
+  assert.equal(statusMatchesRecovery({ ...none, state: 'paid', paymentId: child }, evidence), false)
+  assert.equal(statusMatchesRecovery({ ...none, amountPaise: 1 }, evidence), false)
+  assert.equal(statusMatchesRecovery(none, evidence), true)
 })

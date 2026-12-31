@@ -1,6 +1,6 @@
 
 import { apiClient } from '../../app/store.js'
-import { parseCheckoutOrder, parseCheckoutVerification } from './checkoutData.js'
+import { parseCheckoutOrder, parseCheckoutStatus, parseCheckoutVerification } from './checkoutData.js'
 import { ApiError } from '../../shared/api/errors.js'
 import { parseAttendance, parseExaminations, parseResults, parseTeacherAllocations, parseTimetable, studentIdPattern } from './academicData.js'
 import { parseChildAssignments, parseLeave, parseLeaveHistory, parseProgress, validateLeaveFields } from './childLearningData.js'
@@ -122,4 +122,11 @@ export async function createParentPaymentOrder(invoiceId, amountPaise, signal) {
 export async function verifyParentPayment(paymentId, proof, signal) {
   const { data } = await apiClient.post('/payments/verify', proof, { signal })
   return parseCheckoutVerification(data, paymentId)
+}
+
+export async function getParentPaymentStatus(invoiceId, amountPaise, signal) {
+  requireFinanceId(invoiceId)
+  const { message, data } = await apiClient.get(`/payments/invoices/${invoiceId}/status`, { signal })
+  if (message !== 'OK') throw new ApiError('INVALID_RESPONSE')
+  return parseCheckoutStatus(data, invoiceId, amountPaise)
 }

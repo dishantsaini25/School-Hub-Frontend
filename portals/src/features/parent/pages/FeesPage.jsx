@@ -50,8 +50,9 @@ function InvoiceDetails({ invoice, close, context, adapter, onPaid }) {
           </div>
         ))}
       </dl>
-      <InvoiceCheckout invoice={invoice} context={context} adapter={adapter}
-        onPaid={() => { setConfirmedPaid(true); onPaid() }} />
+      {!invoice.archived && !invoice.applicationId && <InvoiceCheckout key={invoice.id + ':' + invoice.amountPaise}
+        invoice={invoice} context={context} adapter={adapter}
+        onPaid={() => { setConfirmedPaid(true); onPaid() }} />}
     </Modal>
   )
 }

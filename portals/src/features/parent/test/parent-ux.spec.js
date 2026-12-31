@@ -7,6 +7,7 @@ const dashboard = (mock, id) => ({ ...mock.parent.dashboard(id), rollNo: id === 
   section: id === child.a ? 'Section A' : 'Section B', attendancePercent: null, assignments: 0 })
 const choice = (page) => page.getByRole('combobox', { name: 'Select child' })
 const context = (page) => page.getByRole('region', { name: 'Selected child context' })
+const invoiceId = '300000000000000000000004'
 
 async function signIn(page) {
   await page.goto('/login')
@@ -16,7 +17,9 @@ async function signIn(page) {
 
 async function mockReads(page) {
   const pattern = /^\/(?:parent\/children\/([a-f0-9]{24})\/(attendance|results|progress|timetable|assignments|leaves|invoices)|parent\/payments)$/
-  await page.route((url) => url.origin === new URL(apiBase).origin && pattern.test(url.pathname.slice('/api/v1'.length)),
+  const statusPath = '/api/v1/payments/invoices/' + invoiceId + '/status'
+  await page.route((url) => url.origin === new URL(apiBase).origin &&
+    (pattern.test(url.pathname.slice('/api/v1'.length)) || url.pathname === statusPath),
     async (route) => {
       const request = route.request()
       const headers = { 'Access-Control-Allow-Origin': portalOrigin, 'Access-Control-Allow-Headers': 'Authorization',
@@ -24,7 +27,12 @@ async function mockReads(page) {
       if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
       expect(request.method()).toBe('GET')
       expect(request.headers().authorization).toMatch(/^Bearer /)
-      const [, id, endpoint] = pattern.exec(new URL(request.url()).pathname.slice('/api/v1'.length))
+      const { pathname } = new URL(request.url())
+      if (pathname === statusPath) {
+        return route.fulfill({ headers, json: { success: true, message: 'OK',
+          data: { invoiceId, amountPaise: 40_001, currency: 'INR', state: 'none', paymentId: null } } })
+      }
+      const [, id, endpoint] = pattern.exec(pathname.slice('/api/v1'.length))
       const exam = { ...publishedResult, name: 'Published mathematics examination' }
       const data = {
         attendance: { percentage: null, days: 0, records: [
@@ -35,7 +43,7 @@ async function mockReads(page) {
         progress: { monthly: [{ month: '2028-02', percentage: 0 }], results: [exam] },
         assignments: [{ _id: '300000000000000000000003', title: 'Reading', description: 'Read chapter one.',
           maxMarks: 10, dueDate: '2028-02-01', status: 'published', submission: null }],
-        invoices: [{ _id: '300000000000000000000004', studentId: id, head: 'Tuition', amountPaise: 40_001,
+        invoices: [{ _id: invoiceId, studentId: id, head: 'Tuition', amountPaise: 40_001,
           archived: false, paid: false, dueDate: '2028-02-01' }],
         leaves: [],
       }[endpoint] ?? []

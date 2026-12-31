@@ -9,12 +9,13 @@ const invoice = { _id: invoiceId, studentId: child.a, head: 'Tuition', amountPai
   dueDate: '2026-12-30', paid: false, archived: false }
 const order = { paymentId, orderId: 'order_synthetic', keyId: 'rzp_test_synthetic', amount: invoice.amountPaise, currency: 'INR' }
 const proof = { razorpay_order_id: order.orderId, razorpay_payment_id: 'pay_synthetic', razorpay_signature: 'a'.repeat(64) }
-const mockPath = /^\/(parent\/children\/[a-f0-9]{24}\/invoices|parent\/payments|payments\/(?:orders|verify|[a-f0-9]{24}\/receipt))$/
+const statusPath = '/payments/invoices/' + invoiceId + '/status'
+const mockPath = /^\/(parent\/children\/[a-f0-9]{24}\/invoices|parent\/payments|payments\/(?:orders|verify|[a-f0-9]{24}\/receipt|invoices\/[a-f0-9]{24}\/status))$/
 
 async function setup(page, mock, options = {}) {
   const payerId = mock.parent.users[parentEmails.primary]._id
   const key = 'schoolhub.parent.checkout.' + payerId + '.' + invoiceId
-  const state = { invoice: { ...invoice }, order, calls: [], status: 'paid', payments: [], ...options }
+  const state = { invoice: { ...invoice }, order, calls: [], status: 'paid', checkoutState: 'none', payments: [], ...options }
   await page.route((url) => url.origin === portalOrigin && url.pathname === '/parent/checkout-test', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script type="module">import "/@vite/client"; import RefreshRuntime from "/@react-refresh"; RefreshRuntime.injectIntoGlobalHook(window); window.$RefreshReg$ = () => {}; window.$RefreshSig$ = () => (type) => type; window.__vite_plugin_react_preamble_installed__ = true; await import("/src/features/parent/test/checkout-mount.js");</script>' }))
   await page.route((url) => url.href.startsWith(apiBase + '/') && mockPath.test(url.pathname.slice('/api/v1'.length)),
@@ -31,9 +32,28 @@ async function setup(page, mock, options = {}) {
       const error = (status, code) => route.fulfill({ status, headers, json: { success: false, message: code, code, fieldErrors: {} } })
       if (path.endsWith('/invoices')) return success(path.includes(child.a) ? [state.invoice] : [])
       if (path === '/parent/payments') return success(state.payments)
+      if (path.endsWith('/status')) {
+        expect(path).toBe(statusPath)
+        expect(request.method()).toBe('GET')
+        expect(request.postData()).toBeNull()
+        expect(new URL(request.url()).search).toBe('')
+        const override = await state.beforeStatus?.()
+        if (request.failure()) return
+        if (override) return success(override)
+        if (state.statusError) return error(500, 'INTERNAL')
+        const current = state.invoice.paid ? 'paid' : state.checkoutState
+        return success({ invoiceId, amountPaise: state.invoice.amountPaise, currency: 'INR',
+          state: current, paymentId: current === 'none' ? null : paymentId, ...state.statusPatch })
+      }
       if (path === '/payments/orders') {
+        state.checkoutState = 'creating'
         await state.beforeOrder?.()
-        return state.loseOrder ? route.abort('failed') : success(state.order, 201)
+        if (state.loseOrder) {
+          if (state.noneAfterOrder) state.checkoutState = 'none'
+          return route.abort('failed')
+        }
+        state.checkoutState = 'created'
+        return success(state.order, 201)
       }
       if (path === '/payments/verify') {
         if (state.failVerification) return error(500, 'INTERNAL')
@@ -68,7 +88,9 @@ const mutations = (state) => state.calls.filter(({ method }) => method === 'POST
 
 test('production checkout is unavailable and cannot create a payment order', async ({ page, mock }) => {
   const { state } = await setup(page, mock, { production: true })
-  await expect(await detail(page)).toContainText('Checkout is currently unavailable.')
+  const dialog = await detail(page)
+  await expect(dialog).toContainText('Checkout is currently unavailable.')
+  await expect.poll(() => state.calls.some(({ path, method }) => path === statusPath && method === 'GET')).toBe(true)
   expect(mutations(state)).toHaveLength(0)
 })
 
@@ -81,6 +103,90 @@ for (const restriction of ['paid', 'archived', 'applicationId']) {
     expect(mutations(state)).toHaveLength(0)
   })
 }
+
+for (const checkoutState of ['creating', 'created']) {
+  test('authoritative ' + checkoutState + ' blocks checkout on first view and reload without a local marker', async ({ page, mock }) => {
+    const { state, key } = await setup(page, mock, { checkoutState })
+    for (const reload of [false, true]) {
+      if (reload) await page.reload()
+      const dialog = await detail(page)
+      await expect(dialog.getByText(checkoutState === 'creating' ? /reservation is being created/ : /order already exists/)).toBeVisible()
+      await expect(dialog.getByRole('button', { name: 'Start checkout' })).toHaveCount(0)
+      await expect(dialog.getByRole('button', { name: 'View confirmed receipt' })).toHaveCount(0)
+      expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)).toBeNull()
+    }
+    expect(mutations(state)).toHaveLength(0)
+  })
+}
+
+test('failed and mismatched authoritative status block checkout until a valid read-only recheck', async ({ page, mock }) => {
+  const { state } = await setup(page, mock, { statusError: true })
+  const dialog = await detail(page)
+  const check = dialog.getByRole('button', { name: 'Check payment status' })
+  await expect(dialog.getByText(/Payment status is unavailable/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Start checkout' })).toHaveCount(0)
+  state.statusError = false
+  state.statusPatch = { invoiceId: paymentId }
+  const mismatched = page.waitForResponse((res) => res.url() === apiBase + statusPath && res.status() === 200)
+  await check.click()
+  await mismatched
+  await expect(dialog.getByText(/Payment status is unavailable/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Start checkout' })).toHaveCount(0)
+  state.statusPatch = {}
+  await check.click()
+  await expect(dialog.getByRole('button', { name: 'Start checkout' })).toBeDisabled()
+  expect(mutations(state)).toHaveLength(0)
+})
+
+test('lost verification can become paid only through a matching authoritative recheck', async ({ page, mock }) => {
+  const { state, key } = await setup(page, mock, { failVerification: true })
+  const dialog = await detail(page)
+  await start(dialog)
+  await expect(dialog.getByText(/Payment outcome unresolved/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'View confirmed receipt' })).toHaveCount(0)
+  expect(JSON.parse(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)).paymentId).toBe(paymentId)
+  state.markPaid()
+  state.statusPatch = { paymentId: invoiceId }
+  const check = dialog.getByRole('button', { name: 'Check payment status' })
+  await check.click()
+  await expect(dialog.getByText(/Payment status is unavailable/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'View confirmed receipt' })).toHaveCount(0)
+  state.statusPatch = {}
+  await check.click()
+  await expect(dialog.getByText('Payment confirmed paid.')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'View confirmed receipt' })).toBeVisible()
+  expect(mutations(state).map(({ path }) => path)).toEqual(['/payments/orders', '/payments/verify'])
+})
+
+test('closing the invoice and switching children cancels the obsolete authoritative read', async ({ page, mock }) => {
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let first = true
+  const { state } = await setup(page, mock, { async beforeStatus() {
+    if (!first) return
+    first = false
+    entered.resolve()
+    await release.promise
+    return { invoiceId, amountPaise: invoice.amountPaise, currency: 'INR', state: 'paid', paymentId }
+  } })
+  try {
+    const dialog = await detail(page)
+    await entered.promise
+    const canceled = page.waitForEvent('requestfailed', { predicate: (request) =>
+      request.method() === 'GET' && request.url() === apiBase + statusPath })
+    await dialog.getByRole('button', { name: 'Close dialog' }).click()
+    const selector = page.getByRole('combobox', { name: 'Select child' })
+    await selector.selectOption(child.b)
+    expect((await canceled).failure()?.errorText).toBe('net::ERR_ABORTED')
+    await expect(page.getByRole('heading', { name: 'Invoices for ' + childNames[child.b] })).toBeVisible()
+    await selector.selectOption(child.a)
+    const active = await detail(page)
+    await expect(active.getByRole('button', { name: 'Start checkout' })).toBeDisabled()
+    release.resolve()
+    await expect(active.getByRole('button', { name: 'View confirmed receipt' })).toHaveCount(0)
+    expect(mutations(state)).toHaveLength(0)
+  } finally { release.resolve() }
+})
 
 test('exact paise, duplicate lock, authoritative paid verification, authorized receipt and refresh', async ({ page, mock }) => {
   const arrived = Promise.withResolvers()
@@ -125,6 +231,7 @@ for (const [label, options, message, count] of [
   ['mismatched proof', { mode: 'wrong-proof' }, /Payment outcome unresolved/, 1],
   ['mismatched amount', { order: { ...order, amount: 350_000 } }, /Payment outcome unresolved/, 1],
   ['ambiguous order', { loseOrder: true }, /Payment outcome unresolved/, 1],
+  ['ambiguous order followed by none', { loseOrder: true, noneAfterOrder: true }, /Payment outcome unresolved/, 1],
   ['verification failure', { failVerification: true }, /Payment outcome unresolved/, 2],
   ['pending capture', { status: 'pending' }, /Awaiting backend confirmation/, 2],
 ]) {
@@ -215,10 +322,10 @@ test('preflight blocks a known pending reservation even without a local marker',
   const payerId = mock.parent.users[parentEmails.primary]._id
   const { state } = await setup(page, mock, { payments: [
     { _id: paymentId, invoiceId, payerId, status: 'creating', archived: false },
-  ] })
+  ], checkoutState: 'creating' })
   const dialog = await detail(page)
-  await start(dialog)
-  await expect(dialog.getByText(/payment record already exists/i)).toBeVisible()
+  await expect(dialog.getByText(/reservation is being created/i)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Start checkout' })).toHaveCount(0)
   await expect(dialog.getByRole('button', { name: 'Check payment status' })).toBeVisible()
   expect(mutations(state)).toHaveLength(0)
 })
@@ -226,6 +333,7 @@ test('preflight blocks a known pending reservation even without a local marker',
 test('fresh invoice validation blocks checkout after the amount changes', async ({ page, mock }) => {
   const { state } = await setup(page, mock)
   const dialog = await detail(page)
+  await expect(dialog.getByRole('button', { name: 'Start checkout' })).toBeVisible()
   state.invoice.amountPaise += 1
   await start(dialog)
   await expect(dialog.getByText(/invoice or checkout availability changed/)).toBeVisible()

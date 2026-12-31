@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useStore } from 'react-redux'
 import { Button } from '../../../shared/components/ui/Button.jsx'
-import { createParentPaymentOrder, getChildInvoices, getParentPayments, getPaymentReceipt, verifyParentPayment } from '../api.js'
+import { createParentPaymentOrder, getChildInvoices, getParentPaymentStatus, getPaymentReceipt, verifyParentPayment } from '../api.js'
 import { selectParentSession } from '../childSlice.js'
-import { checkoutAvailable, checkoutProof, clearCheckoutRecovery, confirmedPayment, eligibleInvoice,
-  readCheckoutRecovery, sameInvoice, saveCheckoutRecovery } from '../checkoutData.js'
+import { checkoutAvailable, checkoutProof, clearCheckoutRecovery, eligibleInvoice,
+  readCheckoutRecovery, sameInvoice, saveCheckoutRecovery, statusMatchesRecovery } from '../checkoutData.js'
 import { formatInr, formatPaymentDate } from '../financeData.js'
 
 export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
@@ -12,13 +12,21 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
   const owner = session.userId
   const store = useStore()
   const flight = useRef(null)
+  const knownPayment = useRef(null)
   const [confirmation, setConfirmation] = useState(false)
   const [busy, setBusy] = useState('')
   const [evidence, setEvidence] = useState(() => readCheckoutRecovery(owner, childId, invoice.id))
+  const [status, setStatus] = useState(null)
+  const [reservationSeen, setReservationSeen] = useState(false)
   const [message, setMessage] = useState('')
   const [paymentId, setPaymentId] = useState(null)
   const [receipt, setReceipt] = useState(null)
-  useLayoutEffect(() => () => flight.current?.abort(), [])
+  useLayoutEffect(() => () => {
+    flight.current?.abort()
+    flight.current = null
+  }, [session, childId, revision, invoice.id])
+  const checkOnMount = useEffectEvent(() => { void recheck() })
+  useEffect(() => { checkOnMount() }, [session, childId, revision, invoice.id])
 
   function authorized() {
     const state = store.getState()
@@ -58,21 +66,44 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
     } catch {
       setMessage('Payment confirmed paid. Local review could not be cleared.')
     }
-    onPaid()
+    if (!invoice.paid) onPaid()
+  }
+
+  async function checkStatus(controller) {
+    const confirmed = await getParentPaymentStatus(invoice.id, invoice.amountPaise, controller.signal)
+    if (!current(controller)) return null
+    const saved = readCheckoutRecovery(owner, childId, invoice.id)
+    if (!statusMatchesRecovery(confirmed, saved) ||
+        (invoice.paid && confirmed.state !== 'paid') ||
+        (knownPayment.current && confirmed.paymentId && knownPayment.current !== confirmed.paymentId)) {
+      throw new Error('Inconsistent payment status')
+    }
+    setStatus(confirmed.state)
+    setEvidence(saved)
+    if (confirmed.paymentId) {
+      knownPayment.current = confirmed.paymentId
+      setReservationSeen(true)
+    }
+    if (confirmed.state === 'paid') paid(confirmed.paymentId)
+    else if (confirmed.state === 'creating') setMessage('Payment remains unresolved. The order reservation is being created.')
+    else if (confirmed.state === 'created') setMessage('Payment remains unresolved. An order already exists and cannot be resumed here.')
+    else if (saved || knownPayment.current) {
+      setMessage('Payment remains unresolved. No payment record was found, but this does not confirm the previous attempt failed.')
+    }
+    return confirmed
   }
 
   async function start(event) {
     event.preventDefault()
-    if (!confirmation || !checkoutAvailable(adapter) || !eligibleInvoice(invoice) || paymentId ||
+    if (!confirmation || status !== 'none' || knownPayment.current ||
+        !checkoutAvailable(adapter) || !eligibleInvoice(invoice) || paymentId ||
         readCheckoutRecovery(owner, childId, invoice.id)) return
     const controller = begin('Checking invoice…')
     if (!controller) return
     const { signal } = controller
     let dispatched = false
     try {
-      const [{ invoices }, payments] = await Promise.all([
-        getChildInvoices(childId, signal), getParentPayments(owner, signal),
-      ])
+      const { invoices } = await getChildInvoices(childId, signal)
       if (!current(controller)) return
       const fresh = invoices.find(({ id }) => id === invoice.id)
       if (!eligibleInvoice(fresh) || !sameInvoice(fresh, invoice) || !checkoutAvailable(adapter) ||
@@ -82,13 +113,11 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
         return
       }
 
+      const confirmed = await checkStatus(controller)
+      if (!current(controller) || confirmed?.state !== 'none' || knownPayment.current ||
+          !checkoutAvailable(adapter) || readCheckoutRecovery(owner, childId, invoice.id)) return
+
       const initial = { invoiceId: invoice.id, childId, amountPaise: fresh.amountPaise, paymentId: null, stage: 'order' }
-      const existing = payments.filter((payment) => payment.invoiceId === invoice.id)
-      if (existing.length) {
-        persist({ ...initial, paymentId: existing.length === 1 ? existing[0].id : null })
-        setMessage('A payment record already exists for this invoice. Check its status before taking another action.')
-        return
-      }
       persist(initial)
       dispatched = true
       setBusy('Requesting payment order…')
@@ -100,6 +129,8 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
       }
       const ordered = { ...initial, paymentId: order.paymentId, stage: 'checkout' }
       persist(ordered)
+      knownPayment.current = order.paymentId
+      setReservationSeen(true)
       setBusy('Checkout in progress…')
       const outcome = await adapter.launch(order, { signal })
       if (!current(controller)) return
@@ -112,32 +143,30 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
       const proof = checkoutProof(outcome.proof, order.orderId)
       persist({ ...ordered, stage: 'verification' })
       setBusy('Verifying payment…')
-      const status = await verifyParentPayment(order.paymentId, proof, signal)
+      const verification = await verifyParentPayment(order.paymentId, proof, signal)
       if (!current(controller)) return
-      if (status === 'paid') paid(order.paymentId)
+      if (verification === 'paid') await checkStatus(controller)
       else setMessage('Awaiting backend confirmation.')
     } catch {
-      if (current(controller)) setMessage(dispatched
-        ? 'Payment outcome unresolved. Check payment status before taking another action.'
-        : 'Checkout could not start. Verify invoice access and local review storage. No payment order was requested.')
+      if (current(controller)) {
+        setStatus(null)
+        setMessage(dispatched
+          ? 'Payment outcome unresolved. Check payment status before taking another action.'
+          : 'Checkout could not start. Verify invoice access and local review storage. No payment order was requested.')
+      }
     } finally { finish(controller) }
   }
 
   async function recheck() {
-    const saved = readCheckoutRecovery(owner, childId, invoice.id)
-    if (!saved || saved.invalid) return
     const controller = begin('Checking payment status…')
     if (!controller) return
     try {
-      const [{ invoices }, payments] = await Promise.all([
-        getChildInvoices(childId, controller.signal), getParentPayments(owner, controller.signal),
-      ])
-      if (!current(controller)) return
-      const match = confirmedPayment(invoices.find(({ id }) => id === invoice.id), payments, saved)
-      if (match) paid(match)
-      else setMessage('Payment remains unresolved. A missing or pending record does not release the order. Contact the school if it persists.')
+      await checkStatus(controller)
     } catch {
-      if (current(controller)) setMessage('Payment status is unavailable. The unresolved payment remains blocked.')
+      if (current(controller)) {
+        setStatus(null)
+        setMessage('Payment status is unavailable. Checkout remains blocked until the status can be checked.')
+      }
     } finally { finish(controller) }
   }
 
@@ -163,6 +192,8 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
   }
 
   const available = checkoutAvailable(adapter)
+  const needsReview = evidence || reservationSeen
+  const canStart = !paymentId && !needsReview && status === 'none' && available && eligibleInvoice(invoice)
   return <div className="space-y-3 border-t border-silver-linen pt-4">
     {busy && <p role="status">{busy}</p>}
     {message && <p role="status">{message}</p>}
@@ -170,18 +201,20 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
       <h3 className="font-semibold">Test-mode receipt</h3>
       <p>{receipt.receiptNo} · {formatInr(receipt.amountPaise)} · {formatPaymentDate(receipt.paidAt)} IST</p>
     </div>}
-    {paymentId ? <Button variant="outline" disabled={Boolean(busy)} onClick={openReceipt}>View confirmed receipt</Button>
-      : evidence?.invalid ? <p role="alert">Payment review evidence is unavailable or invalid. Checkout is blocked. Contact the school.</p>
-        : evidence ? <>
-          <p>Payment review required. Checkout remains blocked for this invoice.</p>
-          <Button variant="outline" disabled={Boolean(busy)} onClick={recheck}>Check payment status</Button>
-        </> : eligibleInvoice(invoice) && (available ? <form className="space-y-2" onSubmit={start}>
+    {paymentId ? <Button variant="outline" disabled={Boolean(busy)} onClick={openReceipt}>View confirmed receipt</Button> : <>
+      {evidence?.invalid
+        ? <p role="alert">Payment review evidence is unavailable or invalid. Checkout is blocked. Contact the school.</p>
+        : needsReview && <p>Payment review required. Checkout remains blocked for this invoice.</p>}
+      {!available && eligibleInvoice(invoice) && <p>Checkout is currently unavailable.</p>}
+      {!canStart && <Button variant="outline" disabled={Boolean(busy)} onClick={recheck}>Check payment status</Button>}
+      {canStart && <form className="space-y-2" onSubmit={start}>
           <label className="flex gap-2">
             <input type="checkbox" checked={confirmation} disabled={Boolean(busy)}
               onChange={(event) => setConfirmation(event.target.checked)} />
             I confirm payment of {formatInr(invoice.amountPaise)} for {invoice.head}.
           </label>
           <Button type="submit" disabled={!confirmation || Boolean(busy)}>Start checkout</Button>
-        </form> : <p>Checkout is currently unavailable.</p>)}
+      </form>}
+    </>}
   </div>
 }
