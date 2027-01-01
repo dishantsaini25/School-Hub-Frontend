@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { getChildInvoices, getParentPayments, getPaymentReceipt } from '../api.js'
-import { formatInr, invoicePage, invoiceTotals, parseChildInvoices, parseParentPayments, parsePaymentReceipt } from '../financeData.js'
+import { formatInr, invoicePage, invoiceTotals, pageFinanceRows, parseChildInvoices, parseParentPayments, parsePaymentReceipt,
+  sortPaymentRows } from '../financeData.js'
 
 const id = (number) => String(number).padStart(24, '0')
 const child = id(1)
@@ -62,6 +63,27 @@ test('payment history accepts nullable optional fields and preserves payer-owned
   assert.equal(rows[2].paidAt, paidAt)
   assert.ok(rows.every((row) => !Object.hasOwn(row, 'amountPaise') && !Object.hasOwn(row, 'studentId')))
   assert.deepEqual(parseParentPayments(wrap([]), parent), [])
+})
+
+test('payment pages sort newest first without losing pending or archived records', () => {
+  const source = Array.from({ length: 13 }, (_, index) => ({
+    ...payment, _id: id(100 + index), createdAt: paidAt,
+  }))
+  source[0] = { ...source[0], status: 'paid', paidAt, archived: true }
+  source[1] = { ...source[1], createdAt: null }
+  source[2] = { ...source[2], createdAt: '2026-12-25T08:30:00.000Z' }
+  const rows = parseParentPayments(wrap(source), parent)
+  const sorted = sortPaymentRows(rows)
+  const first = pageFinanceRows(sorted, 1)
+  const last = pageFinanceRows(sorted, 3)
+  assert.deepEqual(first.rows.map(({ id: key }) => key), [id(102), id(112), id(111), id(110), id(109),
+    id(108), id(107), id(106), id(105), id(104)])
+  assert.deepEqual(last.rows.map(({ id: key }) => key), [id(103), id(100), id(101)])
+  assert.deepEqual(last.pagination, { page: 2, limit: 10, total: 13, totalPages: 2 })
+  assert.ok(last.rows[1].archived)
+  assert.equal(first.rows[0].status, 'creating')
+  assert.equal(rows[0].id, id(100))
+  assert.deepEqual(pageFinanceRows([], 3), { rows: [], pagination: { page: 1, limit: 10, total: 0, totalPages: 0 } })
 })
 
 test('payment history rejects another payer and malformed finance data', () => {

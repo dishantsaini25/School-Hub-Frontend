@@ -102,6 +102,23 @@ export function formatPaymentDate(timestamp) {
   return paymentDate.format(new Date(timestamp))
 }
 
+export function sortPaymentRows(rows) {
+  return rows.toSorted((a, b) =>
+    (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || b.id.localeCompare(a.id),
+  )
+}
+
+export function pageFinanceRows(rows, page) {
+  const limit = 10
+  const total = rows.length
+  const totalPages = Math.ceil(total / limit)
+  const current = Math.max(1, Math.min(page, totalPages))
+  return {
+    rows: rows.slice((current - 1) * limit, current * limit),
+    pagination: { page: current, limit, total, totalPages },
+  }
+}
+
 export function invoicePage(invoices, { status, visibility, sort, page }) {
   const rows = invoices.filter((invoice) =>
     (status === 'all' || invoice.paid === (status === 'paid')) &&
@@ -113,12 +130,5 @@ export function invoicePage(invoices, { status, visibility, sort, page }) {
       : a.dueDate.localeCompare(b.dueDate) * (sort === 'due-desc' ? -1 : 1)
     return difference || a.id.localeCompare(b.id)
   })
-  const limit = 10
-  const total = rows.length
-  const totalPages = Math.ceil(total / limit)
-  const current = Math.max(1, Math.min(page, totalPages))
-  return {
-    rows: rows.slice((current - 1) * limit, current * limit),
-    pagination: { page: current, limit, total, totalPages },
-  }
+  return pageFinanceRows(rows, page)
 }

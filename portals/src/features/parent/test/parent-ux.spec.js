@@ -73,10 +73,11 @@ for (const width of [320, 375, 768, 1440]) {
     await expect(quickActions.getByRole('link')).toHaveCount(6)
     await expect(page.getByRole('article').filter({ hasText: 'Published assignments' })).toContainText('0')
     await expect(page.getByText('Unavailable', { exact: true })).toBeVisible()
-    await expect(page.getByText(/Includes archived unpaid invoices/)).toBeVisible()
+    await expect(page.getByText('Unpaid active invoices for this child. Archived invoices are excluded.')).toBeVisible()
     await noOverflow(page)
 
     await navigate(page, 'My Children', width)
+    await expect(page.getByRole('list', { name: 'Linked children' })).toBeVisible()
     await choice(page).focus()
     await expect(choice(page)).toBeFocused()
     await choice(page).selectOption(child.b)
