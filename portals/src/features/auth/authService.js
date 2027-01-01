@@ -9,6 +9,15 @@ import { hostedAuth, portalAuthUrl } from '../../shared/config/env.js'
 const sameUser = (previous, next) => previous?.id === next.id && previous.role === next.role
 const unconfirmedLogout = 'Signed out on this tab. The server did not confirm sign-out.'
 
+// These claims bind the intent to a Login ID. The backend still authenticates the bearer.
+function logoutSession(token, user) {
+  try {
+    const payload = JSON.parse(globalThis.atob(token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')))
+    if (payload.sub === user.id && /^[a-f0-9]{24}$/.test(payload.sid) && Number.isFinite(payload.exp)) return payload
+  } catch { /* A missing or malformed bearer cannot establish the intended session. */ }
+  throw new ApiError('STALE_SESSION')
+}
+
 function projectUser(user) {
   const id = user?._id
   if (typeof id !== 'string' || !id || typeof user.name !== 'string' ||
@@ -46,6 +55,7 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
   let restoreBlocked = false
   let retryWork
   let retryFlight
+  let logoutAllFlight
 
   function publish(status, { user = null, error = null, errorMessage, reset = false } = {}) {
     store.dispatch(authChanged({ status, user, error: error && safeError(error, errorMessage), reset }))
@@ -202,38 +212,73 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
     }
   }
 
-  async function logout(allDevices = false) {
+  function logout(allDevices = false) {
+    if (allDevices !== true) return signOut(false)
+    logoutAllFlight ??= signOut(true).finally(() => { logoutAllFlight = undefined })
+    return logoutAllFlight
+  }
+
+  async function signOut(allDevices) {
     const { status } = store.getState().auth
     if (status === 'recovery-required') throw new ApiError('RECOVERY_REQUIRED')
     if (status === 'displaced') return { revoked: false }
     const token = session.bearer()
+    const expectedUser = store.getState().auth.user
     const epoch = coordinator.currentEpoch()
-    restoreBlocked = true
-    invalidate('unauthenticated')
+    if (!allDevices || !token || !epoch) {
+      restoreBlocked = true
+      invalidate('unauthenticated')
+    }
     const { generation } = session.snapshot()
     try {
       if (!epoch) return { revoked: false }
-      coordinator.assertOwner(epoch)
-      coordinator.suppressRestore()
+      if (!allDevices || !token) {
+        coordinator.assertOwner(epoch)
+        coordinator.suppressRestore()
+      }
       if (!token) return { revoked: false }
+      if (allDevices && refreshFlight?.generation === generation) await refreshFlight.promise
       await coordinator.coordinate(async () => {
         session.assertCurrent(generation)
+        let bearer = token
+        if (allDevices) {
+          coordinator.assertOwner(epoch)
+          const intended = logoutSession(token, expectedUser)
+          bearer = session.bearer()
+          const current = logoutSession(bearer, expectedUser)
+          if (current.sid !== intended.sid) throw new ApiError('STALE_SESSION')
+          if (current.exp * 1000 <= Date.now() + 5000) {
+            const renewed = await coordinator.mutate(epoch, 'refresh', () => readIssued(auth.refresh()))
+            session.assertCurrent(generation)
+            if (!sameUser(expectedUser, renewed.user) || logoutSession(renewed.accessToken, expectedUser).sid !== intended.sid) {
+              throw new ApiError('STALE_SESSION')
+            }
+            bearer = renewed.accessToken
+          }
+          coordinator.suppressRestore()
+          restoreBlocked = true
+        }
         await coordinator.mutate(epoch, 'logout', async () => {
-          const result = await (allDevices === true ? auth.logoutAll(token) : auth.logout(token))
+          const result = await (allDevices ? auth.logoutAll(bearer) : auth.logout(bearer))
           if (result.data !== null) throw new ApiError('INVALID_RESPONSE')
         })
+        if (allDevices && session.snapshot().generation === generation) invalidate('unauthenticated')
       })
       return { revoked: true }
     } catch (raw) {
       const error = normalizeError(raw)
       if (session.snapshot().generation === generation) {
+        if (allDevices) {
+          restoreBlocked = true
+          session.invalidate()
+        }
         if (error.code === 'RECOVERY_REQUIRED') {
-          publish('recovery-required', { error })
+          publish('recovery-required', { error, reset: allDevices })
         } else if (error.code === 'COORDINATION_BUSY' && !error.status) {
           invalidate('coordination-busy', { ...error, message: unconfirmedLogout },
             (next) => retrySignIn(next, error))
         } else {
-          publish('unauthenticated', { error, errorMessage: unconfirmedLogout })
+          publish('unauthenticated', { error, errorMessage: unconfirmedLogout, reset: allDevices })
         }
       }
       throw error

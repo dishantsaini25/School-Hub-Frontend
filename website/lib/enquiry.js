@@ -36,17 +36,17 @@ export function createEnquirySubmission(send = submitEnquiry, {
   let originalBody
 
   function getProof() {
-    if (memory?.expiresAt > clock()) return memory
+    if (memory !== undefined) return memory
     try {
       const value = JSON.parse(storage()?.getItem(recoveryStorageKey) ?? 'null')
       if (hex(value?.key) && hex(value?.token) && value.key !== value.token &&
-          Number.isSafeInteger(value.expiresAt) && value.expiresAt > clock()) return value
+          Number.isSafeInteger(value.expiresAt)) return value
     } catch { /* A failed read cannot reconstruct the proof. */ }
     return null
   }
 
   function clear() {
-    memory = undefined
+    memory = null
     originalBody = undefined
     try { storage()?.removeItem(recoveryStorageKey) } catch { /* The prior receipt can still be checked. */ }
   }
@@ -62,6 +62,17 @@ export function createEnquirySubmission(send = submitEnquiry, {
     } finally {
       pending = false
     }
+  }
+
+  function recoveryProof(update) {
+    if (pending) return null
+    const proof = getProof()
+    if (proof && proof.expiresAt <= clock()) {
+      originalBody = undefined
+      update({ kind: 'expired' })
+      return null
+    }
+    return proof
   }
 
   return {
@@ -84,12 +95,12 @@ export function createEnquirySubmission(send = submitEnquiry, {
       return run(() => send(body, { proof }), update, true)
     },
     check(update) {
-      const proof = getProof()
-      if (!pending && proof) return run(() => recover(proof), update)
+      const proof = recoveryProof(update)
+      if (proof) return run(() => recover(proof), update)
     },
     retry(update) {
-      const proof = getProof()
-      if (!pending && proof && originalBody) return run(async () => {
+      const proof = recoveryProof(update)
+      if (proof && originalBody) return run(async () => {
         const result = await send(originalBody, { proof })
         return result.kind === 'success' ? result : { kind: 'uncertain' }
       }, update)

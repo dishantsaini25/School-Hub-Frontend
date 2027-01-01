@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { Buffer } from 'node:buffer'
 import process from 'node:process'
 import { mockPassword, test as authenticated } from './fixtures/mock-api.js'
 import { apiBase, logIn, portalOrigin, signInButton } from './helpers/portal.js'
@@ -73,3 +74,186 @@ authenticated('invitation mode requires an intentional role and sends no staff-c
   await expect(page.getByRole('status').filter({ hasText: 'Invitation queued for delivery.' })).toBeVisible()
   expect(requests).toEqual([{ name: 'Synthetic Invite', email: 'invite@example.test', role: 'teacher' }])
 })
+
+const identities = {
+  'admin@school.test': { _id: '1'.repeat(24), name: 'First administrator', role: 'admin' },
+  'other@school.test': { _id: '2'.repeat(24), name: 'Second administrator', role: 'admin' },
+}
+
+async function mockSession(context, sessions, device, { logoutFailure, expireLogin = false } = {}) {
+  const headers = { 'access-control-allow-origin': portalOrigin, 'access-control-allow-credentials': 'true',
+    'access-control-allow-headers': 'authorization, content-type, x-portal', 'access-control-allow-methods': 'GET, POST, OPTIONS' }
+  const calls = []
+  let rotate
+  let refreshHold
+  let serial = 0
+  function issue(user, sid, rotation, expired = false) {
+    const claims = { sub: user._id, sid, rot: rotation, exp: Math.floor(Date.now() / 1000) + (expired ? -1 : 900) }
+    const accessToken = 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.test'
+    const session = { user, sid, rotation, accessToken }
+    sessions.set(device, session)
+    return session
+  }
+  await context.route(apiBase + '/**', async (route) => {
+    const request = route.request()
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    const path = new URL(request.url()).pathname.slice('/api/v1'.length)
+    const bearer = await request.headerValue('authorization')
+    calls.push({ path, bearer })
+    const respond = (data) => route.fulfill({ headers, json: { success: true, message: 'OK', data } })
+    const deny = () => route.fulfill({ headers, status: 401,
+      json: { success: false, code: 'UNAUTHORIZED', message: 'Synthetic denial', fieldErrors: {} } })
+    const current = sessions.get(device)
+    if (path === '/auth/login') {
+      const user = identities[request.postDataJSON().email]
+      if (!user) return deny()
+      return respond(issue(user, String(device * 100 + ++serial).padStart(24, '0'), 0, expireLogin))
+    }
+    if (path === '/auth/refresh') {
+      if (!current) return deny()
+      if (refreshHold) {
+        const hold = refreshHold
+        refreshHold = undefined
+        await hold
+      }
+      return respond(issue(current.user, current.sid, current.rotation + 1))
+    }
+    if (!current || bearer !== 'Bearer ' + current.accessToken) return deny()
+    if (path === '/auth/me') return respond(current.user)
+    if (path === '/auth/logout-all') {
+      if (logoutFailure === 'network') return route.abort('failed')
+      if (logoutFailure === 'unauthorized') return deny()
+      for (const [key, session] of sessions) if (session.user._id === current.user._id) sessions.delete(key)
+      return respond(null)
+    }
+    if (path === '/admin/rotate' && rotate) {
+      rotate = false
+      return deny()
+    }
+    return respond([])
+  })
+  return {
+    matching: (path) => calls.filter((call) => call.path === path),
+    pauseNextRefresh() {
+      rotate = true
+      const { promise, resolve } = Promise.withResolvers()
+      refreshHold = promise
+      return resolve
+    },
+  }
+}
+
+async function signInAdmin(page) {
+  await page.goto('/login')
+  await expect(signInButton(page)).toBeEnabled()
+  await logIn(page, 'admin@school.test', mockPassword)
+  await expect(page).toHaveURL(/\/admin\//)
+}
+
+function sessionRead(page, path) {
+  return page.evaluate(async (route) => {
+    const { apiClient } = await import('/src/app/store.js')
+    return apiClient.get(route).then(() => 'ok', (error) => error.code)
+  }, path)
+}
+
+async function startLogoutEverywhere(page, twice = false) {
+  await page.evaluate(async (repeat) => {
+    const { authService } = await import('/src/app/store.js')
+    const request = () => authService.logout(true).then(({ revoked }) => revoked, (error) => error.code)
+    globalThis.pendingLogoutAll = Promise.all(repeat ? [request(), request()] : [request()])
+  }, twice)
+  return () => page.evaluate(() => globalThis.pendingLogoutAll)
+}
+
+test('logout-all waits for a paused refresh and revokes a second device once', async ({ page, context, browser }) => {
+  const sessions = new Map()
+  const mock = await mockSession(context, sessions, 1)
+  const other = await browser.newContext()
+  try {
+    await mockSession(other, sessions, 2)
+    const device = await other.newPage()
+    await signInAdmin(page)
+    await signInAdmin(device)
+    expect(await sessionRead(device, '/admin/probe')).toBe('ok')
+    const refreshes = mock.matching('/auth/refresh').length
+    const release = mock.pauseNextRefresh()
+    const reading = sessionRead(page, '/admin/rotate')
+    await expect.poll(() => mock.matching('/auth/refresh').length).toBe(refreshes + 1)
+    const logoutResult = await startLogoutEverywhere(page, true)
+    expect(mock.matching('/auth/logout-all')).toHaveLength(0)
+    expect(await sessionRead(device, '/admin/probe')).toBe('ok')
+    release()
+    expect(await logoutResult()).toEqual([true, true])
+    await reading
+    expect(mock.matching('/auth/logout-all')).toHaveLength(1)
+    expect(mock.matching('/auth/logout-all')[0].bearer).not.toBe(mock.matching('/admin/rotate')[0].bearer)
+    await expect(signInButton(page)).toBeVisible()
+    expect(await sessionRead(device, '/admin/probe')).toBe('UNAUTHORIZED')
+  } finally {
+    await other.close()
+  }
+})
+
+test('cross-tab takeover during refresh prevents logout-all from the displaced owner', async ({ page, context }) => {
+  const sessions = new Map()
+  const mock = await mockSession(context, sessions, 1)
+  await signInAdmin(page)
+  const second = await context.newPage()
+  await second.goto('/login')
+  const takeover = second.getByRole('button', { name: 'Use this tab' })
+  await expect(takeover).toBeVisible()
+  const refreshes = mock.matching('/auth/refresh').length
+  const release = mock.pauseNextRefresh()
+  const reading = sessionRead(page, '/admin/rotate')
+  await expect.poll(() => mock.matching('/auth/refresh').length).toBe(refreshes + 1)
+  await takeover.click()
+  await expect.poll(() => second.evaluate(async () => (await globalThis.navigator.locks.query())
+    .pending.some(({ name }) => name === 'schoolhub.portal.transition'))).toBe(true)
+  const logoutResult = await startLogoutEverywhere(page)
+  release()
+  await reading
+  expect(['DISPLACED', 'STALE_SESSION']).toContain((await logoutResult())[0])
+  expect(mock.matching('/auth/logout-all')).toHaveLength(0)
+  await expect(second).toHaveURL(/\/admin\//)
+  expect(await sessionRead(second, '/admin/probe')).toBe('ok')
+  expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 2)
+})
+
+test('a queued logout-all cannot revoke the account from an intervening login', async ({ page, context }) => {
+  const sessions = new Map()
+  const mock = await mockSession(context, sessions, 1)
+  await signInAdmin(page)
+  const refreshes = mock.matching('/auth/refresh').length
+  const release = mock.pauseNextRefresh()
+  const reading = sessionRead(page, '/admin/rotate')
+  await expect.poll(() => mock.matching('/auth/refresh').length).toBe(refreshes + 1)
+  const logoutResult = await startLogoutEverywhere(page)
+  const login = page.evaluate(async (password) => {
+    const { authService } = await import('/src/app/store.js')
+    return authService.login({ email: 'other@school.test', password })
+  }, mockPassword)
+  await expect.poll(() => page.evaluate(async () => (await import('/src/app/store.js')).store
+    .getState().auth.status)).toBe('initializing')
+  release()
+  await reading
+  expect(await logoutResult()).toEqual(['STALE_SESSION'])
+  expect((await login).name).toBe('Second administrator')
+  expect(mock.matching('/auth/logout-all')).toHaveLength(0)
+  expect(await sessionRead(page, '/admin/probe')).toBe('ok')
+})
+
+for (const [failure, code] of [['network', 'RECOVERY_REQUIRED'], ['unauthorized', 'UNAUTHORIZED']]) {
+  test('logout-all ' + failure + ' remains unconfirmed after one attempt', async ({ page, context }) => {
+    const sessions = new Map()
+    const mock = await mockSession(context, sessions, 1, { logoutFailure: failure, expireLogin: true })
+    await signInAdmin(page)
+    const refreshes = mock.matching('/auth/refresh').length
+    const logoutResult = await startLogoutEverywhere(page)
+    expect(await logoutResult()).toEqual([code])
+    expect(mock.matching('/auth/logout-all')).toHaveLength(1)
+    expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 1)
+    expect(sessions.size).toBe(1)
+    expect(await page.evaluate(async () => (await import('/src/app/store.js')).store.getState().auth.user)).toBeNull()
+  })
+}

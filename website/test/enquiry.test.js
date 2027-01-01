@@ -81,3 +81,38 @@ test('keeps only proof keys for a reload and retries the same normalized payload
   await next.check(() => {})
   assert.equal(stored.size, 0)
 })
+
+test('expired recovery stays blocked until dismissal and never starts a fresh write', async () => {
+  let now = 100
+  let saved
+  const sent = []
+  const recover = () => assert.fail('Expired proof must not reach receipt recovery')
+  const storage = () => ({ getItem: () => saved, setItem: (_key, value) => { saved = value },
+    removeItem: () => { saved = undefined } })
+  const send = async (_body, { proof }) => {
+    sent.push(proof)
+    return { kind: 'uncertain' }
+  }
+  const options = { recover, storage, clock: () => now }
+  const submission = createEnquirySubmission(send, options)
+  await submission.submit(values, () => {})
+  now = sent[0].expiresAt
+  const outcomes = []
+  submission.check((result) => outcomes.push(result))
+  assert.deepEqual(outcomes, [{ kind: 'expired' }])
+  assert.equal(submission.hasPending(), true)
+  assert.equal(submission.canRetry(), false)
+  await submission.submit(values, () => assert.fail('Must explicitly dismiss the expired enquiry'))
+  const reloaded = createEnquirySubmission(send, options)
+  assert.equal(reloaded.hasPending(), true)
+  reloaded.check((result) => outcomes.push(result))
+  assert.deepEqual(outcomes.at(-1), { kind: 'expired' })
+  await reloaded.submit(values, () => assert.fail('Reload cannot bypass dismissal'))
+  assert.equal(sent.length, 1)
+  reloaded.acknowledge()
+  assert.equal(reloaded.hasPending(), false)
+  assert.equal(sent.length, 1)
+  await reloaded.submit(values, () => {})
+  assert.equal(sent.length, 2)
+  assert.notEqual(sent[0].key, sent[1].key)
+})

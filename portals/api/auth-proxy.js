@@ -1,9 +1,12 @@
+import { validateHeaderValue } from 'node:http'
 import { isIP } from 'node:net'
 import { Buffer } from 'node:buffer'
 import { env } from 'node:process'
 import { URL } from 'node:url'
 
 const { Response, Headers, Request, AbortSignal } = globalThis
+const maxBodyBytes = 4096
+const jsonContentType = /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i
 
 const methods = {
   login: 'POST', refresh: 'POST', logout: 'POST', me: 'GET', password: 'PATCH',
@@ -20,6 +23,8 @@ const noStore = {
 }
 const errorBody = (code, message) => ({ success: false, code, message, fieldErrors: {} })
 const fail = (status, code, message) => Response.json(errorBody(code, message), { status, headers: noStore })
+const badBody = () => fail(400, 'INVALID', 'Expected a valid JSON body')
+const largeBody = () => fail(413, 'INVALID', 'Request is too large')
 
 function secureOrigin(value) {
   const url = new URL(value)
@@ -68,7 +73,7 @@ export function createAuthProxy(config, fetcher = globalThis.fetch) {
     if (origin) headers.set('Origin', origin)
     if (req.method !== 'GET') headers.set('X-Portal', '1')
     const bearer = req.headers.get('authorization')
-    if (bearer) {
+    if (bearer !== null) {
       if (!/^Bearer [A-Za-z0-9_.-]+$/.test(bearer) || bearer.length > 2048)
         return fail(403, 'FORBIDDEN', 'Request denied')
       headers.set('Authorization', bearer)
@@ -83,12 +88,19 @@ export function createAuthProxy(config, fetcher = globalThis.fetch) {
 
     let body
     if (req.method !== 'GET') {
-      if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get('content-type') ?? ''))
-        return fail(400, 'INVALID', 'Expected JSON')
-      if (Number(req.headers.get('content-length')) > 4096)
-        return fail(413, 'INVALID', 'Request is too large')
-      body = await req.text()
-      if (Buffer.byteLength(body) > 4096) return fail(413, 'INVALID', 'Request is too large')
+      if (!jsonContentType.test(req.headers.get('content-type') ?? '')) return badBody()
+      const length = req.headers.get('content-length')
+      if (length !== null && !/^\d+$/.test(length)) return badBody()
+      if (Number(length) > maxBodyBytes) return largeBody()
+      try {
+        const bytes = await req.arrayBuffer()
+        if (bytes.byteLength > maxBodyBytes) return largeBody()
+        body = new globalThis.TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+        const value = JSON.parse(body)
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return badBody()
+      } catch {
+        return badBody()
+      }
       headers.set('Content-Type', 'application/json')
     }
     try {
@@ -110,21 +122,87 @@ export function createAuthProxy(config, fetcher = globalThis.fetch) {
   }
 }
 
-export default async function handler(req, res) {
-  if (!/^\/(?!\/)[^\\]*$/.test(req.url ?? '') || !req.headers.host) {
-    res.statusCode = 403
-    res.setHeader('Cache-Control', noStore['Cache-Control'])
-    return res.end()
-  }
+const singletonHeaders = new Set([
+  'host', 'origin', 'authorization', 'cookie', 'content-type', 'content-length',
+  'content-encoding', 'transfer-encoding', 'x-portal', 'x-vercel-forwarded-for',
+  'x-schoolhub-proxy-secret', 'x-schoolhub-client-ip',
+])
+
+function nativeHeaders(req) {
+  if (!Array.isArray(req.rawHeaders) || req.rawHeaders.length % 2) return null
+  if ([...singletonHeaders].some((name) => Array.isArray(req.headers[name]))) return null
   const headers = new Headers()
-  for (const [name, value] of Object.entries(req.headers)) {
-    if (typeof value === 'string') headers.set(name, value)
+  for (let index = 0; index < req.rawHeaders.length; index += 2) {
+    const name = req.rawHeaders[index].toLowerCase()
+    if (!singletonHeaders.has(name)) continue
+    const value = req.rawHeaders[index + 1]
+    if (headers.has(name) || typeof value !== 'string' || !value.trim()) return null
+    validateHeaderValue(name, value)
+    headers.set(name, value)
   }
-  const body = req.method === 'GET' || req.method === 'HEAD' ? undefined :
-    typeof req.body === 'string' || Buffer.isBuffer(req.body) ? req.body : JSON.stringify(req.body)
-  const request = new Request('https://' + req.headers.host + req.url, { method: req.method, headers, body })
-  const response = await createAuthProxy(env)(request)
+  return headers
+}
+
+async function handleNative(req) {
+  // Vercel's native Node handler requires disabled helpers for raw request access.
+  if ((env.VERCEL === '1' && env.NODEJS_HELPERS !== '0') ||
+      !Array.isArray(req.rawHeaders) || typeof req.iterator !== 'function') {
+    return fail(503, 'UNAVAILABLE', 'Authentication temporarily unavailable')
+  }
+  const headers = nativeHeaders(req)
+  const host = headers?.get('host')
+  const denied = () => fail(403, 'FORBIDDEN', 'Request denied')
+  if (!/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d{1,5})?$/i.test(host ?? '') ||
+      !/^\/(?!\/)[^\\\s]*$/.test(req.url ?? '') ||
+      (headers.has('x-portal') && headers.get('x-portal') !== '1')) return denied()
+  const length = headers.get('content-length')
+  const encoding = headers.get('content-encoding')
+  const transfer = headers.get('transfer-encoding')
+  if ((length !== null && !/^\d+$/.test(length)) ||
+      (encoding !== null && encoding.toLowerCase() !== 'identity') ||
+      (transfer !== null && (transfer.toLowerCase() !== 'chunked' || length !== null))) return badBody()
+  if (Number(length) > maxBodyBytes) return largeBody()
+  const noBody = req.method === 'GET' || req.method === 'HEAD'
+  if (noBody && (Number(length) > 0 || transfer !== null)) return badBody()
+  let body
+  if (!noBody) {
+    const chunks = []
+    let size = 0
+    try {
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        if (!Buffer.isBuffer(chunk)) return badBody()
+        size += chunk.length
+        if (size > maxBodyBytes) {
+          req.resume()
+          return largeBody()
+        }
+        chunks.push(chunk)
+      }
+    } catch {
+      return badBody()
+    }
+    if (length !== null && Number(length) !== size) return badBody()
+    body = Buffer.concat(chunks, size)
+  }
+  const request = new Request('https://' + host + req.url, { method: req.method, headers, body })
+  return createAuthProxy(env)(request)
+}
+
+export default async function handler(req, res) {
+  let response
+  let body
+  try {
+    response = await handleNative(req)
+  } catch {
+    response = fail(400, 'INVALID', 'Invalid authentication request')
+  }
+  try {
+    body = await response.text()
+  } catch {
+    response = fail(503, 'UNAVAILABLE', 'Authentication temporarily unavailable')
+    body = await response.text()
+  }
   res.statusCode = response.status
   response.headers.forEach((value, key) => res.setHeader(key, value))
-  res.end(await response.text())
+  res.end(body)
 }
