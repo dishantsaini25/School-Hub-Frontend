@@ -1,4 +1,4 @@
-import { submitEnquiry } from './api.js'
+import { recoverEnquiry, submitEnquiry } from './api.js'
 
 export const fieldRules = {
   name: { label: 'Name', maxLength: 180, autoComplete: 'name', type: 'text' },
@@ -23,28 +23,76 @@ export function validateEnquiry(values) {
   return { body, errors }
 }
 
-export function createEnquirySubmission(send = submitEnquiry) {
+const recoveryStorageKey = 'schoolhub.enquiry.recovery.v1'
+const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const generateKey = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(32)),
+  value => value.toString(16).padStart(2, '0')).join('')
+
+export function createEnquirySubmission(send = submitEnquiry, {
+  recover = recoverEnquiry, storage = () => globalThis.sessionStorage, clock = Date.now,
+} = {}) {
   let pending = false
-  let unconfirmed = false
+  let memory
+  let originalBody
+
+  function getProof() {
+    if (memory?.expiresAt > clock()) return memory
+    try {
+      const value = JSON.parse(storage()?.getItem(recoveryStorageKey) ?? 'null')
+      if (hex(value?.key) && hex(value?.token) && value.key !== value.token &&
+          Number.isSafeInteger(value.expiresAt) && value.expiresAt > clock()) return value
+    } catch { /* A failed read cannot reconstruct the proof. */ }
+    return null
+  }
+
+  function clear() {
+    memory = undefined
+    originalBody = undefined
+    try { storage()?.removeItem(recoveryStorageKey) } catch { /* The prior receipt can still be checked. */ }
+  }
+
+  async function run(work, update, clearDefinitive = false) {
+    pending = true
+    update({ kind: 'pending' })
+    try {
+      let result
+      try { result = await work() } catch { result = { kind: 'uncertain' } }
+      if (result.kind === 'success' || (clearDefinitive && result.kind !== 'uncertain')) clear()
+      update(result)
+    } finally {
+      pending = false
+    }
+  }
 
   return {
-    acknowledge() { unconfirmed = false },
-    async submit(values, update) {
-      if (pending || unconfirmed) return
+    hasPending: () => Boolean(getProof()),
+    canRetry: () => Boolean(originalBody && getProof()),
+    acknowledge: clear,
+    submit(values, update) {
+      if (pending || getProof()) return
       const { body, errors } = validateEnquiry(values)
-      if (Object.keys(errors).length) {
-        update({ kind: 'validation', errors })
-        return
-      }
-      pending = true
-      update({ kind: 'pending' })
+      if (Object.keys(errors).length) return update({ kind: 'validation', errors })
+      const proof = { key: generateKey(), token: generateKey(), expiresAt: clock() + 86_400_000 }
       try {
-        const result = await send(body)
-        unconfirmed = result.kind === 'uncertain'
-        update(result)
-      } finally {
-        pending = false
+        const target = storage()
+        target?.setItem(recoveryStorageKey, JSON.stringify(proof))
+      } catch {
+        return update({ kind: 'unavailable' })
       }
+      memory = proof
+      originalBody = body
+      return run(() => send(body, { proof }), update, true)
+    },
+    check(update) {
+      const proof = getProof()
+      if (!pending && proof) return run(() => recover(proof), update)
+    },
+    retry(update) {
+      const proof = getProof()
+      if (!pending && proof && originalBody) return run(async () => {
+        const result = await send(originalBody, { proof })
+        return result.kind === 'success' ? result : { kind: 'uncertain' }
+      }, update)
     },
   }
 }

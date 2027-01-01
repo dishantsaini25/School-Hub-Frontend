@@ -1,10 +1,11 @@
 import { Suspense } from 'react'
 import { Header } from '../components/header.jsx'
 import { Footer, OfficeLink, OfficeNote } from '../components/shell.jsx'
-import { portalLoginUrl } from '../lib/config.js'
+import { canonicalOrigin, portalLoginUrl } from '../lib/config.js'
 import './globals.css'
 
 export const metadata = {
+  ...(canonicalOrigin() && { metadataBase: new URL(canonicalOrigin()) }),
   title: { default: 'SchoolHub', template: '%s | SchoolHub' },
   description: 'Explore school information, admissions and campus updates from SchoolHub.',
 }

@@ -1,7 +1,7 @@
 import { Eye, EyeOff } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
-import { Navigate } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { authService } from '../../../app/store.js'
 import SessionStatus from '../../../shared/components/common/SessionStatus.jsx'
 import { navigation } from '../../../shared/config/navigation.js'
@@ -114,6 +114,7 @@ export default function LoginPage() {
           <button className="portal-button w-full" type="submit" disabled={signingIn}>
             {signingIn ? 'Signing in…' : 'Sign in'}
           </button>
+          <Link to="/forgot-password" className="inline-block underline">Forgot password?</Link>
         </form>
       ) : (
         <SessionStatus

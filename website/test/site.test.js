@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { access, readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { campusLinks, contactLink, primaryLinks } from '../lib/navigation.js'
+import { campusLinks, contactLink, informationLinks, primaryLinks } from '../lib/navigation.js'
+import { canonicalOrigin } from '../lib/config.js'
 import cloudinaryImage from '../lib/cloudinary-image.js'
 import { editorialPhotos, excerpt } from '../lib/content.js'
 
@@ -15,6 +16,15 @@ test('site CSS disables nonessential motion and smooth scrolling for the reduced
   const styles = await readFile(new URL('../app/globals.css', import.meta.url), 'utf8')
   assert.match(styles, /@media \(prefers-reduced-motion: reduce\)[\s\S]*scroll-behavior: auto/)
   assert.match(styles, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation: none/)
+})
+
+test('public policy routes exist and canonical URLs exclude credentials, paths and insecure origins', async () => {
+  assert.deepEqual(informationLinks.map(({ href }) => href), ['/privacy', '/policies', '/disclosures'])
+  await Promise.all(informationLinks.map(({ href }) => access(new URL('../app' + href + '/page.jsx', import.meta.url))))
+  assert.equal(canonicalOrigin('https://school.example.test'), 'https://school.example.test')
+  for (const unsafe of ['https://school.example.test/', 'http://school.example.test',
+    'https://user@school.example.test', 'https://school.example.test/privacy'])
+    assert.equal(canonicalOrigin(unsafe), null)
 })
 
 test('generates responsive URLs only for approved Cloudinary image delivery', () => {

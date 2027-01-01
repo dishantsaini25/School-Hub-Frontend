@@ -4,6 +4,7 @@ import { createSession } from '../../shared/api/session.js'
 import { portalRoles } from '../../shared/constants/roles.js'
 import { createAuthApi } from './api.js'
 import { authChanged } from './authSlice.js'
+import { hostedAuth, portalAuthUrl } from '../../shared/config/env.js'
 
 const sameUser = (previous, next) => previous?.id === next.id && previous.role === next.role
 const unconfirmedLogout = 'Signed out on this tab. The server did not confirm sign-out.'
@@ -37,7 +38,9 @@ function safeError(error, message = error.message) {
 export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
   const session = createSession()
   const send = createTransport({ getBaseUrl, adapter })
-  const auth = createAuthApi(send)
+  const auth = createAuthApi(hostedAuth() ? createTransport({
+    getBaseUrl: () => portalAuthUrl(getBaseUrl), adapter, timeout: 70_000, portalAuth: true,
+  }) : send)
   let startup
   let refreshFlight
   let restoreBlocked = false
@@ -199,7 +202,7 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
     }
   }
 
-  async function logout() {
+  async function logout(allDevices = false) {
     const { status } = store.getState().auth
     if (status === 'recovery-required') throw new ApiError('RECOVERY_REQUIRED')
     if (status === 'displaced') return { revoked: false }
@@ -216,7 +219,8 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
       await coordinator.coordinate(async () => {
         session.assertCurrent(generation)
         await coordinator.mutate(epoch, 'logout', async () => {
-          if ((await auth.logout(token)).data !== null) throw new ApiError('INVALID_RESPONSE')
+          const result = await (allDevices === true ? auth.logoutAll(token) : auth.logout(token))
+          if (result.data !== null) throw new ApiError('INVALID_RESPONSE')
         })
       })
       return { revoked: true }
@@ -276,5 +280,17 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
   }
 
   const client = createApiClient({ send, session, refresh })
-  return Object.freeze({ initialize, login, logout, changePassword, takeover, retryCoordination, client })
+  async function requestEmailChange(credentials) {
+    const { generation } = session.snapshot()
+    const token = session.bearer()
+    if (!token) throw new ApiError('UNAUTHORIZED')
+    const { data } = await auth.requestEmailChange(token, credentials)
+    session.assertCurrent(generation)
+    if (data?.accepted !== true) throw new ApiError('INVALID_RESPONSE')
+  }
+  return Object.freeze({
+    initialize, login, logout, changePassword, takeover, retryCoordination, client, requestEmailChange,
+    acceptInvitation: auth.acceptInvitation, forgotPassword: auth.forgotPassword,
+    resetPassword: auth.resetPassword, confirmEmailChange: auth.confirmEmailChange,
+  })
 }

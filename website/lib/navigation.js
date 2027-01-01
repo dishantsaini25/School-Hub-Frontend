@@ -13,3 +13,9 @@ export const campusLinks = [
 ]
 
 export const contactLink = { href: '/contact', label: 'Contact' }
+
+export const informationLinks = [
+  { href: '/privacy', label: 'Privacy' },
+  { href: '/policies', label: 'Policies' },
+  { href: '/disclosures', label: 'Disclosures' },
+]

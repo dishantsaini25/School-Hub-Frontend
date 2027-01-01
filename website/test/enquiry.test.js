@@ -52,3 +52,32 @@ test('holds later submissions after an uncertain response until acknowledged', a
   assert.equal(calls, 2)
   assert.equal(values.message, ' Please send details. ')
 })
+
+test('keeps only proof keys for a reload and retries the same normalized payload while mounted', async () => {
+  const stored = new Map()
+  const storage = () => ({
+    getItem: key => stored.get(key),
+    setItem: (key, value) => stored.set(key, value),
+    removeItem: key => stored.delete(key),
+  })
+  const requests = []
+  const submission = createEnquirySubmission(async (body, options) => {
+    requests.push({ body, proof: options.proof })
+    return { kind: 'uncertain' }
+  }, { storage })
+  await submission.submit(values, () => {})
+  await submission.retry(() => {})
+  assert.deepEqual(requests[0], requests[1])
+  assert.ok(!JSON.stringify([...stored.values()]).includes('visitor@example.test'))
+  const next = createEnquirySubmission(() => assert.fail('Reload cannot issue a new write'), {
+    storage, recover: async proof => {
+      assert.deepEqual(proof, requests[0].proof)
+      return { kind: 'success', ticketId: '1'.repeat(24) }
+    },
+  })
+  assert.equal(next.hasPending(), true)
+  assert.equal(next.canRetry(), false)
+  await next.submit(values, () => assert.fail('Unresolved submission was cleared'))
+  await next.check(() => {})
+  assert.equal(stored.size, 0)
+})

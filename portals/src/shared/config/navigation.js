@@ -51,6 +51,8 @@ export const navigation = {
     { path: 'users', label: 'Accounts', icon: Users },
     { path: 'parent-links', label: 'Parent links', icon: Users },
     { path: 'enquiries', label: 'Enquiries', icon: MessageSquare },
+    { path: 'workflows/applications', label: 'Admissions', icon: ClipboardList },
+    { path: 'workflows/invoices', label: 'Finance', icon: Wallet },
     { path: 'cms/pages', label: 'Content management', icon: FileText },
     { path: 'audit-logs', label: 'Audit logs', icon: ClipboardList },
     { path: 'announcements', label: 'Announcements', icon: Bell },

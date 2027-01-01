@@ -20,7 +20,7 @@ export function EnquiryForm() {
   const buttons = useRef(null)
   const interactive = useSyncExternalStore(subscribe, browserSnapshot, serverSnapshot)
   const pending = state.kind === 'pending'
-  const uncertain = state.kind === 'uncertain'
+  const uncertain = state.kind === 'uncertain' || (interactive && state.kind === 'idle' && submission.hasPending())
 
   const fieldErrors = state.errors ?? Object.fromEntries(
     (state.fields ?? []).map(key => [key, `Check your ${fieldRules[key].label.toLowerCase()}.`]),
@@ -47,7 +47,7 @@ export function EnquiryForm() {
           const id = 'enquiry-' + key
           return <div key={key} className="form-field">
             <label htmlFor={id}>{label}</label>
-            <Input {...rules} id={id} name={key} required readOnly={pending}
+            <Input {...rules} id={id} name={key} required readOnly={pending || uncertain}
               rows={key === 'message' ? 6 : undefined}
               aria-invalid={fieldErrors[key] ? true : undefined}
               aria-describedby={fieldErrors[key] ? id + '-error' : undefined} />
@@ -58,17 +58,21 @@ export function EnquiryForm() {
       <div className="form-feedback">
         <p role="status">{pending ? 'Sending your enquiry…' : state.kind === 'success'
           ? `Enquiry received. Your reference is ${state.ticketId}.` : ''}</p>
-        <p role="alert" className="form-error">{messages[state.kind]}</p>
+        <p role="alert" className="form-error">{messages[uncertain ? 'uncertain' : state.kind]}</p>
       </div>
       <div ref={buttons} className="form-actions">
         <button className="action" type="submit" disabled={!interactive || pending || uncertain}>
           {pending ? 'Sending…' : 'Send enquiry'} <span aria-hidden="true">→</span>
         </button>
+        {uncertain && <button type="button" className="action action--secondary"
+          onClick={() => submission.check(setState)}>Check enquiry receipt</button>}
+        {uncertain && submission.canRetry() && <button type="button" className="action action--secondary"
+          onClick={() => submission.retry(setState)}>Retry the same enquiry</button>}
         {uncertain && <button type="button" className="action action--secondary" onClick={() => {
           submission.acknowledge()
           setState({ kind: 'idle' })
           requestAnimationFrame(() => buttons.current?.querySelector('button')?.focus())
-        }}>Allow another submission</button>}
+        }}>Dismiss unresolved enquiry</button>}
       </div>
     </form>
   )
