@@ -254,6 +254,24 @@ test('section and subject forms load authorized options and submit selected depe
   expect(subjectPost.body).toEqual({ classId: ids.class, name: 'Science', code: 'SCI' })
 })
 
+test('section visibility changes reuse the overlapping class teacher label', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  const active = { _id: ids.section, name: 'Section A', sessionId: ids.session, classId: ids.class,
+    classTeacherId: ids.teacher, capacity: 20 }
+  const archived = { ...active, _id: 'b'.repeat(24), name: 'Section B', archived: true }
+  const api = await installAcademicApi(page, { sections: [active, archived] })
+  const teacherReads = () => api.calls.filter(({ method, path }) =>
+    method === 'GET' && path === `/api/v1/admin/teachers/${ids.teacher}`).length
+  await page.goto('/admin/academics/sections')
+  await expect(page.getByRole('cell', { name: teacher.name, exact: true })).toBeVisible()
+  const before = teacherReads()
+  expect(before).toBeGreaterThan(0)
+
+  await page.getByLabel('Visibility').selectOption('all')
+  await expect(page.getByRole('cell', { name: teacher.name, exact: true })).toHaveCount(2)
+  expect(teacherReads()).toBe(before)
+})
+
 test('academic master routes deny students before requests are sent', async ({ page, mock }) => {
   await signInAs(page, 'student', mock)
   for (const kind of ['sessions', 'classes', 'sections', 'subjects']) {
