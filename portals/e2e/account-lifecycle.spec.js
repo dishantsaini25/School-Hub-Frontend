@@ -80,17 +80,18 @@ const identities = {
   'other@school.test': { _id: '2'.repeat(24), name: 'Second administrator', role: 'admin' },
 }
 
-async function mockSession(context, sessions, device, { logoutFailure, expireLogin = false } = {}) {
+async function mockSession(context, sessions, device, { logoutFailure, loginLifetime = 900 } = {}) {
   const headers = { 'access-control-allow-origin': portalOrigin, 'access-control-allow-credentials': 'true',
     'access-control-allow-headers': 'authorization, content-type, x-portal', 'access-control-allow-methods': 'GET, POST, OPTIONS' }
   const calls = []
   let rotate
   let refreshHold
+  let refreshFailure
   let serial = 0
-  function issue(user, sid, rotation, expired = false) {
-    const claims = { sub: user._id, sid, rot: rotation, exp: Math.floor(Date.now() / 1000) + (expired ? -1 : 900) }
+  function issue(user, sid, rotation, lifetime = 900) {
+    const claims = { sub: user._id, sid, rot: rotation, exp: Math.floor(Date.now() / 1000) + lifetime }
     const accessToken = 'test.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.test'
-    const session = { user, sid, rotation, accessToken }
+    const session = { user, sid, rotation, accessToken, expiresAt: claims.exp * 1000, cookie: sid + '-' + rotation }
     sessions.set(device, session)
     return session
   }
@@ -100,23 +101,33 @@ async function mockSession(context, sessions, device, { logoutFailure, expireLog
     const path = new URL(request.url()).pathname.slice('/api/v1'.length)
     const bearer = await request.headerValue('authorization')
     calls.push({ path, bearer })
-    const respond = (data) => route.fulfill({ headers, json: { success: true, message: 'OK', data } })
-    const deny = () => route.fulfill({ headers, status: 401,
-      json: { success: false, code: 'UNAUTHORIZED', message: 'Synthetic denial', fieldErrors: {} } })
+    const respond = (data, cookie) => route.fulfill({
+      headers: { ...headers, ...(cookie && { 'set-cookie': 'school=' + cookie + '; Path=/api/v1/auth; HttpOnly; SameSite=Strict' }) },
+      json: { success: true, message: 'OK', data },
+    })
+    const deny = (status = 401, code = 'UNAUTHORIZED') => route.fulfill({ headers, status,
+      json: { success: false, code, message: 'Synthetic denial', fieldErrors: {} } })
     const current = sessions.get(device)
     if (path === '/auth/login') {
       const user = identities[request.postDataJSON().email]
       if (!user) return deny()
-      return respond(issue(user, String(device * 100 + ++serial).padStart(24, '0'), 0, expireLogin))
+      const session = issue(user, String(device * 100 + ++serial).padStart(24, '0'), 0, loginLifetime)
+      return respond({ user, accessToken: session.accessToken }, session.cookie)
     }
     if (path === '/auth/refresh') {
-      if (!current) return deny()
+      const cookie = await request.headerValue('cookie')
+      if (!current || !cookie?.split('; ').includes('school=' + current.cookie)) return deny()
+      const failure = refreshFailure
+      refreshFailure = undefined
+      if (failure === 'limit') return deny(429, 'LIMIT')
+      if (failure === 'network') return route.abort('failed')
       if (refreshHold) {
         const hold = refreshHold
         refreshHold = undefined
         await hold
       }
-      return respond(issue(current.user, current.sid, current.rotation + 1))
+      const session = issue(current.user, current.sid, current.rotation + 1)
+      return respond({ user: session.user, accessToken: session.accessToken }, session.cookie)
     }
     if (!current || bearer !== 'Bearer ' + current.accessToken) return deny()
     if (path === '/auth/me') return respond(current.user)
@@ -134,6 +145,7 @@ async function mockSession(context, sessions, device, { logoutFailure, expireLog
   })
   return {
     matching: (path) => calls.filter((call) => call.path === path),
+    failNextRefresh(failure) { refreshFailure = failure },
     pauseNextRefresh() {
       rotate = true
       const { promise, resolve } = Promise.withResolvers()
@@ -240,13 +252,69 @@ test('a queued logout-all cannot revoke the account from an intervening login', 
   expect(await logoutResult()).toEqual(['STALE_SESSION'])
   expect((await login).name).toBe('Second administrator')
   expect(mock.matching('/auth/logout-all')).toHaveLength(0)
+  expect(await page.evaluate(() => globalThis.localStorage.getItem('schoolhub.portal.restore-suppressed'))).toBeNull()
   expect(await sessionRead(page, '/admin/probe')).toBe('ok')
+})
+
+test('a 429 renewing a near-expiry bearer suppresses passive restoration across reload and tabs', async ({ page, context }) => {
+  const sessions = new Map()
+  const mock = await mockSession(context, sessions, 1, { loginLifetime: 4 })
+  await signInAdmin(page)
+  const initial = sessions.get(1)
+  await page.clock.setFixedTime(new Date(initial.expiresAt - 4000))
+  const cookie = async () => (await context.cookies(apiBase + '/auth/refresh')).find(({ name }) => name === 'school')?.value
+  expect(await cookie()).toBe(initial.cookie)
+  const refreshes = mock.matching('/auth/refresh').length
+  mock.failNextRefresh('limit')
+  const logoutResult = await startLogoutEverywhere(page)
+  expect(await logoutResult()).toEqual(['LIMIT'])
+  await expect(page.getByRole('alert')).toHaveText('Signed out on this tab. The server did not confirm sign-out.')
+  expect(mock.matching('/auth/logout-all')).toHaveLength(0)
+  expect(await cookie()).toBe(initial.cookie)
+  expect(sessions.get(1)).toBe(initial)
+  expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 1)
+
+  // The one-shot 429 has cleared. The still-valid refresh cookie must not be used.
+  await page.reload()
+  await expect(signInButton(page)).toBeEnabled()
+  expect(await cookie()).toBe(initial.cookie)
+  expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 1)
+  const peer = await context.newPage()
+  await peer.goto('/login')
+  await peer.getByRole('button', { name: 'Use this tab' }).click()
+  await expect(signInButton(peer)).toBeEnabled()
+  expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 1)
+
+  await logIn(peer, 'other@school.test', mockPassword)
+  await expect(peer).toHaveURL(/\/admin\//)
+  expect(await peer.evaluate(() => globalThis.localStorage.getItem('schoolhub.portal.restore-suppressed'))).toBeNull()
+  expect(sessions.get(1).user).toEqual(identities['other@school.test'])
+  await peer.reload()
+  await expect.poll(() => mock.matching('/auth/refresh').length).toBe(refreshes + 2)
+  await expect(peer).toHaveURL(/\/admin\//)
+})
+
+test('a lost renewal response during logout-all remains unresolved after reload', async ({ page, context }) => {
+  const sessions = new Map()
+  const mock = await mockSession(context, sessions, 1, { loginLifetime: -1 })
+  await signInAdmin(page)
+  const refreshes = mock.matching('/auth/refresh').length
+  mock.failNextRefresh('network')
+  const logoutResult = await startLogoutEverywhere(page)
+  expect(await logoutResult()).toEqual(['RECOVERY_REQUIRED'])
+  await expect(page.getByRole('alert')).toContainText('Session recovery required')
+  expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 1)
+  expect(mock.matching('/auth/logout-all')).toHaveLength(0)
+  expect(await page.evaluate(() => globalThis.localStorage.getItem('schoolhub.portal.restore-suppressed'))).toBe('1')
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText('Session recovery required')
+  expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 1)
 })
 
 for (const [failure, code] of [['network', 'RECOVERY_REQUIRED'], ['unauthorized', 'UNAUTHORIZED']]) {
   test('logout-all ' + failure + ' remains unconfirmed after one attempt', async ({ page, context }) => {
     const sessions = new Map()
-    const mock = await mockSession(context, sessions, 1, { logoutFailure: failure, expireLogin: true })
+    const mock = await mockSession(context, sessions, 1, { logoutFailure: failure, loginLifetime: -1 })
     await signInAdmin(page)
     const refreshes = mock.matching('/auth/refresh').length
     const logoutResult = await startLogoutEverywhere(page)
@@ -255,5 +323,6 @@ for (const [failure, code] of [['network', 'RECOVERY_REQUIRED'], ['unauthorized'
     expect(mock.matching('/auth/refresh')).toHaveLength(refreshes + 1)
     expect(sessions.size).toBe(1)
     expect(await page.evaluate(async () => (await import('/src/app/store.js')).store.getState().auth.user)).toBeNull()
+    expect(await page.evaluate(() => globalThis.localStorage.getItem('schoolhub.portal.restore-suppressed'))).toBe('1')
   })
 }
