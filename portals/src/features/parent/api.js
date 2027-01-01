@@ -5,6 +5,7 @@ import { ApiError } from '../../shared/api/errors.js'
 import { parseAttendance, parseExaminations, parseResults, parseTeacherAllocations, parseTimetable, studentIdPattern } from './academicData.js'
 import { parseChildAssignments, parseLeave, parseLeaveHistory, parseProgress, validateLeaveFields } from './childLearningData.js'
 import { parseChildInvoices, parseParentPayments, parsePaymentReceipt } from './financeData.js'
+import { parsePolicyResponse, validatePolicyQuestion } from './policyData.js'
 
 export async function getLinkedChildren(signal) {
   const { data } = await apiClient.get('/parent/children', {
@@ -129,4 +130,11 @@ export async function getParentPaymentStatus(invoiceId, amountPaise, signal) {
   const { message, data } = await apiClient.get(`/payments/invoices/${invoiceId}/status`, { signal })
   if (message !== 'OK') throw new ApiError('INVALID_RESPONSE')
   return parseCheckoutStatus(data, invoiceId, amountPaise)
+}
+
+export async function queryParentPolicy(value, signal) {
+  const question = validatePolicyQuestion(value)
+  const { data, message } = await apiClient.post('/ai/query', { question }, { signal })
+  if (message !== 'OK') throw new ApiError('INVALID_RESPONSE')
+  return parsePolicyResponse(data)
 }
