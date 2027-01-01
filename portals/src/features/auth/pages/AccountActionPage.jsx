@@ -51,8 +51,16 @@ export default function AccountActionPage({ path }) {
       initialAction = null
       setStatus('success')
     } catch (failure) {
-      if (failure.status === 400) initialAction = null
-      setError(failure.status === 400 ? 'This link is unavailable. Request a new one.' :
+      const invalid = failure.definitive && failure.status === 400 && failure.code === 'INVALID'
+      const rejectedFields = Object.keys(failure.fieldErrors ?? {})
+      if (invalid && action.password && rejectedFields.length === 1 && rejectedFields[0] === 'newPassword') {
+        setFields({ newPassword: failure.fieldErrors.newPassword || 'Choose a password that meets the password requirements.' })
+        setStatus('error')
+        return
+      }
+      const invalidLink = invalid && (rejectedFields.length === 0 || rejectedFields.includes('token'))
+      if (invalidLink) initialAction = null
+      setError(invalidLink ? 'This link is unavailable. Request a new one.' :
         failure.status === 429 ? 'Too many attempts. Wait and try again.' :
           'The result could not be confirmed. If the change was saved, this link may already be used.')
       setStatus('error')

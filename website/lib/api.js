@@ -183,6 +183,9 @@ export async function submitEnquiry(body, options = {}) {
   if (response.kind === 'configuration' || (status === 403 && data?.success === false && data.code === 'FORBIDDEN')) {
     return { kind: 'unavailable' }
   }
+  if (matchesError(response, 409, 'CONFLICT') || matchesError(response, 404, 'NOT_FOUND')) {
+    return { kind: 'uncertain', feedback: 'rejected' }
+  }
   return { kind: 'uncertain' }
 }
 

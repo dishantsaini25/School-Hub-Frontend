@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { Brand } from './brand.jsx'
 import { campusLinks, contactLink, primaryLinks } from '../lib/navigation.js'
 import { Suspense } from 'react'
-import { getPublicContent, publishedInformationLinks } from '../lib/cms.js'
+import { footerInformationLinks, getPublicContent } from '../lib/cms.js'
 
 export async function OfficeLink() {
   const response = await getPublicContent('settings')
@@ -47,5 +47,5 @@ export function Footer({ portal, office }) {
 }
 
 async function InformationLinks() {
-  return (await publishedInformationLinks()).map(({ href, label }) => <Link key={href} href={href}>{label}</Link>)
+  return (await footerInformationLinks()).map(({ href, label }) => <Link key={href} href={href}>{label}</Link>)
 }

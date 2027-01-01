@@ -11,6 +11,12 @@ const messages = {
   uncertain: 'We could not confirm receipt. The school may already have received your enquiry.',
   expired: 'Receipt recovery has expired. The school may already have received your enquiry.',
 }
+const retryMessages = {
+  invalid: 'The retry was rejected. Check the original receipt or dismiss this attempt to edit your details.',
+  'rate-limit': 'The retry was rate-limited. Wait a minute before trying again.',
+  unavailable: 'The enquiry service could not accept the retry. Please try again later.',
+  rejected: 'The enquiry service rejected this request. You can still check the original receipt.',
+}
 const subscribe = () => () => {}
 const browserSnapshot = () => true
 const serverSnapshot = () => false
@@ -62,6 +68,7 @@ export function EnquiryForm() {
         <p role="status">{pending ? 'Sending your enquiry…' : state.kind === 'success'
           ? `Enquiry received. Your reference is ${state.ticketId}.` : ''}</p>
         <p role="alert" className="form-error">{messages[uncertain ? 'uncertain' : state.kind]}</p>
+        {state.feedback && <p role="alert" className="form-error">{retryMessages[state.feedback]}</p>}
       </div>
       <div ref={buttons} className="form-actions">
         <button className="action" type="submit" disabled={!interactive || pending || unresolved}>

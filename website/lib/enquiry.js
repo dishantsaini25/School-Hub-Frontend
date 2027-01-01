@@ -102,7 +102,8 @@ export function createEnquirySubmission(send = submitEnquiry, {
       const proof = recoveryProof(update)
       if (proof && originalBody) return run(async () => {
         const result = await send(originalBody, { proof })
-        return result.kind === 'success' ? result : { kind: 'uncertain' }
+        if (result.kind === 'success' || result.kind === 'uncertain') return result
+        return { ...result, kind: 'uncertain', feedback: result.kind }
       }, update)
     },
   }

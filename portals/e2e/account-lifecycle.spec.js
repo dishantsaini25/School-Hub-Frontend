@@ -6,6 +6,52 @@ import { apiBase, logIn, portalOrigin, signInButton } from './helpers/portal.js'
 
 const validToken = 'b'.repeat(64)
 
+for (const outcome of ['password', 'expired', 'uncertain']) {
+  test('account action handles a server ' + outcome + ' response safely', async ({ page }) => {
+    const posted = []
+    await page.route(apiBase + '/auth/reset-password', async route => {
+      const headers = { 'access-control-allow-origin': portalOrigin,
+        'access-control-allow-headers': 'content-type, x-portal',
+        'access-control-allow-methods': 'POST, OPTIONS' }
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+      posted.push(route.request().postDataJSON())
+      if (outcome === 'uncertain') return route.abort('failed')
+      if (posted.length === 2) return route.fulfill({ headers, json: { success: true, message: 'OK', data: null } })
+      return route.fulfill({ status: 400, headers, json: { success: false, code: 'INVALID',
+        message: outcome === 'password' ? 'INVALID' : 'This link is unavailable',
+        fieldErrors: outcome === 'password' ? { newPassword: 'Maximum 72 bytes' } : {} } })
+    })
+    await page.goto('/reset-password#token=' + validToken)
+    await expect(page).toHaveURL(/\/reset-password$/)
+    const submit = async password => {
+      await page.getByLabel(/^New password/).fill(password)
+      await page.getByLabel('Confirm new password').fill(password)
+      await page.getByRole('button', { name: 'Reset password' }).click()
+    }
+    await submit('synthetic-first-password')
+    if (outcome === 'password') {
+      await expect(page.getByText('Maximum 72 bytes')).toBeVisible()
+      expect(posted).toHaveLength(1)
+      await submit('synthetic-second-password')
+      await expect(page.getByRole('status')).toContainText('Your password was reset')
+      expect(posted).toEqual([
+        { token: validToken, newPassword: 'synthetic-first-password' },
+        { token: validToken, newPassword: 'synthetic-second-password' },
+      ])
+    } else if (outcome === 'expired') {
+      await expect(page.getByRole('alert')).toContainText('This link is unavailable')
+      await expect(page.getByRole('button', { name: 'Reset password' })).toHaveCount(0)
+      expect(posted).toHaveLength(1)
+    } else {
+      await expect(page.getByRole('alert')).toContainText('The result could not be confirmed')
+      await expect(page.getByRole('button', { name: 'Reset password' })).toBeEnabled()
+      expect(posted).toHaveLength(1)
+    }
+    expect(await page.evaluate(() => JSON.stringify([globalThis.localStorage, globalThis.sessionStorage])))
+      .not.toContain(validToken)
+  })
+}
+
 test('activation removes the fragment and consumes the token only after explicit submission', async ({ page }) => {
   const posted = []
   await page.route(apiBase + '/auth/accept-invitation', async (route) => {

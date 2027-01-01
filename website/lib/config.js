@@ -26,3 +26,8 @@ export function canonicalOrigin(value = process.env.SITE_CANONICAL_ORIGIN) {
   const url = webUrl(value)
   return url && url.protocol === 'https:' && url.origin === value ? url.origin : null
 }
+
+export function institutionalMetadata(title, path) {
+  const origin = canonicalOrigin()
+  return { title, ...(origin && { alternates: { canonical: origin + path } }) }
+}

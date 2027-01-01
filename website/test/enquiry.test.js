@@ -4,6 +4,42 @@ import { createEnquirySubmission, validateEnquiry } from '../lib/enquiry.js'
 
 const values = { name: ' Example Visitor ', email: 'VISITOR@example.test', message: ' Please send details. ' }
 
+test('rejected retries show feedback while keeping the original proof for receipt recovery', async () => {
+  let stored
+  const calls = []
+  const states = []
+  const update = state => states.push(state)
+  const responses = [{ kind: 'uncertain' }, { kind: 'invalid', fields: ['message'] }, { kind: 'rate-limit' },
+    { kind: 'uncertain', feedback: 'rejected' }, { kind: 'uncertain' }]
+  const submission = createEnquirySubmission(async (body, { proof }) => {
+    calls.push({ body, proof })
+    return responses.shift()
+  }, {
+    storage: () => ({ setItem: (_, value) => { stored = value }, removeItem: () => { stored = undefined } }),
+    recover: async proof => {
+      assert.deepEqual(proof, calls[0].proof)
+      return { kind: 'success', ticketId: '3'.repeat(24) }
+    },
+  })
+  await submission.submit(values, update)
+  const original = stored
+  for (const feedback of ['invalid', 'rate-limit', 'rejected', undefined]) {
+    await submission.retry(update)
+    assert.equal(states.at(-1).kind, 'uncertain')
+    assert.equal(states.at(-1).feedback, feedback)
+    if (feedback === 'invalid') assert.deepEqual(states.at(-1).fields, ['message'])
+    assert.equal(stored, original)
+    assert.equal(submission.hasPending(), true)
+    assert.equal(submission.canRetry(), true)
+    assert.deepEqual(calls.at(-1), calls[0])
+  }
+  assert.deepEqual(JSON.parse(original), calls[0].proof)
+  await submission.check(update)
+  assert.equal(states.at(-1).kind, 'success')
+  assert.equal(stored, undefined)
+  assert.equal(calls.length, 5)
+})
+
 test('validates required fields, formats, and each field length', () => {
   const blank = validateEnquiry({ name: '  ', email: '', message: '  ' })
   assert.deepEqual(Object.keys(blank.errors), ['name', 'email', 'message'])
