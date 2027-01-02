@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { enrollmentEligible, enrollmentInput, sectionMatches } from './enrollmentApi.js'
+import { applicationDetails } from './admissionApi.js'
+import { enrollmentEligible, enrollmentInput, guardianProvisioningEligible, sectionMatches } from './enrollmentApi.js'
 
 const row = { _id: '1'.repeat(24), sessionId: '2'.repeat(24), classId: '3'.repeat(24), status: 'approved', archived: false }
 const sectionId = '4'.repeat(24)
@@ -25,4 +26,24 @@ test('eligibility and sections require active scoped records and paid invoice ev
   assert.equal(sectionMatches(section, row), true)
   assert.equal(sectionMatches({ ...section, archived: true }, row), false)
   assert.equal(sectionMatches({ ...section, classId: sectionId }, row), false)
+})
+
+test('staff and enrollment eligibility follow the backend provisioning mode without losing recorded decisions', () => {
+  const now = new Date()
+  for (const [enrollmentProvisioning, existing, fresh] of [
+    ['legacy', false, true], ['invite', true, true], ['unavailable', false, false],
+  ]) {
+    for (const [mode, allowed] of [['existing', existing], ['new', fresh]]) {
+      const guardianDecision = { mode, version: 1, verifiedAt: now.toISOString(),
+        validUntil: new Date(+now + 86_400_000).toISOString(),
+        ...(mode === 'existing' && { parentId: '5'.repeat(24) }) }
+      const application = applicationDetails({
+        ...row, studentName: 'Synthetic student', guardianName: 'Synthetic guardian',
+        guardianAssociationVersion: 1, guardianDecision, enrollmentProvisioning,
+      }, row._id)
+      assert.deepEqual(application.guardianDecision, guardianDecision)
+      assert.equal(guardianProvisioningEligible(application, mode), allowed)
+      assert.equal(enrollmentEligible(application, { state: 'paid' }), allowed)
+    }
+  }
 })

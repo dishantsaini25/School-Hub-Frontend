@@ -6,10 +6,15 @@ import { readApplication } from './admissionApi.js'
 
 const emailPattern = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
 
+export function guardianProvisioningEligible(row, mode) {
+  if (mode === 'existing') return row.enrollmentProvisioning === 'invite'
+  return mode === 'new' && ['legacy', 'invite'].includes(row.enrollmentProvisioning)
+}
+
 export function enrollmentEligible(row, invoice) {
   return row?.archived === false && row.status === 'approved' && invoice?.state === 'paid' &&
     (row.guardianAssociationVersion === undefined || (Date.parse(row.guardianDecision?.validUntil) > Date.now() &&
-      (row.guardianDecision.mode === 'new' || row.enrollmentProvisioning === 'invite')))
+      guardianProvisioningEligible(row, row.guardianDecision.mode)))
 }
 
 export function sectionMatches(section, row) {

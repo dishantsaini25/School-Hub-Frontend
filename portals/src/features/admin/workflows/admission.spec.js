@@ -137,6 +137,35 @@ test('guardian verification uses the approved versioned requests for both modes'
   ])
 })
 
+test('returning-family verification and enrollment respect provisioning availability', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const now = new Date()
+  const state = await fixture(page, {
+    row: {
+      _id: id, studentName: 'Synthetic applicant', guardianName: 'Synthetic guardian', classId: '3'.repeat(24),
+      sessionId: '4'.repeat(24), status: 'approved', archived: false, guardianAssociationVersion: 1,
+      guardianDecision: { mode: 'existing', version: 1, parentId: '9'.repeat(24),
+        verifiedAt: now.toISOString(), validUntil: new Date(+now + 86_400_000).toISOString() },
+      enrollmentProvisioning: 'legacy',
+    },
+    invoices: [{ _id: invoiceId, applicationId: id, head: 'Admission', amountPaise: 500_000, paid: true, archived: false }],
+  })
+  for (const [mode, eligible] of [['legacy', false], ['unavailable', false], ['invite', true]]) {
+    state.row.enrollmentProvisioning = mode
+    const dialog = await details(page)
+    const controls = dialog.getByRole('region', { name: 'Guardian verification' })
+    const options = controls.getByLabel('Guardian mode')
+    await expect(controls.getByText(/Recorded guardian: existing/)).toBeVisible()
+    await expect(dialog.getByText(/Confirmed paid admission invoice/)).toBeVisible()
+    await expect(options.locator('option[value="existing"]')).toHaveJSProperty('disabled', !eligible)
+    await expect(options.locator('option[value="new"]')).toHaveJSProperty('disabled', mode === 'unavailable')
+    await expect(dialog.getByRole('button', { name: 'Enroll applicant' })).toHaveCount(eligible ? 1 : 0)
+    if (!eligible) await expect(controls.getByText(/provisioning.*unavailable/i)).toBeVisible()
+    await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  }
+  expect(state.writes).toEqual([])
+})
+
 test('missing Admission fee leaves review available and rejection creates no invoice', async ({ page, mock }) => {
   expect(mock).toBeDefined()
   const state = await fixture(page, { missingFee: true })

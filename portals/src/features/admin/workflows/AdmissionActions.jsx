@@ -3,7 +3,7 @@ import { Button, Input, Modal, Select } from '../../../shared/components/ui/inde
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { AdmissionEnrollmentForm, EnrollmentPlacement, EnrollmentReview } from './AdmissionEnrollmentDialog.jsx'
-import { enrollmentEligible, readEnrollmentReview } from './enrollmentApi.js'
+import { enrollmentEligible, guardianProvisioningEligible, readEnrollmentReview } from './enrollmentApi.js'
 import { adminOwner } from './financeOperations.js'
 import { formatInr, isFinanceId, isFinanceText } from './finance.js'
 import { WorkflowDetails, WorkflowStatus } from './WorkflowPresentation.jsx'
@@ -25,11 +25,14 @@ function GuardianVerification({ row, owner, onSaved, onUncertain }) {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const request = useRef(null)
+  const canVerifyExisting = guardianProvisioningEligible(row, 'existing')
+  const canVerifyNew = guardianProvisioningEligible(row, 'new')
+  const canSave = guardianProvisioningEligible(row, mode)
   useEffect(() => () => request.current?.abort(), [])
 
   async function save(event) {
     event.preventDefault()
-    if (!mode || request.current || adminOwner() !== owner) return
+    if (!canSave || request.current || adminOwner() !== owner) return
     const evidenceRef = reference.trim()
     if (mode === 'existing' ? !isFinanceId(parentId.trim()) || !/^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(evidenceRef)
       : !isFinanceText(reason.trim())) {
@@ -61,9 +64,13 @@ function GuardianVerification({ row, owner, onSaved, onUncertain }) {
     <p>{row.guardianDecision
       ? 'Recorded guardian: ' + row.guardianDecision.mode + ' · Valid until ' + new Date(row.guardianDecision.validUntil).toLocaleString()
       : 'Verify the guardian before the applicant can start a payment.'}</p>
+    {!canVerifyExisting && <p>{canVerifyNew
+      ? 'Returning-family enrollment requires invitation provisioning. Verification and new payment orders for returning families are unavailable in the current mode.'
+      : 'Invitation provisioning is unavailable. Guardian verification and new admission payment orders are paused.'}</p>}
     <form className="space-y-2" onSubmit={save}>
       <Select label="Guardian mode" placeholder="Choose a guardian mode" value={mode} disabled={busy}
-        options={[{ value: 'existing', label: 'Existing Parent' }, { value: 'new', label: 'New Parent' }]}
+        options={[{ value: 'existing', label: 'Existing Parent', disabled: !canVerifyExisting },
+          { value: 'new', label: 'New Parent', disabled: !canVerifyNew }]}
         onChange={(event) => { setMode(event.target.value); setMessage('') }} />
       {mode === 'existing' && <>
         <Input required label="Verified Parent ID" maxLength={24} value={parentId} disabled={busy}
@@ -77,7 +84,7 @@ function GuardianVerification({ row, owner, onSaved, onUncertain }) {
       </>}
       {mode === 'new' && <Input required label="New guardian authorization reason" value={reason} maxLength={180}
         disabled={busy} onChange={(event) => setReason(event.target.value)} />}
-      <Button type="submit" loading={busy} disabled={!mode || busy}>Save guardian verification</Button>
+      <Button type="submit" loading={busy} disabled={!canSave || busy}>Save guardian verification</Button>
     </form>
     {message && <p role="alert">{message}</p>}
   </section>

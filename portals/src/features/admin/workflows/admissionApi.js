@@ -26,7 +26,7 @@ export function applicationDetails(row, id) {
   const { guardianAssociationVersion, guardianDecision, enrollmentProvisioning } = row
   if (guardianAssociationVersion === undefined) return { _id, studentName, guardianName, classId, sessionId, status, archived, note, studentId }
   if (!Number.isSafeInteger(guardianAssociationVersion) || guardianAssociationVersion < 0 ||
-      !['legacy', 'invite'].includes(enrollmentProvisioning) ||
+      !['legacy', 'invite', 'unavailable'].includes(enrollmentProvisioning) ||
       (guardianDecision !== null && (!validGuardianDecision(guardianDecision) ||
         guardianDecision.version !== guardianAssociationVersion))) throw new ApiError('INVALID_RESPONSE')
   return { _id, studentName, guardianName, classId, sessionId, status, archived, note, studentId,
