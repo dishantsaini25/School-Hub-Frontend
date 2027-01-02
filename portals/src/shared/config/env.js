@@ -16,3 +16,8 @@ export function apiBaseUrl(value) {
 }
 
 export const portalApiUrl = () => apiBaseUrl(import.meta.env?.VITE_API_BASE_URL)
+
+export const hostedAuth = () => import.meta.env?.VITE_PORTAL_AUTH_MODE === 'same-origin'
+export const portalAuthUrl = (fallback) => hostedAuth()
+  ? apiBaseUrl(globalThis.location?.origin + '/api/v1')
+  : fallback()

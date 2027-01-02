@@ -132,7 +132,10 @@ export function createSessionCoordinator({ locks, storage, channel, uuid, waitMs
     assertOwner,
     currentEpoch: () => owner?.epoch,
     restoreSuppressed: () => storageCall('getItem', suppressionKey) !== null,
-    suppressRestore: () => storageCall('setItem', suppressionKey, '1'),
+    suppressRestore(epoch) {
+      assertOwner(epoch)
+      storageCall('setItem', suppressionKey, '1')
+    },
     allowRestore: () => storageCall('removeItem', suppressionKey),
     async mutate(epoch, kind, dispatch) {
       // Holding the transition lock covers dispatch through the definitive outcome.

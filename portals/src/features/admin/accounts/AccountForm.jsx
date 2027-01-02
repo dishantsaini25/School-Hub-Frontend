@@ -3,7 +3,7 @@ import { Button, Input, Modal, Select } from '../../../shared/components/ui/inde
 import {
   accountMutationContext, accountPayload, accountRoles, accountScopes, archiveAccount, archivePayload,
   createAccount, reconcileAccount, relatedAccountMutations, resetAccountPassword, resetPasswordPayload,
-  restoreAccount, restorePayload, updateAccount,
+  restoreAccount, restorePayload, updateAccount, invitationsEnabled, sendAccountInvitation,
 } from './api.js'
 
 const roles = accountRoles.map((role) => ({ value: role, label: role }))
@@ -169,6 +169,8 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
             {fieldSpecs.map(([field, label, type]) => (
               <Input key={field} {...fieldProps(field)} ref={field === 'name' ? firstField : undefined}
                 label={label} type={type} required={field === 'name' || field === 'email'}
+                readOnly={field === 'email' && mode === 'edit' &&
+                  (invitationsEnabled || account.emailVerified || account.activationState === 'pending')}
                 helperText={mode === 'edit' && ['code', 'phone'].includes(field) && account[field]
                   ? 'Clearing this value is not supported.' : undefined} />
             ))}
@@ -232,4 +234,51 @@ export default function AccountForm({ mode, scope, account, onClose, unresolved,
       </form>
     </Modal>
   )
+}
+
+export function AccountInvitationForm({ account, scope, onClose }) {
+  const [state, setState] = useState('idle')
+  const [errors, setErrors] = useState({})
+  const request = useRef(null)
+  const fixedRole = accountScopes[scope].role
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function submit(event) {
+    event.preventDefault()
+    if (request.current || state === 'uncertain') return
+    const submission = account ? { data: {}, errors: {} } : accountPayload(
+      scope, Object.fromEntries(new globalThis.FormData(event.currentTarget)), null, { invite: true },
+    )
+    setErrors(submission.errors)
+    if (Object.keys(submission.errors).length) return
+    const controller = new AbortController()
+    request.current = controller
+    setState('pending')
+    try {
+      await sendAccountInvitation(account, submission.data, controller.signal)
+      if (!controller.signal.aborted) onClose(true, 'Invitation queued for delivery.')
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setState(error.definitive ? 'error' : 'uncertain')
+        setErrors({ form: error.definitive ? error.message : 'The invitation could not be confirmed. Review the account before requesting another.' })
+      }
+    } finally {
+      request.current = null
+    }
+  }
+
+  const title = account ? 'Resend invitation' : 'Invite account'
+  return <Modal open title={title} onClose={() => { if (!request.current) onClose(state === 'uncertain') }}>
+    <form className="space-y-4" onSubmit={submit} aria-busy={state === 'pending'}>
+      {account ? <p>Queue a new invitation for {account.name} ({account.email}). The previous link will expire.</p> :
+        <>
+          {fieldSpecs.map(([field, label, type]) => <Input key={field} name={field} label={label} type={type}
+            required={field === 'name' || field === 'email'} error={errors[field]} />)}
+          {fixedRole ? <p className="capitalize">Role: {fixedRole}</p>
+            : <Select name="role" label="Role" options={roles} placeholder="Select a role" defaultValue="" required error={errors.role} />}
+        </>}
+      {errors.form && <p role="alert" className="text-error">{errors.form}</p>}
+      <Button type="submit" disabled={state === 'pending' || state === 'uncertain'}>{title}</Button>
+    </form>
+  </Modal>
 }

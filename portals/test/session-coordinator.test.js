@@ -518,6 +518,40 @@ test('retrying a contended logout keeps restoration suppressed and revocation un
   assert.deepEqual(server.calls, ['/auth/login', '/auth/me'])
 })
 
+for (const [failure, code] of [['storage', 'COORDINATION_UNAVAILABLE'], ['lock', 'COORDINATION_BUSY']]) {
+  test('logout-all with a failed ' + failure + ' does not claim persistent sign-out', async () => {
+    let failStorage = false
+    const suppressionKey = 'schoolhub.portal.restore-suppressed'
+    const realm = browser({ waitMs: 25, failWrite: (key) => failStorage && key === suppressionKey })
+    const user = { ...identity, _id: '1'.repeat(24) }
+    const claims = { sub: user._id, sid: '2'.repeat(24), exp: Math.floor(Date.now() / 1000) + 2 }
+    const accessToken = 'test.' + globalThis.btoa(JSON.stringify(claims)) + '.test'
+    const server = backend(({ path }) => {
+      if (path === '/auth/login') return success({ user, accessToken })
+      if (path === '/auth/me') return success(user)
+      assert.fail('Logout-all must not dispatch without persistent suppression')
+    })
+    const tab = realm.makeTab(server.adapter)
+    await tab.service.login(credentials)
+    const release = failure === 'lock' ? await realm.makeTab(server.adapter).holdTransition() : undefined
+    if (failure === 'storage') failStorage = true
+    const keepAlive = delay(60)
+    try {
+      await assert.rejects(tab.service.logout(true), { code })
+    } finally {
+      await release?.()
+    }
+    await keepAlive
+    const state = tab.store.getState().auth
+    assert.equal(state.status, 'unavailable')
+    assert.equal(state.user, null)
+    assert.match(state.error.message, /could not be completed/)
+    assert.equal(realm.records.has(suppressionKey), false)
+    assert.equal(realm.records.has(operationKey), false)
+    assert.deepEqual(server.calls, ['/auth/login', '/auth/me'])
+  })
+}
+
 test('failure to persist the operation marker prevents HTTP dispatch', async () => {
   const realm = browser({ failWrite: (key) => key.endsWith('unresolved') })
   const server = backend()

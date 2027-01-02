@@ -3,6 +3,7 @@ import { useDispatch, useSelector } from 'react-redux'
 import { Outlet } from 'react-router-dom'
 import { authService } from '../app/store.js'
 import ChangePasswordDialog from '../features/auth/components/ChangePasswordDialog.jsx'
+import AccountSecurityDialog from '../features/auth/components/AccountSecurityDialog.jsx'
 import Header from '../shared/components/common/Header.jsx'
 import Sidebar from '../shared/components/common/Sidebar.jsx'
 import { navigation } from '../shared/config/navigation.js'
@@ -14,6 +15,7 @@ export default function PortalLayout({ role }) {
   const dispatch = useDispatch()
   const section = navigation[role]
   const [changingPassword, setChangingPassword] = useState(false)
+  const [securityOpen, setSecurityOpen] = useState(false)
 
   return (
     <div className="min-h-dvh">
@@ -26,6 +28,8 @@ export default function PortalLayout({ role }) {
         sidebarOpen={sidebarOpen}
         onToggleMenu={() => dispatch(sidebarChanged(!sidebarOpen))}
         onChangePassword={() => setChangingPassword(true)}
+        onEmailChange={() => setSecurityOpen(true)}
+        onLogoutAll={() => { void authService.logout(true).catch(() => {}) }}
         onLogout={() => {
           // Logout errors remain available on the sign-in screen through Redux.
           void authService.logout().catch(() => {})
@@ -47,6 +51,7 @@ export default function PortalLayout({ role }) {
         />
         <main id="portal-content" tabIndex={-1} className="min-w-0 p-4 sm:p-5 lg:p-6">
           {changingPassword && <ChangePasswordDialog key={user.id} onClose={() => setChangingPassword(false)} />}
+          {securityOpen && <AccountSecurityDialog onClose={() => setSecurityOpen(false)} />}
           <Outlet />
         </main>
       </div>

@@ -1,7 +1,8 @@
 import Link from 'next/link'
 import { Brand } from './brand.jsx'
 import { campusLinks, contactLink, primaryLinks } from '../lib/navigation.js'
-import { getPublicContent } from '../lib/cms.js'
+import { Suspense } from 'react'
+import { footerInformationLinks, getPublicContent } from '../lib/cms.js'
 
 export async function OfficeLink() {
   const response = await getPublicContent('settings')
@@ -38,8 +39,13 @@ export function Footer({ portal, office }) {
           <Link href="/contact#enquiry">Make an enquiry</Link>
           {office}
           {portal && <a href={portal}>Portal login <span aria-hidden="true">↗</span></a>}
+          <Suspense fallback={null}><InformationLinks /></Suspense>
         </nav>
       </div>
     </footer>
   )
+}
+
+async function InformationLinks() {
+  return (await footerInformationLinks()).map(({ href, label }) => <Link key={href} href={href}>{label}</Link>)
 }

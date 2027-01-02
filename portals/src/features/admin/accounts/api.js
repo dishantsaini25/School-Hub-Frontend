@@ -12,6 +12,7 @@ export const accountRoles = ['admin', 'teacher', 'student', 'parent']
 export const accountStatuses = ['active', 'archived', 'all']
 export const accountSorts = ['newest', 'oldest', 'nameAsc', 'nameDesc']
 export const accountSearchLimit = 180
+export const invitationsEnabled = import.meta.env?.VITE_ACCOUNT_INVITATIONS === 'true'
 const fields = ['name', 'email', 'code', 'phone']
 const idPattern = /^[a-f0-9]{24}$/
 const emailPattern = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
@@ -35,7 +36,7 @@ export function accountPath(scope, id) {
   return path + '/' + id
 }
 
-export function accountPayload(scope, values, original) {
+export function accountPayload(scope, values, original, { invite = false } = {}) {
   const { role } = collection(scope)
   const errors = {}
   const data = {}
@@ -55,10 +56,12 @@ export function accountPayload(scope, values, original) {
     else errors[field] = 'Enter between 1 and 180 characters.'
   }
   if (!original) {
-    const password = values.password ?? ''
-    const passwordError = passwordPolicyError(password)
-    if (passwordError) errors.password = passwordError
-    else data.password = password
+    if (!invite) {
+      const password = values.password ?? ''
+      const passwordError = passwordPolicyError(password)
+      if (passwordError) errors.password = passwordError
+      else data.password = password
+    } else if (role) data.role = role
     if (!role) {
       if (accountRoles.includes(values.role)) data.role = values.role
       else errors.role = 'Select an account role.'
@@ -109,7 +112,9 @@ export function validateAccount(value, scope, { archived = false, id, status, ro
       typeof isArchived !== 'boolean' || (status !== 'all' && isArchived !== expectedArchive) ||
       !isTimestamp(createdAt) || !isTimestamp(updatedAt) ||
       (Object.hasOwn(value, 'code') && !isText(code)) || (Object.hasOwn(value, 'phone') && !isPhone(phone)) ||
-      (Object.hasOwn(value, 'archiveReason') && !isText(archiveReason))) {
+      (Object.hasOwn(value, 'archiveReason') && !isText(archiveReason)) ||
+      (value.activationState !== undefined && !['active', 'pending'].includes(value.activationState)) ||
+      (value.emailVerified !== undefined && typeof value.emailVerified !== 'boolean')) {
     throw new ApiError('INVALID_RESPONSE')
   }
   return {
@@ -117,6 +122,8 @@ export function validateAccount(value, scope, { archived = false, id, status, ro
     ...(code === undefined ? {} : { code }),
     ...(phone === undefined ? {} : { phone }),
     ...(archiveReason === undefined ? {} : { archiveReason }),
+    ...(value.activationState === undefined ? {} : { activationState: value.activationState }),
+    ...(value.emailVerified === undefined ? {} : { emailVerified: value.emailVerified }),
   }
 }
 
@@ -172,6 +179,15 @@ export async function createAccount(scope, payload, signal) {
     throw new ApiError('INVALID_RESPONSE')
   }
   return account
+}
+
+export async function sendAccountInvitation(account, payload, signal) {
+  const path = account ? accountPath('users', account._id) + '/invitations/resend' : '/admin/users/invitations'
+  const { data } = await apiClient.post(path, payload, { signal })
+  if (!isId(data?.userId) || (account && data.userId !== account._id) ||
+      data.activationState !== 'pending' || !isTimestamp(data.invitationExpiresAt))
+    throw new ApiError('INVALID_RESPONSE')
+  return data
 }
 
 export async function updateAccount(scope, id, payload, signal, role) {

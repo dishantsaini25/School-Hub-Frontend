@@ -1,7 +1,7 @@
 import { PageHeader } from '../../../components/editorial.jsx'
 import { TrackApplication } from '../../../components/track-application.jsx'
 
-export const metadata = { title: 'Track an application' }
+export const metadata = { title: 'Track an application', robots: { index: false, follow: false } }
 
 export default function Track() {
   return <>

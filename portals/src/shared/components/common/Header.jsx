@@ -1,7 +1,7 @@
 import { ChevronDown, GraduationCap, KeyRound, LogOut, Menu, UserRound } from 'lucide-react'
 import { useRef } from 'react'
 
-export default function Header({ name, role, sidebarOpen, onToggleMenu, onLogout, onChangePassword }) {
+export default function Header({ name, role, sidebarOpen, onToggleMenu, onLogout, onChangePassword, onEmailChange, onLogoutAll }) {
   const trigger = useRef(null)
   const panel = useRef(null)
   function choose(action) {
@@ -36,6 +36,12 @@ export default function Header({ name, role, sidebarOpen, onToggleMenu, onLogout
         <button type="button" className="portal-disclosure-action" onClick={() => choose(onLogout)}>
           <LogOut aria-hidden="true" className="size-4" /> Sign out
         </button>
+        {onEmailChange && <button type="button" className="portal-disclosure-action" onClick={() => choose(onEmailChange)}>
+          Verify or change email
+        </button>}
+        {onLogoutAll && <button type="button" className="portal-disclosure-action" onClick={() => choose(onLogoutAll)}>
+          Sign out everywhere
+        </button>}
       </div>
     </header>
   )
