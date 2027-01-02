@@ -1,3 +1,4 @@
+import process from 'node:process'
 import { test, expect } from '@playwright/test'
 import { chatWorld, openRole, student, sibling, parent, teacher, otherTeacher } from './chat-mock.js'
 import { mockFailure, mockPassword } from '../../../../e2e/fixtures/mock-api.js'
@@ -65,7 +66,7 @@ for (const width of [320, 768, 1440]) {
       await expect(page.getByText('Subjects: Synthetic subject', { exact: true })).toBeVisible()
       await search.fill(otherTeacher.name)
       await expect(nav.getByRole('button')).toHaveCount(0)
-      await expect(page.getByText('No conversations match your search.')).toBeVisible()
+      await expect(page.getByText('No conversations on this page match your search.')).toBeVisible()
       await search.fill('SCIENCE')
       const result = nav.getByRole('button', { name: teacher.name, exact: true })
       await expect(result).toBeVisible()
@@ -563,6 +564,105 @@ test('Parent reconciles a lost send with its original opaque ID after reload', a
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled()
     expect(writes(world, '/messages')).toHaveLength(1)
   } finally {
+    await context.close()
+  }
+})
+
+test('Teacher loads a bounded conversation page and deduplicates a shifted boundary', async ({ browser }) => {
+  const world = chatWorld()
+  const children = Array.from({ length: 27 }, (_, index) => (1000 + index).toString(16).padStart(24, '0'))
+  for (const studentId of children) {
+    world.enrollment.add(studentId)
+    world.teachers.set(studentId, teacher)
+    world.conversations.push(world.conversation(studentId, teacher._id, studentId))
+  }
+  const { context, page } = await openRole(browser, world, teacher)
+  try {
+    const list = page.getByRole('navigation', { name: 'Conversations', exact: true })
+    await expect(list.getByRole('button')).toHaveCount(25)
+    const additional = 'e'.repeat(24)
+    world.enrollment.add(additional)
+    world.teachers.set(additional, teacher)
+    world.conversations.unshift(world.conversation(additional, teacher._id, additional))
+    await page.getByRole('button', { name: 'Next conversations' }).click()
+    await expect(list.getByRole('button')).toHaveCount(2)
+    await expect(list.getByText(children[24], { exact: false })).toHaveCount(0)
+    await expect(list.getByText(children[26], { exact: false })).toBeVisible()
+    const reads = world.calls.filter(({ path, method }) => path === '/chat/conversations' && method === 'GET')
+    expect(reads.map(({ url }) => url.searchParams.get('cursor'))).toEqual([null, '25'])
+    await page.getByRole('button', { name: 'Previous conversations' }).click()
+    await expect(list.getByText(additional, { exact: false })).toBeVisible()
+  } finally {
+    await context.close()
+  }
+})
+
+test('realtime identifiers refresh visible history and revoked subscriptions clear it', async ({ browser }) => {
+  test.skip(process.env.VITE_REALTIME_ORIGIN !== 'http://127.0.0.1:5391', 'Requires the loopback-only realtime mock origin')
+  const world = chatWorld()
+  const chat = world.conversation(student._id, teacher._id, parent._id)
+  world.conversations.push(chat)
+  const { context, page } = await openRole(browser, world, parent, { home: 'dashboard' })
+  const packets = []
+  const waiting = []
+  const subscriptions = []
+
+  function enqueue(packet) {
+    const next = waiting.shift()
+    if (next) next(packet)
+    else packets.push(packet)
+  }
+  try {
+    await context.route('http://127.0.0.1:5391/socket.io/**', async (route) => {
+      const http = route.request()
+      const url = new URL(http.url())
+      const headers = {
+        'Access-Control-Allow-Origin': new URL(page.url()).origin,
+        'Content-Type': 'text/plain; charset=UTF-8',
+      }
+      if (http.method() === 'POST') {
+        for (const packet of http.postData().split(String.fromCharCode(30))) {
+          if (packet.startsWith('40')) {
+            expect(JSON.parse(packet.slice(2))).toEqual({ accessToken: 'fixture-' + parent._id })
+            expect(url.search).not.toContain('fixture-')
+            enqueue('40' + JSON.stringify({ sid: 'namespace' }))
+          }
+          const event = /^42(\d+)(\[.*\])$/.exec(packet)
+          if (event) {
+            const [name, payload] = JSON.parse(event[2])
+            subscriptions.push({ name, payload })
+            enqueue('43' + event[1] + '[{"ok":true}]')
+          }
+        }
+        return route.fulfill({ status: 200, headers, body: 'ok' })
+      }
+      const body = !url.searchParams.has('sid')
+        ? '0' + JSON.stringify({ sid: 'loopback', upgrades: [], pingInterval: 25000, pingTimeout: 20000, maxPayload: 8192 })
+        : packets.length ? packets.shift() : await new Promise((resolve) => waiting.push(resolve))
+      if (body !== null) await route.fulfill({ status: 200, headers, body })
+    })
+
+    await page.goto('/parent/communication')
+    const nav = page.getByRole('navigation', { name: 'Conversations', exact: true })
+    await nav.getByRole('button', { name: teacher.name, exact: true }).click()
+    const path = '/chat/conversations/' + chat._id + '/messages'
+    await expect.poll(() => subscriptions).toContainEqual({
+      name: 'conversation:subscribe', payload: { conversationId: chat._id },
+    })
+    await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled()
+    const stored = world.message(chat._id, teacher._id, { text: 'Read from REST after hint', clientMsgId: 'realtime-fixture' })
+    const hint = '42' + JSON.stringify(['message:committed', { conversationId: chat._id, messageId: stored._id }])
+    enqueue(hint)
+    enqueue(hint)
+    await expect(page.getByText(stored.text, { exact: true })).toBeVisible()
+    expect(world.calls.some((call) => call.path === path && call.method === 'GET')).toBe(true)
+    world.linked.delete(student._id)
+    enqueue('42' + JSON.stringify(['conversation:revoked', { conversationId: chat._id }]))
+    await expect(page.getByText('This conversation is no longer in your authorized list.')).toBeVisible()
+    await expect(page.getByText(stored.text, { exact: true })).toHaveCount(0)
+    expect(world.calls.some((call) => call.method !== 'GET')).toBe(false)
+  } finally {
+    for (const resolve of waiting.splice(0)) resolve(null)
     await context.close()
   }
 })

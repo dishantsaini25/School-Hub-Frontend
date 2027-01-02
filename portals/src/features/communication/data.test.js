@@ -65,3 +65,17 @@ test('creation recovery verifies storage, scopes by actor and child, and preserv
   values.set(key, JSON.stringify({ ...newer, text: 'Unexpected private content' }))
   assert.equal(readCreation(marker.actorId, marker.studentId, storage).kind, 'blocked')
 })
+
+test('conversation cursor pages reject data for another child and malformed pagination', async () => {
+  const { parseConversationPage } = await import('./data.js')
+  const actorId = '1'.repeat(24)
+  const studentId = '2'.repeat(24)
+  const teacherId = '3'.repeat(24)
+  const row = { _id: '4'.repeat(24), studentId, teacherId, otherId: actorId, archived: false,
+    createdAt: '2026-12-20T10:00:00.000Z' }
+  const pagination = { limit: 25, hasMore: false, nextCursor: null }
+  assert.deepEqual(parseConversationPage({ data: [row], pagination }, actorId, 'parent', { studentId }),
+    { rows: [row], pagination })
+  assert.throws(() => parseConversationPage({ data: [row], pagination }, actorId, 'parent', { studentId: actorId }))
+  assert.throws(() => parseConversationPage({ data: [row], pagination: { ...pagination, hasMore: true } }, actorId, 'parent'))
+})

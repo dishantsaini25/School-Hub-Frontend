@@ -337,7 +337,25 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
     session.assertCurrent(generation)
     if (data?.accepted !== true) throw new ApiError('INVALID_RESPONSE')
   }
+  function observeRealtimeCredentials(listener) {
+    let revision
+    function sync() {
+      const snapshot = session.snapshot()
+      if (snapshot.revision === revision) return
+      revision = snapshot.revision
+      const { status, user } = store.getState().auth
+      const accessToken = session.bearer()
+      listener(status === 'authenticated' && accessToken && user ? {
+        actorId: user.id, accessToken, generation: snapshot.generation, revision,
+      } : null)
+    }
+    const unsubscribe = store.subscribe(sync)
+    sync()
+    return unsubscribe
+  }
+
   return Object.freeze({
+    observeRealtimeCredentials,
     initialize, login, logout, changePassword, takeover, retryCoordination, client, requestEmailChange,
     acceptInvitation: auth.acceptInvitation, forgotPassword: auth.forgotPassword,
     resetPassword: auth.resetPassword, confirmEmailChange: auth.confirmEmailChange,

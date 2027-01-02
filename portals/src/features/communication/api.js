@@ -1,10 +1,19 @@
 import { apiClient } from '../../app/store.js'
-import { parseConversation, parseMessage, parsePage, parseRows, parseTeacherChoices, requireResponse,
+import { parseConversation, parseConversationPage, parseMessage, parsePage, parseTeacherChoices, requireResponse,
   validateConversationRead, validateSentMessage } from './data.js'
 
-export async function readConversations(actorId, role, signal) {
-  const { data } = await apiClient.get('/chat/conversations', { signal })
-  return parseRows(data, (row) => parseConversation(row, actorId, role))
+export async function readConversations(actorId, role, { cursor, studentId, teacherId }, signal) {
+  const scope = { studentId, teacherId }
+  const response = await apiClient.get('/chat/conversations', {
+    params: { limit: 25, cursor, ...scope }, signal,
+  })
+  return parseConversationPage(response, actorId, role, scope)
+}
+
+export async function findConversation(actorId, role, studentId, teacherId, signal) {
+  const result = await readConversations(actorId, role, { studentId, teacherId }, signal)
+  requireResponse(result.rows.length <= 1 && !result.pagination.hasMore)
+  return result.rows[0] ?? null
 }
 
 export async function readMessages(conversation, page, signal) {

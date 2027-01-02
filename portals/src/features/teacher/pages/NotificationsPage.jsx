@@ -1,5 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useSelector } from 'react-redux'
+import { realtimeClient } from '../../../app/store.js'
+import { useRealtimeUpdates } from '../../../shared/realtime/client.js'
 import { Button } from '../../../shared/components/ui/index.js'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
@@ -14,6 +16,9 @@ function Notifications({ actorId }) {
   const [page, setPage] = useState(1)
   const read = useCallback((signal) => readNotifications(actorId, page, signal), [actorId, page])
   const notifications = useTeacherRead(read)
+  useRealtimeUpdates(realtimeClient, actorId, undefined, (event) => {
+    if (event.type === 'reconcile' || event.type === 'notification:committed') notifications.retry()
+  })
   const action = useWorkflowWrite(actorId, notifications.retry)
   const ready = notifications.status === 'ready'
   const rows = ready ? notifications.data.rows : []

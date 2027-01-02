@@ -26,6 +26,20 @@ export function parsePage(response, expectedPage, parse) {
   return { rows, pagination: p }
 }
 
+export function parseConversationPage(response, actorId, role, { studentId, teacherId } = {}) {
+  const pagination = response?.pagination
+  requireResponse(isRecord(pagination) && pagination.limit === 25 && typeof pagination.hasMore === 'boolean' &&
+    (pagination.hasMore ? typeof pagination.nextCursor === 'string' &&
+      /^[A-Za-z0-9_.-]{1,140}$/.test(pagination.nextCursor) : pagination.nextCursor === null))
+  const rows = parseRows(response.data, (row) => {
+    const parsed = parseConversation(row, actorId, role)
+    requireResponse((!studentId || parsed.studentId === studentId) && (!teacherId || parsed.teacherId === teacherId))
+    return parsed
+  })
+  requireResponse(rows.length <= pagination.limit && (!pagination.hasMore || rows.length === pagination.limit))
+  return { rows, pagination }
+}
+
 export function parseConversation(row, actorId, role = 'teacher') {
   requireResponse(active(row) && [row.studentId, row.teacherId, row.otherId].every(isId) &&
     row.teacherId !== row.otherId && row.teacherId !== row.studentId && time(row.createdAt) &&

@@ -303,8 +303,10 @@ test('renders each guarded communication page and preserves the unknown-route pa
     apiBase + '/teacher/leaves', apiBase + '/chat/conversations', apiBase + '/notifications',
   ].some((endpoint) => url.origin + url.pathname === endpoint), async (route) => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
-    await route.fulfill({ status: 200, headers, json: { ...workflowSuccess([]).body,
-      pagination: { page: 1, limit: 25, total: 0, totalPages: 0 } } })
+    const pagination = new URL(route.request().url()).pathname.endsWith('/chat/conversations')
+      ? { limit: 25, hasMore: false, nextCursor: null }
+      : { page: 1, limit: 25, total: 0, totalPages: 0 }
+    await route.fulfill({ status: 200, headers, json: { ...workflowSuccess([]).body, pagination } })
   })
   for (const [path, title, emptyTitle] of pages) {
     await page.goto('/teacher/' + path)

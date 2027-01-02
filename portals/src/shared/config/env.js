@@ -21,3 +21,12 @@ export const hostedAuth = () => import.meta.env?.VITE_PORTAL_AUTH_MODE === 'same
 export const portalAuthUrl = (fallback) => hostedAuth()
   ? apiBaseUrl(globalThis.location?.origin + '/api/v1')
   : fallback()
+
+export function parseRealtimeOrigin(value) {
+  const origin = typeof value === 'string' ? URL.parse(value) : null
+  if (!origin || value !== origin.origin) return undefined
+  if (origin.protocol === 'https:' || (origin.protocol === 'http:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname))) return origin.origin
+}
+
+export const portalRealtimeOrigin = () => parseRealtimeOrigin(import.meta.env?.VITE_REALTIME_ORIGIN)
