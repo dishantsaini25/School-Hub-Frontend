@@ -5,7 +5,10 @@ const isId = (value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value
 const exact = (payload, fields) => payload && typeof payload === 'object' && !Array.isArray(payload) &&
   Object.keys(payload).length === fields.length && fields.every((field) => Object.hasOwn(payload, field) && isId(payload[field]))
 
-export function createRealtimeClient({ origin, observeCredentials, connect = io }) {
+export function createRealtimeClient({
+  origin, observeCredentials, connect = io,
+  schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout, random = Math.random,
+}) {
   const listeners = new Set()
   const seen = new Set()
   let stopCredentials
@@ -13,6 +16,44 @@ export function createRealtimeClient({ origin, observeCredentials, connect = io 
   let socket
   let subscribedId
   let sequence = 0
+  let deniedId
+  let reconnectTimer
+  let subscribeTimer
+  let connectionFailures = 0
+  let subscriptionFailures = 0
+  let dialing = false
+  let invalidated = false
+
+  function delay(failures) {
+    const ceiling = Math.min(30_000, 1000 * 2 ** Math.min(5, failures))
+    // Jitter within half to full delay, with a 30-second maximum.
+    return Math.floor(ceiling * (0.5 + 0.5 * random()))
+  }
+
+  function clearReconnect() {
+    cancel(reconnectTimer)
+    reconnectTimer = undefined
+  }
+
+  function clearSubscribe() {
+    cancel(subscribeTimer)
+    subscribeTimer = undefined
+  }
+
+  function dial(active) {
+    if (socket !== active || invalidated || dialing || active.connected || !listeners.size) return
+    dialing = true
+    active.connect()
+  }
+
+  function reconnect(active) {
+    if (socket !== active || invalidated || reconnectTimer !== undefined || !listeners.size) return
+    reconnectTimer = schedule(() => {
+      reconnectTimer = undefined
+      dial(active)
+    }, delay(connectionFailures))
+    connectionFailures = Math.min(5, connectionFailures + 1)
+  }
 
   function dispatch(event, specific = false) {
     if (!credentials) return
@@ -29,33 +70,76 @@ export function createRealtimeClient({ origin, observeCredentials, connect = io 
     dispatch(event, specific)
   }
 
-  function updateSubscription() {
-    if (!socket?.connected) return
-    const next = [...listeners].find(({ actorId, conversationId }) =>
-      actorId === credentials.actorId && isId(conversationId))?.conversationId
-    if (next === subscribedId) return
-    const active = socket
-    const previous = subscribedId
+  function revoke(conversationId) {
+    deniedId = conversationId
+    clearSubscribe()
+    subscribedId = undefined
+    sequence++
+    dispatch({ type: 'conversation:revoked', conversationId }, true)
+  }
+
+  function invalidateConnection(active) {
+    if (invalidated) return
+    invalidated = true
+    subscribedId = undefined
+    clearReconnect()
+    clearSubscribe()
+    sequence++
+    dispatch({ type: 'reconcile' })
+    active.disconnect()
+  }
+
+  function requestSubscription(active, conversationId) {
+    if (socket !== active || !active.connected || !listeners.size || invalidated ||
+        subscribedId !== conversationId || deniedId === conversationId) return
     const attempt = ++sequence
-    subscribedId = next
-    if (previous) active.timeout(5000).emit('conversation:unsubscribe', { conversationId: previous }, () => {})
-    if (!next) return
-    active.timeout(5000).emit('conversation:subscribe', { conversationId: next }, (error, ack) => {
-      if (socket !== active || sequence !== attempt || subscribedId !== next || !active.connected) return
-      if (!error && ack?.ok === false && ack.code === 'FORBIDDEN') {
-        subscribedId = undefined
-        dispatch({ type: 'conversation:revoked', conversationId: next }, true)
+    active.timeout(5000).emit('conversation:subscribe', { conversationId }, (error, ack) => {
+      if (socket !== active || sequence !== attempt || subscribedId !== conversationId || !active.connected) return
+      if (!error && ack?.ok === true) {
+        subscriptionFailures = 0
+        dispatch({ type: 'conversation:catchup', conversationId }, true)
         return
       }
-      // Verify the visible history via REST whether or not realtime subscribed successfully.
-      dispatch({ type: 'conversation:catchup', conversationId: next }, true)
+      if (!error && ack?.code === 'FORBIDDEN') return revoke(conversationId)
+      if (!error && ack?.code === 'SESSION_EXPIRED') return invalidateConnection(active)
+      dispatch({ type: 'conversation:catchup', conversationId }, true)
+      if (!error && ack?.code === 'INVALID') return
+      clearSubscribe()
+      subscribeTimer = schedule(() => {
+        subscribeTimer = undefined
+        requestSubscription(active, conversationId)
+      }, delay(subscriptionFailures))
+      subscriptionFailures = Math.min(5, subscriptionFailures + 1)
     })
+  }
+
+  function updateSubscription() {
+    if (!socket?.connected || invalidated) return
+    const next = [...listeners].find(({ actorId, conversationId }) =>
+      actorId === credentials.actorId && isId(conversationId))?.conversationId
+    const target = next === deniedId ? undefined : next
+    if (target === subscribedId) return
+    const active = socket
+    const previous = subscribedId
+    clearSubscribe()
+    sequence++
+    subscriptionFailures = 0
+    subscribedId = target
+    if (previous) active.timeout(5000).emit('conversation:unsubscribe', { conversationId: previous }, () => {})
+    if (target) requestSubscription(active, target)
   }
 
   function stopSocket() {
     const previous = socket
     socket = undefined
     subscribedId = undefined
+    deniedId = undefined
+    dialing = false
+    invalidated = false
+    connectionFailures = 0
+    subscriptionFailures = 0
+    clearReconnect()
+    clearSubscribe()
     sequence++
     previous?.removeAllListeners()
     previous?.disconnect()
@@ -69,41 +153,44 @@ export function createRealtimeClient({ origin, observeCredentials, connect = io 
     if (!next) return
     const active = connect(origin, {
       path: '/socket.io', autoConnect: false, forceNew: true,
-      reconnectionAttempts: 5, timeout: 8000,
+      reconnection: false, timeout: 8000,
       auth: { accessToken: next.accessToken },
     })
     socket = active
 
     active.on('connect', () => {
       if (socket !== active) return
+      dialing = false
+      clearReconnect()
+      connectionFailures = 0
       subscribedId = undefined
       dispatch({ type: 'reconcile' })
       updateSubscription()
     })
-    let invalidated = false
     active.on('session:invalidated', (payload) => {
       if (socket !== active || !payload || Object.keys(payload).length !== 1 ||
         !['SESSION_EXPIRED', 'SESSION_REVOKED', 'SESSION_ROTATED'].includes(payload.code)) return
-      invalidated = true
-      dispatch({ type: 'reconcile' })
+      invalidateConnection(active)
     })
     active.on('disconnect', (reason) => {
       if (socket !== active) return
+      dialing = false
       subscribedId = undefined
+      clearSubscribe()
       sequence++
-      // Socket.IO reconnects after a network failure. A server invalidation can
-      // only recover through the existing REST auth lifecycle and a new revision.
-      if (reason === 'io server disconnect' && !invalidated) dispatch({ type: 'reconcile' })
-      invalidated = false
+      if (invalidated) return
+      if (reason === 'io server disconnect') dispatch({ type: 'reconcile' })
+      reconnect(active)
     })
     active.on('connect_error', (error) => {
-      if (socket === active && error?.data?.code === 'UNAUTHORIZED') dispatch({ type: 'reconcile' })
+      if (socket !== active) return
+      dialing = false
+      if (error?.data?.code === 'UNAUTHORIZED') return invalidateConnection(active)
+      reconnect(active)
     })
     active.on('conversation:revoked', (payload) => {
       if (socket === active && exact(payload, ['conversationId']) && subscribedId === payload.conversationId) {
-        subscribedId = undefined
-        sequence++
-        dispatch({ type: 'conversation:revoked', ...payload }, true)
+        revoke(payload.conversationId)
       }
     })
     active.on('message:committed', (payload) => {
@@ -111,10 +198,10 @@ export function createRealtimeClient({ origin, observeCredentials, connect = io 
         accept('message:' + payload.messageId, { type: 'message:committed', ...payload }, true)
     })
     active.on('notification:committed', (payload) => {
-      if (socket === active && exact(payload, ['notificationId']))
+      if (socket === active && !invalidated && exact(payload, ['notificationId']))
         accept('notification:' + payload.notificationId, { type: 'notification:committed', ...payload }, false)
     })
-    active.connect()
+    dial(active)
   }
 
   return {

@@ -13,8 +13,16 @@ const notificationId = '6'.repeat(24)
 function harness(origin = 'https://realtime.example.test') {
   let observer
   const sockets = []
+  const queue = new Map()
+  let timerId = 0
   const client = createRealtimeClient({
     origin,
+    random: () => 0.5,
+    schedule(callback, delay) {
+      queue.set(++timerId, { callback, delay })
+      return timerId
+    },
+    cancel(id) { queue.delete(id) },
     observeCredentials(callback) {
       observer = callback
       callback(null)
@@ -28,7 +36,8 @@ function harness(origin = 'https://realtime.example.test') {
         on(name, handle) { handlers.set(name, handle) },
         listener(name) { return handlers.get(name) },
         receive(name, value) { handlers.get(name)?.(value) },
-        connect() {},
+        attempts: 0,
+        connect() { socket.attempts++ },
         disconnect() { socket.connected = false },
         removeAllListeners() { handlers.clear() },
         enter() {
@@ -47,6 +56,13 @@ function harness(origin = 'https://realtime.example.test') {
     client, sockets,
     credentials(value) { observer(value) },
     observing() { return Boolean(observer) },
+    delays() { return [...queue.values()].map(({ delay }) => delay) },
+    fire() {
+      const [id, scheduled] = queue.entries().next().value
+      queue.delete(id)
+      scheduled.callback()
+      return scheduled.delay
+    },
   }
 }
 
@@ -135,4 +151,99 @@ test('unconfigured realtime leaves REST listeners without a socket or credential
   h.client.subscribe(actor, conversationId, () => assert.fail('Unexpected update'))()
   assert.equal(h.observing(), false)
   assert.deepEqual(h.sockets, [])
+})
+
+const credentials = { actorId: actor, generation: 0, revision: 1, accessToken: 'test-bearer' }
+
+test('recovers beyond five outages and temporary server disconnects using one bounded timer', async () => {
+  const h = harness()
+  const events = []
+  const stop = h.client.subscribe(actor, conversationId, (event) => events.push(event))
+  h.credentials(credentials)
+  const socket = h.sockets[0]
+  assert.equal(socket.options.reconnection, false)
+  const delays = []
+  for (let i = 0; i < 10; i++) {
+    socket.receive('connect_error', new Error('Unavailable'))
+    socket.receive('connect_error', new Error('Duplicate transport failure'))
+    assert.equal(h.delays().length, 1)
+    delays.push(h.fire())
+  }
+  assert.equal(socket.attempts, 11)
+  assert.deepEqual(delays, [750, 1500, 3000, 6000, 12000, 22500, 22500, 22500, 22500, 22500])
+  socket.enter()
+  socket.requests.at(-1).ack(null, { ok: true })
+  socket.receive('message:committed', { conversationId, messageId })
+  socket.connected = false
+  socket.receive('disconnect', 'io server disconnect')
+  assert.deepEqual(h.delays(), [750])
+  h.fire()
+  socket.enter()
+  socket.requests.at(-1).ack(null, { ok: true })
+  socket.receive('message:committed', { conversationId, messageId })
+  assert.equal(events.filter(({ type }) => type === 'message:committed').length, 1)
+  assert.equal(events.filter(({ type }) => type === 'conversation:catchup').length, 2)
+  assert.equal(h.sockets.length, 1)
+  stop()
+  await Promise.resolve()
+  assert.deepEqual(h.delays(), [])
+})
+
+test('retries lost and transient subscription acknowledgements, then stops after revocation', async () => {
+  const h = harness()
+  const seen = []
+  const stop = h.client.subscribe(actor, conversationId, (event) => seen.push(event))
+  h.credentials(credentials)
+  const socket = h.sockets[0]
+  socket.enter()
+  const first = socket.requests.at(-1)
+  first.ack(new Error('Ack timed out'))
+  assert.equal(h.fire(), 750)
+  first.ack(null, { ok: false, code: 'FORBIDDEN' })
+  assert.ok(!seen.some(({ type }) => type === 'conversation:revoked'))
+  socket.requests.at(-1).ack(null, { ok: false, code: 'UNAVAILABLE' })
+  assert.equal(h.fire(), 1500)
+  socket.requests.at(-1).ack(null, { ok: true })
+  assert.deepEqual(h.delays(), [])
+  socket.receive('conversation:revoked', { conversationId })
+  assert.equal(seen.at(-1).type, 'conversation:revoked')
+  socket.connected = false
+  socket.receive('disconnect', 'transport close')
+  h.fire()
+  const requests = socket.requests.length
+  socket.enter()
+  assert.equal(socket.requests.length, requests)
+  stop()
+  await Promise.resolve()
+})
+
+test('invalidated sessions reconcile through REST and actor changes or logout cancel old reconnects', async () => {
+  const h = harness()
+  const seen = []
+  const stop = h.client.subscribe(actor, conversationId, (event) => seen.push(event))
+  h.credentials(credentials)
+  const socket = h.sockets[0]
+  socket.enter()
+  socket.receive('session:invalidated', { code: 'SESSION_EXPIRED' })
+  socket.receive('disconnect', 'io server disconnect')
+  assert.deepEqual(h.delays(), [])
+  assert.deepEqual(seen.map(({ type }) => type), ['reconcile', 'reconcile'])
+
+  const staleAck = socket.requests[0].ack
+  h.credentials({ ...credentials, revision: 2 })
+  h.sockets[1].receive('connect_error', { data: { code: 'UNAUTHORIZED' } })
+  assert.deepEqual(h.delays(), [])
+  assert.equal(seen.at(-1).type, 'reconcile')
+  h.credentials({ ...credentials, revision: 3 })
+  h.sockets[2].receive('connect_error', { data: { code: 'UNAVAILABLE' } })
+  assert.equal(h.delays().length, 1)
+  h.credentials({ ...credentials, actorId: other, generation: 1, revision: 4 })
+  assert.deepEqual(h.delays(), [])
+  h.sockets[3].receive('connect_error', new Error('Temporary'))
+  h.credentials(null)
+  assert.deepEqual(h.delays(), [])
+  staleAck(null, { ok: true })
+  assert.ok(!seen.some(({ type }) => type === 'conversation:catchup'))
+  stop()
+  await Promise.resolve()
 })
