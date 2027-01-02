@@ -254,6 +254,72 @@ test('section and subject forms load authorized options and submit selected depe
   expect(subjectPost.body).toEqual({ classId: ids.class, name: 'Science', code: 'SCI' })
 })
 
+test('section visibility changes reuse the overlapping class teacher label', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  const active = { _id: ids.section, name: 'Section A', sessionId: ids.session, classId: ids.class,
+    classTeacherId: ids.teacher, capacity: 20 }
+  const archived = { ...active, _id: 'b'.repeat(24), name: 'Section B', archived: true }
+  const api = await installAcademicApi(page, { sections: [active, archived] })
+  const teacherReads = () => api.calls.filter(({ method, path }) =>
+    method === 'GET' && path === `/api/v1/admin/teachers/${ids.teacher}`).length
+  await page.goto('/admin/academics/sections')
+  await expect(page.getByRole('cell', { name: teacher.name, exact: true })).toBeVisible()
+  const before = teacherReads()
+  expect(before).toBeGreaterThan(0)
+
+  await page.getByLabel('Visibility').selectOption('all')
+  await expect(page.getByRole('cell', { name: teacher.name, exact: true })).toHaveCount(2)
+  expect(teacherReads()).toBe(before)
+})
+
+test('refresh picks up teacher rename, archive and restore and discards an obsolete label read', async ({ page, mock }) => {
+  await signInAs(page, 'admin', mock)
+  await installAcademicApi(page, { sections: [{
+    _id: ids.section, name: 'Section A', sessionId: ids.session, classId: ids.class,
+    classTeacherId: ids.teacher, capacity: 20,
+  }] })
+  const path = `/api/v1/admin/teachers/${ids.teacher}`
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let account = teacher
+  await page.route((url) => url.pathname === path, async (route) => {
+    const data = account
+    if (data.name === 'Obsolete teacher') {
+      started.resolve()
+      await release.promise
+    }
+    await route.fulfill({ json: { success: true, data } })
+  })
+
+  await page.goto('/admin/academics/sections')
+  const label = (name) => page.getByRole('cell', { name, exact: true })
+  const refresh = page.getByRole('button', { name: 'Refresh records' })
+  await expect(label(teacher.name)).toBeVisible()
+  account = { ...teacher, name: 'Renamed teacher' }
+  await refresh.click()
+  await expect(label('Renamed teacher')).toBeVisible()
+  account = { ...account, archived: true }
+  await refresh.click()
+  await expect(label('Renamed teacher (archived)')).toBeVisible()
+
+  account = { ...account, name: 'Obsolete teacher' }
+  try {
+    await refresh.click()
+    await started.promise
+    await expect(label('Renamed teacher (archived)')).toHaveCount(0)
+    const cancelled = page.waitForEvent('requestfailed', {
+      predicate: (request) => new URL(request.url()).pathname === path,
+    })
+    account = { ...teacher, name: 'Renamed teacher', archived: false }
+    await refresh.click()
+    await cancelled
+    await expect(label('Renamed teacher')).toBeVisible()
+  } finally {
+    release.resolve()
+  }
+  await expect(label('Obsolete teacher (archived)')).toHaveCount(0)
+})
+
 test('academic master routes deny students before requests are sent', async ({ page, mock }) => {
   await signInAs(page, 'student', mock)
   for (const kind of ['sessions', 'classes', 'sections', 'subjects']) {

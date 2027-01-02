@@ -21,3 +21,13 @@ export function apiBaseUrl(value = process.env.NEXT_PUBLIC_API_BASE_URL) {
 export function portalLoginUrl(value = process.env.NEXT_PUBLIC_PORTAL_LOGIN_URL) {
   return webUrl(value)?.href ?? null
 }
+
+export function canonicalOrigin(value = process.env.SITE_CANONICAL_ORIGIN) {
+  const url = webUrl(value)
+  return url && url.protocol === 'https:' && url.origin === value ? url.origin : null
+}
+
+export function institutionalMetadata(title, path) {
+  const origin = canonicalOrigin()
+  return { title, ...(origin && { alternates: { canonical: origin + path } }) }
+}

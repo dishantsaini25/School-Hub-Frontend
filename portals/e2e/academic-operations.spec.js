@@ -216,6 +216,10 @@ test('enrollment create and edit submit only existing contract fields', async ({
   const calls = await fixture(page)
   expect(mock.count('/auth/login')).toBe(1)
   await page.goto('/admin/academics/enrollments')
+  const studentReads = () => calls.filter(({ method, name, id }) =>
+    method === 'GET' && name === 'students' && id === ids.student).length
+  await expect(page.getByRole('cell', { name: 'Student', exact: true })).toBeVisible()
+  const initialReads = studentReads()
   await page.getByRole('button', { name: 'Add record' }).click()
   let form = page.getByRole('dialog')
   await form.getByRole('combobox', { name: 'Student', exact: true }).click()
@@ -225,6 +229,8 @@ test('enrollment create and edit submit only existing contract fields', async ({
   await form.getByLabel('Roll number').fill('R-3')
   await form.getByRole('button', { name: 'Save record' }).click()
   const added = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'R-3', exact: true }) })
+  await expect(added.getByRole('cell', { name: 'Student', exact: true })).toBeVisible()
+  expect(studentReads()).toBeGreaterThan(initialReads)
   await added.getByRole('button', { name: /^Edit for / }).click()
   form = page.getByRole('dialog')
   await expect(form.getByRole('combobox', { name: 'Session', exact: true })).toHaveCount(0)
@@ -235,6 +241,47 @@ test('enrollment create and edit submit only existing contract fields', async ({
     ['POST', { studentId: ids.student, sessionId: ids.session, sectionId: ids.section, rollNo: 'R-3' }],
     ['PATCH', { rollNo: 'R-4' }],
   ])
+})
+
+test('enrollment label denial clears cached names and a list retry rereads the label', async ({ page, mock }) => {
+  const calls = await fixture(page)
+  expect(mock.count('/auth/login')).toBe(1)
+  let denied = false
+  let listFails = false
+  await page.route((url) => url.pathname === `/api/v1/admin/students/${ids.student}`, async (route) => {
+    if (!denied) return route.fallback()
+    return route.fulfill({ status: 403, json: { success: false, code: 'FORBIDDEN', message: 'Fixture access denied' } })
+  })
+  await page.route((url) => url.pathname === '/api/v1/admin/enrollments', async (route) => {
+    if (!listFails) return route.fallback()
+    return route.fulfill({ status: 500, json: { success: false, code: 'INTERNAL', message: 'Fixture list failure' } })
+  })
+  await page.goto('/admin/academics/enrollments')
+  const student = page.getByRole('cell', { name: 'Student', exact: true })
+  await expect(student).toBeVisible()
+  const initialReads = calls.filter(({ name, id }) => name === 'students' && id === ids.student).length
+  await page.getByLabel('Visibility').selectOption('all')
+  await expect(student).toHaveCount(2)
+  expect(calls.filter(({ name, id }) => name === 'students' && id === ids.student)).toHaveLength(initialReads)
+
+  denied = true
+  const refusal = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/v1/admin/students/${ids.student}` && response.status() === 403)
+  const refresh = page.getByRole('button', { name: 'Refresh records' })
+  await refresh.click()
+  await refusal
+  await expect(page.getByRole('cell', { name: 'Student unavailable', exact: true })).toHaveCount(2)
+  await expect(student).toHaveCount(0)
+  await expect(page.getByLabel('Visibility')).toHaveValue('all')
+
+  listFails = true
+  await refresh.click()
+  await expect(page.getByRole('heading', { name: 'Academic records unavailable' })).toBeVisible()
+  denied = false
+  listFails = false
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(student).toHaveCount(2)
+  expect(calls.filter(({ name, id }) => name === 'students' && id === ids.student).length).toBeGreaterThan(initialReads)
 })
 
 test('reference reload disables stale options and retry uses the newly loaded choices', async ({ page, mock }) => {

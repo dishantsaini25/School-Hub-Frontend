@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": { "api/auth-proxy.js": { "maxDuration": 75 } },
+  "rewrites": [
+    { "source": "/api/v1/auth/:operation", "destination": "/api/auth-proxy?__operation=:operation" },
+    { "source": "/((?!api(?:/|$)|assets(?:/|$)).*)", "destination": "/index.html" }
+  ],
+  "headers": [
+    { "source": "/:action(activate|reset-password|confirm-email-change)", "headers": [
+      { "key": "Referrer-Policy", "value": "no-referrer" },
+      { "key": "Cache-Control", "value": "private, no-store" },
+      { "key": "X-Robots-Tag", "value": "noindex" }
+    ] }
+  ]
+}

@@ -22,13 +22,18 @@ export default function SessionFilter({ studentId, children }) {
     const controller = new AbortController()
     getStudentAcademicSessions(studentId, page, controller.signal).then(
       (data) => {
-        if (!controller.signal.aborted) setSettled({ page, attempt, data })
+        if (controller.signal.aborted) return
+        setSettled((previous) => ({
+          page, attempt, data,
+          current: data.sessions.find(({ isCurrent }) => isCurrent) ??
+            (previous?.current?._id === data.currentSessionId ? previous.current : undefined),
+        }))
       },
       (error) => {
         if (controller.signal.aborted) return
         const denied = clearsSelection(error)
         if (denied) setSelected(null)
-        setSettled((previous) => ({ page, attempt, error, data: denied ? null : previous?.data }))
+        setSettled((previous) => ({ ...(!denied && previous), page, attempt, error }))
       },
     )
     return () => controller.abort()
@@ -41,7 +46,7 @@ export default function SessionFilter({ studentId, children }) {
   const activeId = data?.pagination.total ? selected?._id ?? currentSessionId : null
   const byId = new Map(sessions.map((session) => [session._id, session]))
   if (selected && !byId.has(selected._id)) byId.set(selected._id, selected)
-  const current = byId.get(currentSessionId)
+  const current = byId.get(currentSessionId) ?? settled?.current
   const options = []
   if (currentSessionId) options.push({ value: currentSessionId,
     label: current ? `${label(current)} · Current` : 'Current session' })
@@ -70,7 +75,8 @@ export default function SessionFilter({ studentId, children }) {
           )}
         </>}
       </section>
-      {activeId && children(activeId === currentSessionId ? '' : activeId)}
+      {activeId && children(activeId === currentSessionId ? '' : activeId,
+        (activeId === currentSessionId ? current : byId.get(activeId)) ?? { _id: activeId })}
     </>
   )
 }

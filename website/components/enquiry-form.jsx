@@ -9,6 +9,13 @@ const messages = {
   'rate-limit': 'Too many enquiries were sent. Wait a minute before trying again.',
   unavailable: 'The enquiry service is unavailable. Please try again later.',
   uncertain: 'We could not confirm receipt. The school may already have received your enquiry.',
+  expired: 'Receipt recovery has expired. The school may already have received your enquiry.',
+}
+const retryMessages = {
+  invalid: 'The retry was rejected. Check the original receipt or dismiss this attempt to edit your details.',
+  'rate-limit': 'The retry was rate-limited. Wait a minute before trying again.',
+  unavailable: 'The enquiry service could not accept the retry. Please try again later.',
+  rejected: 'The enquiry service rejected this request. You can still check the original receipt.',
 }
 const subscribe = () => () => {}
 const browserSnapshot = () => true
@@ -20,7 +27,9 @@ export function EnquiryForm() {
   const buttons = useRef(null)
   const interactive = useSyncExternalStore(subscribe, browserSnapshot, serverSnapshot)
   const pending = state.kind === 'pending'
-  const uncertain = state.kind === 'uncertain'
+  const uncertain = state.kind === 'uncertain' || (interactive && state.kind === 'idle' && submission.hasPending())
+  const expired = state.kind === 'expired'
+  const unresolved = uncertain || expired
 
   const fieldErrors = state.errors ?? Object.fromEntries(
     (state.fields ?? []).map(key => [key, `Check your ${fieldRules[key].label.toLowerCase()}.`]),
@@ -47,7 +56,7 @@ export function EnquiryForm() {
           const id = 'enquiry-' + key
           return <div key={key} className="form-field">
             <label htmlFor={id}>{label}</label>
-            <Input {...rules} id={id} name={key} required readOnly={pending}
+            <Input {...rules} id={id} name={key} required readOnly={pending || unresolved}
               rows={key === 'message' ? 6 : undefined}
               aria-invalid={fieldErrors[key] ? true : undefined}
               aria-describedby={fieldErrors[key] ? id + '-error' : undefined} />
@@ -58,17 +67,22 @@ export function EnquiryForm() {
       <div className="form-feedback">
         <p role="status">{pending ? 'Sending your enquiry…' : state.kind === 'success'
           ? `Enquiry received. Your reference is ${state.ticketId}.` : ''}</p>
-        <p role="alert" className="form-error">{messages[state.kind]}</p>
+        <p role="alert" className="form-error">{messages[uncertain ? 'uncertain' : state.kind]}</p>
+        {state.feedback && <p role="alert" className="form-error">{retryMessages[state.feedback]}</p>}
       </div>
       <div ref={buttons} className="form-actions">
-        <button className="action" type="submit" disabled={!interactive || pending || uncertain}>
+        <button className="action" type="submit" disabled={!interactive || pending || unresolved}>
           {pending ? 'Sending…' : 'Send enquiry'} <span aria-hidden="true">→</span>
         </button>
-        {uncertain && <button type="button" className="action action--secondary" onClick={() => {
+        {uncertain && <button type="button" className="action action--secondary"
+          onClick={() => submission.check(setState)}>Check enquiry receipt</button>}
+        {uncertain && submission.canRetry() && <button type="button" className="action action--secondary"
+          onClick={() => submission.retry(setState)}>Retry the same enquiry</button>}
+        {unresolved && <button type="button" className="action action--secondary" onClick={() => {
           submission.acknowledge()
           setState({ kind: 'idle' })
           requestAnimationFrame(() => buttons.current?.querySelector('button')?.focus())
-        }}>Allow another submission</button>}
+        }}>Dismiss unresolved enquiry</button>}
       </div>
     </form>
   )

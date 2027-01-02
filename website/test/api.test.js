@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readPublic, submitEnquiry } from '../lib/api.js'
+import { readPublic, recoverEnquiry, submitEnquiry } from '../lib/api.js'
 import { apiBaseUrl, portalLoginUrl } from '../lib/config.js'
 import { isoDay, mediaUrl } from '../lib/content.js'
 
@@ -125,7 +125,7 @@ test('tolerates missing media and allows only supported Cloudinary raster URLs',
   assert.equal(isoDay('2026-02-29'), false)
 })
 
-test('confirms an enquiry only from a valid 201 ticket and omits browser credentials', async () => {
+test('confirms a legacy enquiry only from a valid 201 ticket and omits browser credentials', async () => {
   let calls = 0
   const result = await submitEnquiry(body, {
     baseUrl, fetcher: async (url, init) => {
@@ -147,6 +147,22 @@ test('maps server validation to safe field names, rate limits and origin denial'
   assert.deepEqual(await submitEnquiry(body, options(rejected)), { kind: 'invalid', fields: ['name'] })
   assert.deepEqual(await submitEnquiry(body, options(json({ success: false, code: 'LIMIT' }, 429))), { kind: 'rate-limit' })
   assert.deepEqual(await submitEnquiry(body, options(json({ success: false, code: 'FORBIDDEN' }, 403))), { kind: 'unavailable' })
+})
+
+test('proof-bound submission accepts an identical replay and recovers the ticket with a read', async () => {
+  const proof = { key: 'b'.repeat(64), token: 'c'.repeat(64) }
+  const fetcher = async (url, init) => {
+    assert.equal(init.headers['Idempotency-Key'], proof.key)
+    assert.equal(init.headers['X-Enquiry-Token'], proof.token)
+    assert.equal(init.referrerPolicy, 'no-referrer')
+    if (url.endsWith('/recovery')) {
+      assert.equal(init.method, 'GET')
+      assert.equal(init.body, undefined)
+    } else assert.equal(init.method, 'POST')
+    return success(ticket, 200)
+  }
+  assert.deepEqual(await submitEnquiry(body, { baseUrl, proof, fetcher }), { kind: 'success', ...ticket })
+  assert.deepEqual(await recoverEnquiry(proof, { baseUrl, fetcher }), { kind: 'success', ...ticket })
 })
 
 test('treats malformed success, 5xx, and network errors as uncertain without a retry', async () => {

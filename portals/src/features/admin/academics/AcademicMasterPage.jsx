@@ -108,7 +108,8 @@ function AcademicMasterContent({ kind, owner }) {
   const sessionOptions = useMemo(() => (references.sessions ?? []).map((row) => ({
     value: row._id, label: `${row.name}${row.isCurrent ? ' · Current' : ''}`,
   })), [references.sessions])
-  const teacherNames = useAcademicAccountNames('teachers', result.rows.map(({ classTeacherId }) => classTeacherId))
+  const teacherNames = useAcademicAccountNames('teachers', result.rows.map(({ classTeacherId }) => classTeacherId), attempt)
+  const reload = () => setAttempt((value) => value + 1)
 
   useEffect(() => {
     if (dialog || !opener.current) return
@@ -123,7 +124,7 @@ function AcademicMasterContent({ kind, owner }) {
     setFieldErrors({})
     setFormError('')
     setReason('')
-    if (getMasterMutations(owner).some((item) => item.kind === kind)) setAttempt((value) => value + 1)
+    if (getMasterMutations(owner).some((item) => item.kind === kind)) reload()
   }
 
   function openEditor(record = null, trigger = null) {
@@ -153,7 +154,7 @@ function AcademicMasterContent({ kind, owner }) {
     setDialog(null)
     setPage(1)
     setNotice(message)
-    setAttempt((value) => value + 1)
+    reload()
   }
 
   async function checkOutcome(operation) {
@@ -267,7 +268,7 @@ function AcademicMasterContent({ kind, owner }) {
   ]
 
   if (!definition) return <ErrorState title="Academic screen unavailable" message="This academic record type is not supported." />
-  if (result.status === 'error') return <ErrorState title={`Unable to load ${definition.title.toLowerCase()}`} message={result.error.message} onRetry={() => setAttempt((value) => value + 1)} />
+  if (result.status === 'error') return <ErrorState title={`Unable to load ${definition.title.toLowerCase()}`} message={result.error.message} onRetry={reload} />
 
   const editing = dialog?.mode === 'edit'
   const restoring = dialog?.mode === 'restore'
@@ -287,9 +288,12 @@ function AcademicMasterContent({ kind, owner }) {
           <h1 id="academic-master-heading" className="text-2xl font-semibold sm:text-3xl">{definition.title}</h1>
           <p className="mt-2 text-accessible-muted">Manage academic master records.</p>
         </div>
-        <Button ref={addButton} onClick={(event) => openEditor(null, event.currentTarget)} leadingIcon={<Plus className="size-4" />}>
-          Add {definition.singular}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" disabled={result.status === 'loading'} onClick={reload}>Refresh records</Button>
+          <Button ref={addButton} onClick={(event) => openEditor(null, event.currentTarget)} leadingIcon={<Plus className="size-4" />}>
+            Add {definition.singular}
+          </Button>
+        </div>
       </header>
       <AcademicPills />
       <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {

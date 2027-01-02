@@ -2,6 +2,8 @@ import { lazy, Suspense } from 'react'
 import { useSelector } from 'react-redux'
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import LoginPage from '../features/auth/pages/LoginPage.jsx'
+import AccountActionPage from '../features/auth/pages/AccountActionPage.jsx'
+import ForgotPasswordPage from '../features/auth/pages/ForgotPasswordPage.jsx'
 import AuthLayout from '../layouts/AuthLayout.jsx'
 import ForbiddenPage from '../shared/components/common/ForbiddenPage.jsx'
 import NotFoundPage from '../shared/components/common/NotFoundPage.jsx'
@@ -42,6 +44,11 @@ export function PortalRoutes({ initializeSession = authService.initialize } = {}
             <Route element={<AuthLayout />}>
               <Route path="/login" element={<LoginPage />} />
             </Route>
+          </Route>
+          <Route element={<AuthLayout />}>
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            {['/activate', '/reset-password', '/confirm-email-change'].map((path) =>
+              <Route key={path} path={path} element={<AccountActionPage key={path} path={path} />} />)}
           </Route>
           <Route path="/admin/academics/*" element={<AcademicsRoutes />} />
           {Object.entries(roleRoutes).map(([role, RoleRoutes]) => (

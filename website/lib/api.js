@@ -22,7 +22,10 @@ const endpoints = {
   settings: value => list(value, editorial),
 }
 
-export const cmsSlugs = Object.freeze({ about: 'about', academics: 'academics', admissions: 'admissions' })
+export const cmsSlugs = Object.freeze({
+  about: 'about', academics: 'academics', admissions: 'admissions',
+  privacy: 'privacy', policies: 'policies', disclosures: 'disclosures',
+})
 
 async function request(path, { baseUrl, fetcher = fetch, timeout = 7000, body, headers, signal: cancellation } = {}) {
   const base = apiBaseUrl(baseUrl)
@@ -157,9 +160,14 @@ export async function readPublic(resource, options) {
   return { kind: response.ok ? 'malformed' : 'http' }
 }
 
-export async function submitEnquiry(body, options) {
-  const response = await request('enquiries', { ...options, body })
-  if (success(response, 201, value => record(value) && id(value.ticketId))) {
+const enquiryHeaders = ({ key, token }) => ({ 'Idempotency-Key': key, 'X-Enquiry-Token': token })
+const enquiryReceipt = value => exactKeys(value, ['ticketId']) && id(value.ticketId)
+
+export async function submitEnquiry(body, options = {}) {
+  const response = await request('enquiries', { ...options, body,
+    ...(options.proof && { headers: enquiryHeaders(options.proof) }) })
+  if ((response.status === 201 || (response.status === 200 && options.proof)) &&
+      success(response, response.status, enquiryReceipt)) {
     return { kind: 'success', ticketId: response.data.data.ticketId }
   }
 
@@ -175,5 +183,14 @@ export async function submitEnquiry(body, options) {
   if (response.kind === 'configuration' || (status === 403 && data?.success === false && data.code === 'FORBIDDEN')) {
     return { kind: 'unavailable' }
   }
+  if (matchesError(response, 409, 'CONFLICT') || matchesError(response, 404, 'NOT_FOUND')) {
+    return { kind: 'uncertain', feedback: 'rejected' }
+  }
+  return { kind: 'uncertain' }
+}
+
+export async function recoverEnquiry(proof, options) {
+  const response = await request('enquiries/recovery', { ...options, headers: enquiryHeaders(proof) })
+  if (success(response, 200, enquiryReceipt)) return { kind: 'success', ticketId: response.data.data.ticketId }
   return { kind: 'uncertain' }
 }

@@ -264,7 +264,7 @@ test('enrollment recovery follows the signed-in admin across account changes', a
   await dialog.getByRole('button', { name: 'Close dialog' }).click()
   async function switchTo(address) {
     await page.getByRole('button', { name: /Account options/ }).click()
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page).toHaveURL(/\/login$/)
     await logIn(page, address, mockPassword)
     await page.getByRole('link', { name: 'Fees and admissions' }).click()

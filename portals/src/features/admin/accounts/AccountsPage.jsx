@@ -4,8 +4,8 @@ import { useSelector } from 'react-redux'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { Button, DataTable, Input, Modal, Pagination, RoutePills, RowActions, Select } from '../../../shared/components/ui/index.js'
-import AccountForm from './AccountForm.jsx'
-import { accountRoles, accountScopes, accountSearchLimit, listAccounts, readAccount } from './api.js'
+import AccountForm, { AccountInvitationForm } from './AccountForm.jsx'
+import { accountRoles, accountScopes, accountSearchLimit, invitationsEnabled, listAccounts, readAccount } from './api.js'
 
 const accountLinks = [
   { to: '/admin/users', label: 'Accounts' },
@@ -30,7 +30,8 @@ const columns = [
   { key: 'email', header: 'Email' },
   { key: 'role', header: 'Role' },
   { key: 'code', header: 'Code', render: ({ code }) => code ?? '—' },
-  { key: 'archived', header: 'Status', render: ({ archived }) => archived ? 'Archived' : 'Active' },
+  { key: 'archived', header: 'Status', render: ({ archived, activationState }) =>
+    archived ? 'Archived' : activationState === 'pending' ? 'Pending activation' : 'Active' },
 ]
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 const cancellationCodes = ['CANCELLED', 'STALE_SESSION', 'DISPLACED']
@@ -167,7 +168,9 @@ function AccountsContent({ adminId }) {
       <header className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-semibold sm:text-3xl">Accounts</h1>
-          <Button ref={addButton} onClick={(event) => open(event.currentTarget, { mode: 'create' })}>Add account</Button>
+          <Button ref={addButton} onClick={(event) => open(event.currentTarget, { mode: invitationsEnabled ? 'invite' : 'create' })}>
+            {invitationsEnabled ? 'Invite account' : 'Add account'}
+          </Button>
         </div>
         {message && <p role="status">{message}</p>}
         {unresolved.length > 0 && (
@@ -209,7 +212,11 @@ function AccountsContent({ adminId }) {
             if (archived) primary.push(action('restore', 'Restore', 'Restore ' + name, ArchiveRestore))
             else {
               primary.push(action('edit', 'Edit', 'Edit ' + name, Pencil))
-              if (role !== 'admin') primary.push(action('reset', 'Reset password', 'Reset password for ' + name, KeyRound))
+              if (account.activationState === 'pending') {
+                primary.push(action('resend', 'Resend invitation', 'Resend invitation for ' + name, KeyRound))
+              } else if (role !== 'admin') {
+                primary.push(action('reset', 'Reset password', 'Reset password for ' + name, KeyRound))
+              }
               if (_id !== adminId) secondary.push(action('archive', 'Archive', 'Archive ' + name, Archive))
             }
             return <RowActions subject={name} primary={primary} secondary={secondary} />
@@ -224,7 +231,9 @@ function AccountsContent({ adminId }) {
           }}
           onPageSizeChange={(limit) => changeFilters({ limit })} />
       )}
-      {dialog && (dialog.mode === 'details' || dialog.mode === 'edit' ? (
+      {dialog && (['invite', 'resend'].includes(dialog.mode) ? (
+        <AccountInvitationForm scope={scope} account={dialog.account} onClose={close} />
+      ) : dialog.mode === 'details' || dialog.mode === 'edit' ? (
         <DetailsDialog mode={dialog.mode} scope={scope} account={dialog.account}
           onClose={close} unresolved={unresolved} onUncertain={remember} />
       ) : (

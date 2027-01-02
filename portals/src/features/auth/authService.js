@@ -4,9 +4,20 @@ import { createSession } from '../../shared/api/session.js'
 import { portalRoles } from '../../shared/constants/roles.js'
 import { createAuthApi } from './api.js'
 import { authChanged } from './authSlice.js'
+import { hostedAuth, portalAuthUrl } from '../../shared/config/env.js'
 
 const sameUser = (previous, next) => previous?.id === next.id && previous.role === next.role
 const unconfirmedLogout = 'Signed out on this tab. The server did not confirm sign-out.'
+const incompleteLogout = 'Sign-out could not be completed in this browser. The session may restore on reload.'
+
+// These claims bind the intent to a Login ID. The backend still authenticates the bearer.
+function logoutSession(token, user) {
+  try {
+    const payload = JSON.parse(globalThis.atob(token.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')))
+    if (payload.sub === user.id && /^[a-f0-9]{24}$/.test(payload.sid) && Number.isFinite(payload.exp)) return payload
+  } catch { /* A missing or malformed bearer cannot establish the intended session. */ }
+  throw new ApiError('STALE_SESSION')
+}
 
 function projectUser(user) {
   const id = user?._id
@@ -37,12 +48,15 @@ function safeError(error, message = error.message) {
 export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
   const session = createSession()
   const send = createTransport({ getBaseUrl, adapter })
-  const auth = createAuthApi(send)
+  const auth = createAuthApi(hostedAuth() ? createTransport({
+    getBaseUrl: () => portalAuthUrl(getBaseUrl), adapter, timeout: 70_000, portalAuth: true,
+  }) : send)
   let startup
   let refreshFlight
   let restoreBlocked = false
   let retryWork
   let retryFlight
+  let logoutAllFlight
 
   function publish(status, { user = null, error = null, errorMessage, reset = false } = {}) {
     store.dispatch(authChanged({ status, user, error: error && safeError(error, errorMessage), reset }))
@@ -187,7 +201,7 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
         const epoch = await coordinator.acquire(false)
         session.assertCurrent(generation)
         if (verificationSignal.aborted) throw new ApiError('CANCELLED')
-        coordinator.suppressRestore()
+        coordinator.suppressRestore(epoch)
         // The tab owns the cookie write after dispatch. Caller cancellation still gates verification.
         const payload = await coordinator.mutate(epoch, 'login', () =>
           readIssued(auth.login({ email, password })))
@@ -199,37 +213,76 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
     }
   }
 
-  async function logout() {
-    const { status } = store.getState().auth
+  function logout(allDevices = false) {
+    if (allDevices !== true) return signOut(false)
+    logoutAllFlight ??= signOut(true).finally(() => { logoutAllFlight = undefined })
+    return logoutAllFlight
+  }
+
+  async function signOut(allDevices) {
+    const { status, user: expectedUser } = store.getState().auth
     if (status === 'recovery-required') throw new ApiError('RECOVERY_REQUIRED')
     if (status === 'displaced') return { revoked: false }
     const token = session.bearer()
     const epoch = coordinator.currentEpoch()
-    restoreBlocked = true
-    invalidate('unauthenticated')
-    const { generation } = session.snapshot()
+    let { generation } = session.snapshot()
+    let suppressionSaved = false
+    function suppressRestore() {
+      coordinator.suppressRestore(epoch)
+      suppressionSaved = true
+      restoreBlocked = true
+    }
     try {
-      if (!epoch) return { revoked: false }
-      coordinator.assertOwner(epoch)
-      coordinator.suppressRestore()
-      if (!token) return { revoked: false }
+      if (!epoch || !token) return { revoked: false }
+      if (!allDevices) {
+        suppressRestore()
+        invalidate('unauthenticated')
+        generation = session.snapshot().generation
+      }
+      if (allDevices && refreshFlight?.generation === generation) await refreshFlight.promise
       await coordinator.coordinate(async () => {
         session.assertCurrent(generation)
+        let bearer = token
+        if (allDevices) {
+          coordinator.assertOwner(epoch)
+          const intended = logoutSession(token, expectedUser)
+          bearer = session.bearer()
+          const current = logoutSession(bearer, expectedUser)
+          if (current.sid !== intended.sid) throw new ApiError('STALE_SESSION')
+          // A refused renewal can leave the refresh cookie valid.
+          suppressRestore()
+          if (current.exp * 1000 <= Date.now() + 5000) {
+            const renewed = await coordinator.mutate(epoch, 'refresh', () => readIssued(auth.refresh()))
+            session.assertCurrent(generation)
+            if (!sameUser(expectedUser, renewed.user) || logoutSession(renewed.accessToken, expectedUser).sid !== intended.sid) {
+              throw new ApiError('STALE_SESSION')
+            }
+            bearer = renewed.accessToken
+          }
+        }
         await coordinator.mutate(epoch, 'logout', async () => {
-          if ((await auth.logout(token)).data !== null) throw new ApiError('INVALID_RESPONSE')
+          const result = await (allDevices ? auth.logoutAll(bearer) : auth.logout(bearer))
+          if (result.data !== null) throw new ApiError('INVALID_RESPONSE')
         })
+        if (allDevices && session.snapshot().generation === generation) invalidate('unauthenticated')
       })
       return { revoked: true }
     } catch (raw) {
       const error = normalizeError(raw)
       if (session.snapshot().generation === generation) {
+        if (allDevices || !suppressionSaved) {
+          restoreBlocked = true
+          session.invalidate()
+        }
         if (error.code === 'RECOVERY_REQUIRED') {
-          publish('recovery-required', { error })
+          publish('recovery-required', { error, reset: allDevices })
+        } else if (!suppressionSaved) {
+          publish('unavailable', { error, errorMessage: incompleteLogout, reset: true })
         } else if (error.code === 'COORDINATION_BUSY' && !error.status) {
           invalidate('coordination-busy', { ...error, message: unconfirmedLogout },
             (next) => retrySignIn(next, error))
         } else {
-          publish('unauthenticated', { error, errorMessage: unconfirmedLogout })
+          publish('unauthenticated', { error, errorMessage: unconfirmedLogout, reset: allDevices })
         }
       }
       throw error
@@ -253,7 +306,7 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
           const { data } = await auth.changePassword(token, { currentPassword, newPassword })
           if (data !== null) throw new ApiError('INVALID_RESPONSE')
           restoreBlocked = true
-          coordinator.suppressRestore()
+          coordinator.suppressRestore(epoch)
         })
         if (session.snapshot().generation === generation) invalidate('unauthenticated')
         coordinator.release()
@@ -276,5 +329,17 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
   }
 
   const client = createApiClient({ send, session, refresh })
-  return Object.freeze({ initialize, login, logout, changePassword, takeover, retryCoordination, client })
+  async function requestEmailChange(credentials) {
+    const { generation } = session.snapshot()
+    const token = session.bearer()
+    if (!token) throw new ApiError('UNAUTHORIZED')
+    const { data } = await auth.requestEmailChange(token, credentials)
+    session.assertCurrent(generation)
+    if (data?.accepted !== true) throw new ApiError('INVALID_RESPONSE')
+  }
+  return Object.freeze({
+    initialize, login, logout, changePassword, takeover, retryCoordination, client, requestEmailChange,
+    acceptInvitation: auth.acceptInvitation, forgotPassword: auth.forgotPassword,
+    resetPassword: auth.resetPassword, confirmEmailChange: auth.confirmEmailChange,
+  })
 }

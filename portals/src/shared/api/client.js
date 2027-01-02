@@ -12,14 +12,14 @@ function credentialSecrets(data) {
     }
   }
   // Error fields may echo the JSON serialization used by the HTTP adapter.
-  return [body?.password, body?.currentPassword, body?.newPassword]
+  return [body?.password, body?.currentPassword, body?.newPassword, body?.token]
     .filter((value) => typeof value === 'string' && value.length > 0)
     .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
     .sort((a, b) => b.length - a.length)
 }
 
-export function createTransport({ getBaseUrl, adapter }) {
-  const transport = axios.create({ adapter: adapter ?? 'fetch', timeout: 12000 })
+export function createTransport({ getBaseUrl, adapter, timeout = 12000, portalAuth = false }) {
+  const transport = axios.create({ adapter: adapter ?? 'fetch', timeout })
   return async function send(path, { method, token, cookie = false, portal, data, params, signal }) {
     const base = getBaseUrl()
     if (typeof path !== 'string' || !/^\/(?!\/)[^?#%\\\s]+$/.test(path) ||
@@ -39,7 +39,7 @@ export function createTransport({ getBaseUrl, adapter }) {
         signal,
         headers: {
           Authorization: token ? `Bearer ${token}` : undefined,
-          'X-Portal': portal ? '1' : undefined,
+          'X-Portal': portal || portalAuth ? '1' : undefined,
           // Axios treats false as an explicit opt-out from inherited/default
           // headers. The browser generates the multipart boundary.
           'Content-Type': multipart ? false : data === undefined ? undefined : 'application/json',

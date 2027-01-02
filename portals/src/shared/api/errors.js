@@ -6,6 +6,7 @@ const messages = {
   CONFLICT: 'This request conflicts with the current state.',
   LIMIT: 'Too many requests. Try again later.',
   INTERNAL: 'The service could not complete the request.',
+  UNAVAILABLE: 'The service is temporarily unavailable.',
   NETWORK: 'The service could not be reached.',
   CANCELLED: 'The request was cancelled.',
   UNSAFE_DESTINATION: 'The request must target the configured SchoolHub API.',
