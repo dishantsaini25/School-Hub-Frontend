@@ -409,7 +409,7 @@ test('an unresolved review is restored only when its original parent signs back 
   await page.getByRole('button', { name: /Account options/ }).click()
   await Promise.all([
     page.waitForResponse((response) => response.url() === apiBase + '/auth/logout'),
-    page.getByRole('button', { name: 'Sign out' }).click(),
+    page.getByRole('button', { name: 'Sign out', exact: true }).click(),
   ])
   // The test entry mounts only Fees. Sign back in through the regular portal.
   await page.goto('/login')
@@ -421,7 +421,7 @@ test('an unresolved review is restored only when its original parent signs back 
   await page.getByRole('button', { name: /Account options/ }).click()
   await Promise.all([
     page.waitForResponse((response) => response.url() === apiBase + '/auth/logout'),
-    page.getByRole('button', { name: 'Sign out' }).click(),
+    page.getByRole('button', { name: 'Sign out', exact: true }).click(),
   ])
   await page.goto('/login')
   await logIn(page, parentEmails.primary, mockPassword)
