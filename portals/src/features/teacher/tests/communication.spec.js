@@ -18,7 +18,23 @@ const failed = workflowFailure(500, 'INTERNAL')
 const pageOf = (rows, page = 1, total = rows.length) => ({
   status: 200, body: { ...workflowSuccess(rows).body, pagination: { page, limit: 25, total, totalPages: Math.ceil(total / 25) } },
 })
+const conversationPage = (rows) => ({ status: 200, body: { ...workflowSuccess(rows).body,
+  pagination: { limit: 25, hasMore: false, nextCursor: null } } })
 const writes = (workflow, key) => workflow.calls.filter((call) => call.key === key && call.method !== 'GET')
+
+// The shared workflow fixture predates cursor paging. Validate the wire request
+// here, then pass the original fixture path through its existing response hooks.
+test.beforeEach(async ({ page, workflow }) => {
+  await page.route((url) => url.pathname.endsWith('/chat/conversations'), async (route) => {
+    const request = route.request()
+    if (request.method() !== 'GET') return route.fallback()
+    const url = new URL(request.url())
+    expect([...url.searchParams.entries()]).toEqual([['limit', '25']])
+    url.search = ''
+    await route.fallback({ url: url.href })
+  })
+  expect(workflow.replies).toBeDefined()
+})
 
 async function open(page, route) {
   await page.goto('/login')
@@ -185,7 +201,7 @@ function select(page, row = conversation) {
 for (const feature of ['notifications', 'communication']) {
   test(`${feature} offers a return to page one when an authorized later page disappears`, async ({ page, workflow }) => {
     const row = feature === 'notifications' ? notice : received
-    workflow.replies.conversations = workflowSuccess([conversation])
+    workflow.replies.conversations = conversationPage([conversation])
     const listing = ({ query }) => query.page === '2' ? pageOf([], 2, 1) : pageOf([row], 1, 26)
     const resource = feature === 'notifications' ? 'notifications' : 'messages'
     workflow.replies[resource] = listing
@@ -203,7 +219,7 @@ for (const feature of ['notifications', 'communication']) {
   test(`${feature} respects the page 10000 ceiling, shows server totals and recovers from failed pages`, async ({ page, workflow }) => {
     const row = feature === 'notifications' ? notice : received
     const key = feature === 'notifications' ? 'notifications' : 'messages'
-    workflow.replies.conversations = workflowSuccess([conversation])
+    workflow.replies.conversations = conversationPage([conversation])
     workflow.replies[key] = ({ query }) => {
       const current = Number(query.page)
       if (current === 9999) return failed
@@ -228,7 +244,7 @@ for (const feature of ['notifications', 'communication']) {
 }
 
 test('messages render safely, validate inputs, paginate and dispatch one send with an opaque ID', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   let sent
   let read = false
   const hold = workflow.hold((call) => {
@@ -344,7 +360,7 @@ test('an obsolete leave roster cannot add identities to a refreshed section', as
 
 for (const remount of ['reload', 'route remount']) {
   test(`message recovery survives ${remount} without replay or persisting content`, async ({ page, workflow }) => {
-    workflow.replies.conversations = workflowSuccess([conversation, other])
+    workflow.replies.conversations = conversationPage([conversation, other])
     let posted
     let matchingPage = false
     const lookalike = 'Private test draft that must stay in memory'
@@ -398,7 +414,7 @@ for (const remount of ['reload', 'route remount']) {
 }
 
 test('message recovery fails closed for unverified storage and malformed metadata', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   workflow.replies.messages = pageOf([])
   await open(page, 'communication')
   await select(page)
@@ -422,7 +438,7 @@ test('message recovery fails closed for unverified storage and malformed metadat
 })
 
 test('failed pre-dispatch verification can clean its own marker without sending', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   workflow.replies.messages = pageOf([])
   await open(page, 'communication')
   await select(page)
@@ -452,7 +468,7 @@ test('failed pre-dispatch verification can clean its own marker without sending'
 })
 
 test('a late send completion cannot clear a newer marker after a route remount', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   let rows = []
   const first = workflow.hold((call) => ({ ...workflowSuccess({ ...received, _id: id(703),
     senderId: f.teacherId, ...call.body }), status: 201 }))
@@ -493,7 +509,7 @@ test('a late send completion cannot clear a newer marker after a route remount',
 })
 
 test('message recovery is isolated by account and survives membership denial without showing the composer', async ({ page, workflow }) => {
-  workflow.replies.conversations = ({ actorId }) => workflowSuccess([{ ...conversation, teacherId: actorId }])
+  workflow.replies.conversations = ({ actorId }) => conversationPage([{ ...conversation, teacherId: actorId }])
   let denied = false
   workflow.replies.messages = (call) => call.method === 'POST' ? 'network-failure' : denied ? forbidden : pageOf([])
   await open(page, 'communication')
@@ -521,7 +537,7 @@ test('message recovery is isolated by account and survives membership denial wit
 })
 
 test('an uncertain message needs an exact ID match or an explicit same-ID retry', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   let posted
   let rows = []
   workflow.replies.messages = (call) => {
@@ -550,7 +566,7 @@ test('an uncertain message needs an exact ID match or an explicit same-ID retry'
 })
 
 test('switching conversations discards a delayed history response and keeps drafts separate', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation, other])
+  workflow.replies.conversations = conversationPage([conversation, other])
   const slow = workflow.hold(pageOf([received]))
   const otherText = 'Parent conversation message'
   let delay = true
@@ -576,7 +592,7 @@ test('switching conversations discards a delayed history response and keeps draf
 })
 
 test('authorized history can resolve a lost message response without replay', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   let rows = []
   workflow.replies.messages = (call) => {
     if (call.method === 'GET') return pageOf(rows)
@@ -623,7 +639,7 @@ async function controlCleanupStorage(page, key, { removeFails = false, verificat
 }
 
 test('message cleanup keeps sending paused when deletion succeeds but verification fails', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   let posted
   workflow.replies.messages = (call) => {
     if (call.method === 'GET') return pageOf(posted ? [posted] : [])
@@ -653,7 +669,7 @@ test('message cleanup keeps sending paused when deletion succeeds but verificati
 })
 
 test('an empty recovery slot cannot settle an uncertain send without authorized evidence', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   let rows = []
   workflow.replies.messages = (call) => call.method === 'GET' ? pageOf(rows) : 'network-failure'
   await open(page, 'communication')
@@ -677,7 +693,7 @@ test('an empty recovery slot cannot settle an uncertain send without authorized 
 })
 
 test('message cleanup retries a confirmed POST without history rediscovery or replay', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation, other])
+  workflow.replies.conversations = conversationPage([conversation, other])
   let denied = false
   workflow.replies.messages = (call) => call.method === 'GET'
     ? denied ? forbidden : pageOf([])
@@ -714,7 +730,7 @@ test('message cleanup retries a confirmed POST without history rediscovery or re
 })
 
 test('a send completing after a conversation switch cannot change the current draft', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation, other])
+  workflow.replies.conversations = conversationPage([conversation, other])
   const pending = workflow.hold((call) => ({ ...workflowSuccess({
     ...received, _id: id(108), senderId: f.teacherId, ...call.body,
   }), status: 201 }))
@@ -737,8 +753,26 @@ test('a send completing after a conversation switch cannot change the current dr
   expect(writes(workflow, 'messages')).toHaveLength(1)
 })
 
+test('a late send denial does not clear the newly selected conversation', async ({ page, workflow }) => {
+  workflow.replies.conversations = conversationPage([conversation, other])
+  const pending = workflow.hold(forbidden)
+  workflow.replies.messages = (call) => call.method === 'POST' ? pending.reply(call) : pageOf([])
+  await open(page, 'communication')
+  await select(page)
+  await page.getByLabel('Message', { exact: true }).fill('Unsettled conversation draft')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const request = await pending.started
+  await select(page, other)
+  await expect(page.getByRole('heading', { name: 'No messages on this page' })).toBeVisible()
+  pending.release()
+  await request.settled
+  await expect(page.getByLabel('Message', { exact: true })).toBeEnabled()
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toHaveCount(0)
+  expect(writes(workflow, 'messages')).toHaveLength(1)
+})
+
 test('direct send denial hides history and composer while membership is revoked or unchecked', async ({ page, workflow }) => {
-  workflow.replies.conversations = workflowSuccess([conversation])
+  workflow.replies.conversations = conversationPage([conversation])
   workflow.replies.messages = pageOf([received])
   await open(page, 'communication')
   await select(page)
@@ -747,9 +781,12 @@ test('direct send denial hides history and composer while membership is revoked 
   workflow.replies.messages = (call) => call.method === 'POST' ? forbidden : held.reply(call)
   await page.getByLabel('Message', { exact: true }).fill('Check membership')
   await page.getByRole('button', { name: 'Send message' }).click()
-  await held.started
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   await expect(page.getByText(received.text, { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send message' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Recheck access' }).click()
+  await held.started
+  await expect(page.getByText(received.text, { exact: true })).toHaveCount(0)
   held.release()
   await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   workflow.replies.messages = failed
@@ -758,7 +795,7 @@ test('direct send denial hides history and composer while membership is revoked 
   await expect(page.getByRole('button', { name: 'Send message' })).toHaveCount(0)
   workflow.replies.messages = pageOf([received])
   await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Check membership')
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('')
   await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled()
   expect(writes(workflow, 'messages')).toHaveLength(1)
 })

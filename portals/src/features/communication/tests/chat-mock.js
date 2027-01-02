@@ -59,8 +59,20 @@ async function respondChat(world, actor, { path, method, url, body }) {
       teacherId: { _id: choice._id, name: choice.name }, subjectId: { _id: id(81), name: 'Synthetic subject' } }] : [])
   }
   if (path === '/chat/conversations') {
+    if (method === 'GET') {
+      const { searchParams } = url
+      expect(searchParams.get('limit')).toBe('25')
+      const studentId = searchParams.get('studentId')
+      const teacherId = searchParams.get('teacherId')
+      if (actor.role === 'parent' && studentId && !world.linked.has(studentId)) return forbidden()
+      const offset = Number(searchParams.get('cursor') ?? 0)
+      const matches = world.conversations.filter((row) => canChat(row) &&
+        (!studentId || studentId === row.studentId) && (!teacherId || teacherId === row.teacherId))
+      const hasMore = matches.length > offset + 25
+      return { status: 200, body: { ...mockSuccess(matches.slice(offset, offset + 25)).body,
+        pagination: { limit: 25, hasMore, nextCursor: hasMore ? String(offset + 25) : null } } }
+    }
     expect(url.search).toBe('')
-    if (method === 'GET') return mockSuccess(world.conversations.filter(canChat))
     expect(method).toBe('POST')
     expect(Object.keys(body).sort()).toEqual(['studentId', 'teacherId'])
     if (actor.role === 'teacher') return forbidden()

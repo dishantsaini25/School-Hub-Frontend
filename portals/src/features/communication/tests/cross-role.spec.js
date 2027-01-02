@@ -1,3 +1,4 @@
+import process from 'node:process'
 import { test, expect } from '@playwright/test'
 import { chatWorld, openRole, student, sibling, parent, teacher, otherTeacher } from './chat-mock.js'
 import { mockFailure, mockPassword } from '../../../../e2e/fixtures/mock-api.js'
@@ -65,7 +66,7 @@ for (const width of [320, 768, 1440]) {
       await expect(page.getByText('Subjects: Synthetic subject', { exact: true })).toBeVisible()
       await search.fill(otherTeacher.name)
       await expect(nav.getByRole('button')).toHaveCount(0)
-      await expect(page.getByText('No conversations match your search.')).toBeVisible()
+      await expect(page.getByText('No conversations on this page match your search.')).toBeVisible()
       await search.fill('SCIENCE')
       const result = nav.getByRole('button', { name: teacher.name, exact: true })
       await expect(result).toBeVisible()
@@ -566,3 +567,224 @@ test('Parent reconciles a lost send with its original opaque ID after reload', a
     await context.close()
   }
 })
+
+test('Teacher loads a bounded conversation page and deduplicates a shifted boundary', async ({ browser }) => {
+  const world = chatWorld()
+  const children = Array.from({ length: 27 }, (_, index) => (1000 + index).toString(16).padStart(24, '0'))
+  for (const studentId of children) {
+    world.enrollment.add(studentId)
+    world.teachers.set(studentId, teacher)
+    world.conversations.push(world.conversation(studentId, teacher._id, studentId))
+  }
+  const { context, page } = await openRole(browser, world, teacher)
+  try {
+    const list = page.getByRole('navigation', { name: 'Conversations', exact: true })
+    await expect(list.getByRole('button')).toHaveCount(25)
+    const additional = 'e'.repeat(24)
+    world.enrollment.add(additional)
+    world.teachers.set(additional, teacher)
+    world.conversations.unshift(world.conversation(additional, teacher._id, additional))
+    await page.getByRole('button', { name: 'Next conversations' }).click()
+    await expect(list.getByRole('button')).toHaveCount(2)
+    await expect(list.getByText(children[24], { exact: false })).toHaveCount(0)
+    await expect(list.getByText(children[26], { exact: false })).toBeVisible()
+    const reads = world.calls.filter(({ path, method }) => path === '/chat/conversations' && method === 'GET')
+    expect(reads.map(({ url }) => url.searchParams.get('cursor'))).toEqual([null, '25'])
+    await page.getByRole('button', { name: 'Previous conversations' }).click()
+    await expect(list.getByText(additional, { exact: false })).toBeVisible()
+  } finally {
+    await context.close()
+  }
+})
+
+test('realtime identifiers refresh visible history and revoked subscriptions clear it', async ({ browser }) => {
+  test.skip(process.env.VITE_REALTIME_ORIGIN !== 'http://127.0.0.1:5391', 'Requires the loopback-only realtime mock origin')
+  const world = chatWorld()
+  const chat = world.conversation(student._id, teacher._id, parent._id)
+  world.conversations.push(chat)
+  const original = world.message(chat._id, teacher._id, { text: 'Previously authorized message', clientMsgId: 'previous' })
+  const { context, page } = await openRole(browser, world, parent, { home: 'dashboard' })
+  const sessions = new Map()
+  const subscriptions = []
+  let activeSid
+
+  function enqueue(packet, sid = activeSid) {
+    const session = sessions.get(sid)
+    const next = session.waiting.shift()
+    if (next) next(packet)
+    else session.packets.push(packet)
+  }
+  try {
+    await context.route('http://127.0.0.1:5391/socket.io/**', async (route) => {
+      const http = route.request()
+      const url = new URL(http.url())
+      const headers = {
+        'Access-Control-Allow-Origin': new URL(page.url()).origin,
+        'Content-Type': 'text/plain; charset=UTF-8',
+      }
+      const sid = url.searchParams.get('sid')
+      if (!sid) {
+        activeSid = 'loopback-' + (sessions.size + 1)
+        sessions.set(activeSid, { packets: [], waiting: [] })
+        return route.fulfill({ status: 200, headers,
+          body: '0' + JSON.stringify({ sid: activeSid, upgrades: [], pingInterval: 25000, pingTimeout: 20000, maxPayload: 8192 }) })
+      }
+      if (http.method() === 'POST') {
+        for (const packet of http.postData().split(String.fromCharCode(30))) {
+          if (packet.startsWith('40')) {
+            expect(JSON.parse(packet.slice(2))).toEqual({ accessToken: 'fixture-' + parent._id })
+            expect(url.search).not.toContain('fixture-')
+            enqueue('40' + JSON.stringify({ sid: 'namespace-' + sid }), sid)
+          }
+          const event = /^42(\d+)(\[.*\])$/.exec(packet)
+          if (event) {
+            const [name, payload] = JSON.parse(event[2])
+            subscriptions.push({ name, payload })
+            enqueue('43' + event[1] + '[{"ok":true}]', sid)
+          }
+        }
+        return route.fulfill({ status: 200, headers, body: 'ok' })
+      }
+      const { packets, waiting } = sessions.get(sid)
+      const body = packets.length ? packets.shift() : await new Promise((resolve) => waiting.push(resolve))
+      if (body !== null) await route.fulfill({ status: 200, headers, body })
+    })
+
+    await page.goto('/parent/communication')
+    const nav = page.getByRole('navigation', { name: 'Conversations', exact: true })
+    await nav.getByRole('button', { name: teacher.name, exact: true }).click()
+    const path = '/chat/conversations/' + chat._id + '/messages'
+    await expect.poll(() => subscriptions).toContainEqual({
+      name: 'conversation:subscribe', payload: { conversationId: chat._id },
+    })
+    const composer = page.getByRole('textbox', { name: 'Message', exact: true })
+    await expect(composer).toBeEnabled()
+    await composer.fill('Draft during realtime reads')
+    await composer.evaluate((element) => element.setAttribute('data-mounted', 'original'))
+    const checkComposer = async () => {
+      await expect(composer).toHaveAttribute('data-mounted', 'original')
+      await expect(composer).toBeFocused()
+      await expect(composer).toHaveValue('Draft during realtime reads')
+      await expect(page.getByText(original.text, { exact: true })).toBeVisible()
+    }
+    const started = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    world.beforeRead = async ({ path: resource }) => {
+      if (resource === path) {
+        started.resolve()
+        await release.promise
+      }
+    }
+    const stored = world.message(chat._id, teacher._id, { text: 'Read from REST after hint', clientMsgId: 'realtime-fixture' })
+    const hint = '42' + JSON.stringify(['message:committed', { conversationId: chat._id, messageId: stored._id }])
+    enqueue(hint)
+    enqueue(hint)
+    await started.promise
+    try { await checkComposer() } finally { release.resolve() }
+    await expect(page.getByText(stored.text, { exact: true })).toBeVisible()
+    await checkComposer()
+    const reconnectRead = Promise.withResolvers()
+    const reconnectRelease = Promise.withResolvers()
+    const previousSubscriptions = subscriptions.filter(({ name }) => name === 'conversation:subscribe').length
+    world.beforeRead = async ({ path: resource }) => {
+      if (resource === path) {
+        reconnectRead.resolve()
+        await reconnectRelease.promise
+      }
+    }
+    enqueue('41')
+    await reconnectRead.promise
+    try {
+      await expect.poll(() => subscriptions.filter(({ name }) => name === 'conversation:subscribe').length)
+        .toBeGreaterThan(previousSubscriptions)
+      await checkComposer()
+    } finally { reconnectRelease.resolve() }
+    world.beforeRead = null
+    const beforeNotice = world.calls.filter((call) => call.path === path && call.method === 'GET').length
+    enqueue('42' + JSON.stringify(['notification:committed', { notificationId: 'a'.repeat(24) }]))
+    await expect.poll(() => world.calls.filter((call) => call.path === path && call.method === 'GET').length)
+      .toBeGreaterThan(beforeNotice)
+    await checkComposer()
+    expect(world.calls.some((call) => call.path === path && call.method === 'GET')).toBe(true)
+    world.linked.delete(student._id)
+    enqueue('42' + JSON.stringify(['conversation:revoked', { conversationId: chat._id }]))
+    await expect(page.getByText('This conversation is no longer in your authorized list.')).toBeVisible()
+    await expect(page.getByText(stored.text, { exact: true })).toHaveCount(0)
+    expect(world.calls.some((call) => call.method !== 'GET')).toBe(false)
+  } finally {
+    for (const { waiting } of sessions.values()) for (const resolve of waiting.splice(0)) resolve(null)
+    await context.close()
+  }
+})
+
+test('empty authorized pages allow one user-driven continuation at a time', async ({ browser }) => {
+  const world = chatWorld()
+  const chat = world.conversation(student._id, teacher._id, student._id)
+  world.conversations.push(chat)
+  world.beforeRead = ({ path, url }) => {
+    if (path !== '/chat/conversations' || url.searchParams.has('cursor')) return
+    return { status: 200, body: { success: true, data: [], pagination: { limit: 25, hasMore: true, nextCursor: '0' } } }
+  }
+  const { context, page } = await openRole(browser, world, student)
+  try {
+    await expect(page.getByRole('heading', { name: 'No authorized conversations on this page' })).toBeVisible()
+    const reads = () => world.calls.filter(({ path }) => path === '/chat/conversations')
+    expect(reads()).toHaveLength(1)
+    await page.getByRole('button', { name: 'Next conversations' }).click()
+    const list = page.getByRole('navigation', { name: 'Conversations', exact: true })
+    await expect(list.getByRole('button', { name: teacher.name, exact: true })).toBeVisible()
+    expect(reads()).toHaveLength(2)
+  } finally {
+    await context.close()
+  }
+})
+
+for (const source of ['exact lookup', 'message history']) {
+  test('revoked off-page recovery is cleared by ' + source + ' with realtime disabled', async ({ browser }) => {
+    const world = chatWorld()
+    world.afterCreate = () => ({ status: 0 })
+    let denied = false
+    const gate = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    world.beforeRead = async ({ path, url }) => {
+      if (path === '/chat/conversations') {
+        if (!url.searchParams.has('teacherId')) return {
+          status: 200, body: { success: true, data: [], pagination: { limit: 25, hasMore: false, nextCursor: null } },
+        }
+        if (denied && source === 'exact lookup') {
+          await gate.promise
+          return mockFailure(403, 'FORBIDDEN')
+        }
+      }
+      if (denied && path.endsWith('/messages')) {
+        gate.resolve()
+        if (source === 'message history') return mockFailure(403, 'FORBIDDEN')
+        await release.promise
+      }
+    }
+    const { context, page } = await openRole(browser, world, parent)
+    try {
+      await chooseTeacher(page, teacher.name)
+      await openButton(page).click()
+      const recover = page.getByRole('button', { name: 'Open available conversation' })
+      await expect(recover).toBeEnabled()
+      const [chat] = world.conversations
+      const entry = world.message(chat._id, teacher._id, { text: 'Off-page recovered history', clientMsgId: 'previous' })
+      await recover.click()
+      await expect(page.getByText(entry.text, { exact: true })).toBeVisible()
+      await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Draft on the recovered conversation')
+      denied = true
+      // The normal recheck of an off-page selection reads both the exact tuple and history.
+      await page.getByRole('button', { name: 'Refresh conversations' }).click()
+      await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+      release.resolve()
+      await expect(page.getByText(entry.text, { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toHaveCount(0)
+      expect(writes(world, '/chat/conversations')).toHaveLength(1)
+    } finally {
+      gate.resolve()
+      release.resolve()
+      await context.close()
+    }
+  })
+}

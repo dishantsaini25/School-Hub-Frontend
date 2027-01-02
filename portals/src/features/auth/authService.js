@@ -337,7 +337,60 @@ export function createAuthService({ store, coordinator, getBaseUrl, adapter }) {
     session.assertCurrent(generation)
     if (data?.accepted !== true) throw new ApiError('INVALID_RESPONSE')
   }
+  async function readTeacherSelf(actorId, callerSignal) {
+    const { generation, revision, signal: sessionSignal } = session.snapshot()
+    const signal = callerSignal ? AbortSignal.any([callerSignal, sessionSignal]) : sessionSignal
+
+    function assertTeacher() {
+      session.assertCurrent(generation)
+      if (signal.aborted) throw new ApiError('CANCELLED')
+      const { status, user } = store.getState().auth
+      if (!session.bearer() || status !== 'authenticated') throw new ApiError('UNAUTHORIZED', { status: 401 })
+      if (user?.id !== actorId || user?.role !== 'teacher') throw new ApiError('FORBIDDEN', { status: 403 })
+    }
+
+    async function read() {
+      assertTeacher()
+      let data
+      try {
+        ({ data } = await auth.me(session.bearer(), signal))
+      } finally {
+        assertTeacher()
+      }
+      const identity = projectUser(data)
+      if (identity.id !== actorId || identity.role !== 'teacher') throw new ApiError('FORBIDDEN', { status: 403 })
+      return data
+    }
+
+    try {
+      return await read()
+    } catch (error) {
+      if (error.status !== 401 || signal.aborted) throw error
+      assertTeacher()
+      if (session.snapshot().revision === revision) await refresh(generation)
+      return read()
+    }
+  }
+
+  function observeRealtimeCredentials(listener) {
+    let revision
+    function sync() {
+      const snapshot = session.snapshot()
+      if (snapshot.revision === revision) return
+      revision = snapshot.revision
+      const { status, user } = store.getState().auth
+      const accessToken = session.bearer()
+      listener(status === 'authenticated' && accessToken && user ? {
+        actorId: user.id, accessToken, generation: snapshot.generation, revision,
+      } : null)
+    }
+    const unsubscribe = store.subscribe(sync)
+    sync()
+    return unsubscribe
+  }
+
   return Object.freeze({
+    observeRealtimeCredentials, readTeacherSelf,
     initialize, login, logout, changePassword, takeover, retryCoordination, client, requestEmailChange,
     acceptInvitation: auth.acceptInvitation, forgotPassword: auth.forgotPassword,
     resetPassword: auth.resetPassword, confirmEmailChange: auth.confirmEmailChange,

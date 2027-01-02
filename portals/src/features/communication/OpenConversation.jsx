@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { Button, SearchableSelect } from '../../shared/components/ui/index.js'
 import { exactConversation } from './data.js'
-import { openConversation } from './api.js'
+import { findConversation, openConversation } from './api.js'
+import { useConversationRead } from './useConversationRead.js'
 import { clearCreation, creationKey, ownsCreation, readCreation, startCreation } from './creation-recovery.js'
 
 // Route or child remounts in this document share the same pending-write guard.
@@ -21,7 +22,12 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
     return () => { mounted.current = false }
   }, [])
   const marker = recovery.kind === 'pending' ? recovery.marker : null
-  const match = marker && exactConversation(rows, marker)
+  const pendingTeacher = marker?.teacherId
+  const lookup = useCallback((signal) => pendingTeacher
+    ? findConversation(actorId, role, studentId, pendingTeacher, signal) : null,
+  [actorId, role, studentId, pendingTeacher])
+  const exact = useConversationRead(lookup)
+  const match = marker && exact.status === 'ready' ? exact.data : null
   const key = creationKey(actorId, studentId)
   const creationPending = busy || pendingCreations.has(key)
   const eligible = teachers?.some(({ id }) => id === teacherId)
@@ -31,9 +37,10 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
     [label, ...subjects].some((value) => value.toLowerCase().includes(searching)))
   const teacherOption = eligible ? teacherOptions.find(({ value }) => value === teacherId) : undefined
   const canRetry = !creationPending && !writePending && rows && marker?.actorId === actorId && marker.studentId === studentId &&
-    !match && teachers?.some(({ id }) => id === marker.teacherId)
+    exact.status === 'ready' && !match && teachers?.some(({ id }) => id === marker.teacherId)
 
   function refreshAccess() {
+    exact.retry()
     refreshTeachers()
     refresh()
   }
@@ -94,7 +101,7 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
     try {
       const conversation = await openConversation(marker.actorId, role, marker.studentId, marker.teacherId)
       finish(marker)
-      if (mounted.current) select(conversation._id)
+      if (mounted.current) select(conversation)
     } catch (error) {
       if (!retrying && error?.definitive && error.status !== 409) finish(marker)
       if (!mounted.current) return
@@ -119,8 +126,8 @@ export default function OpenConversation({ actorId, role, studentId, teachers, r
     </> : recovery.kind === 'pending' ? <>
       <p role="status">{busy ? 'Opening conversation…' : match
         ? 'An authorized conversation is available. The earlier request outcome is unknown.'
-        : 'The earlier request outcome is unknown. Refresh conversations to check for an exact match.'}</p>
-      {!busy && <Button variant="outline" disabled={writePending} onClick={match ? () => { finish(marker); select(match._id) } : refreshAccess}>
+        : 'The earlier request outcome is unknown. Check for an exact conversation match.'}</p>
+      {!busy && <Button variant="outline" disabled={writePending} onClick={match ? () => { finish(marker); select(match) } : refreshAccess}>
         {match ? 'Open available conversation' : 'Check for conversation'}
       </Button>}
       {canRetry && <Button variant="outline" onClick={retryOriginal}>Retry original conversation</Button>}

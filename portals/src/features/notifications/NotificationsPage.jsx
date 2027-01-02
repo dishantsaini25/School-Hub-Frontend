@@ -1,5 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { useSelector } from 'react-redux'
+import { realtimeClient } from '../../app/store.js'
+import { useRealtimeUpdates } from '../../shared/realtime/client.js'
 import { EmptyState } from '../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../shared/components/common/LoadingState.jsx'
@@ -32,6 +34,9 @@ function Inbox({ actorId, role }) {
   const snapshot = useRef(null)
   const load = useCallback((signal) => readNotifications(actorId, role, page, signal), [actorId, role, page])
   const inbox = useConversationRead(load)
+  useRealtimeUpdates(realtimeClient, actorId, undefined, (event) => {
+    if (event.type === 'reconcile' || event.type === 'notification:committed') inbox.retry()
+  })
   const ready = inbox.status === 'ready'
   const rows = ready ? inbox.data.rows.map((row) => confirmed?.source === inbox.data
     ? confirmed.rows.get(row._id) ?? row : row) : []

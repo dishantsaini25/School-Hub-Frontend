@@ -492,3 +492,29 @@ test('old responses are rejected after identity change and caller cancellation i
   await assert.rejects(service.client.get('/cancelled', { signal: controller.signal }), { code: 'CANCELLED' })
   assert.equal(count(calls, '/cancelled'), 0)
 })
+
+test('realtime credentials follow the existing login, REST refresh and displacement lifecycle', async () => {
+  const { service, store, displace, actions, calls } = setup(({ path, bearer }) => {
+    if (path === '/example' && bearer === 'Bearer private-bearer') return denial
+  })
+  const revisions = []
+  const stop = service.observeRealtimeCredentials((snapshot) => revisions.push(snapshot))
+  assert.deepEqual(revisions, [null])
+  await service.login(credentials)
+  const initial = revisions.at(-1)
+  assert.equal(initial.actorId, user._id)
+  assert.equal(initial.accessToken, 'private-bearer')
+  await service.client.get('/example')
+  assert.equal(count(calls, '/auth/refresh'), 1)
+  assert.equal(revisions.at(-1).accessToken, 'rotated-bearer')
+  assert.equal(revisions.at(-1).generation, initial.generation)
+  assert.ok(revisions.at(-1).revision > initial.revision)
+  assert.doesNotMatch(JSON.stringify([store.getState(), actions]), /private-bearer|rotated-bearer/)
+  displace()
+  assert.equal(revisions.at(-1), null)
+  stop()
+  const observed = revisions.length
+  await service.takeover()
+  assert.equal(store.getState().auth.status, 'authenticated')
+  assert.equal(revisions.length, observed)
+})

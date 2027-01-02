@@ -101,6 +101,9 @@ function dashboardCancellation(page) {
 }
 
 test('renders the server counts, repeated allocations, classes and verified profile', async ({ page, teacher }) => {
+  teacher.auth.parent.users['teacher@school.test'] = {
+    _id: 'mock-teacher', name: 'Mock teacher', role: 'teacher', email: 'teacher@school.test', code: 'T-42',
+  }
   await signIn(page)
   await expect(page.getByRole('heading', { name: 'Welcome, Mock teacher.' })).toBeVisible()
   for (const [title, value] of [['Subject allocations', '3'], ['Pending leave requests', '2'], ['Active assignments', '7']]) {
@@ -119,7 +122,8 @@ test('renders the server counts, repeated allocations, classes and verified prof
   await page.goto('/teacher/profile')
   await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible()
   await expect(page.locator('main dd').first()).toHaveText('Mock teacher')
-  await expect(page.locator('main dd').last()).toHaveText('teacher')
+  await expect(page.locator('main dd')).toHaveText(['Mock teacher', 'teacher', 'teacher@school.test', 'T-42'])
+  await expect(page.getByText('Phone', { exact: true })).toHaveCount(0)
   await expect(page.locator('main')).not.toContainText('mock-teacher')
   expect(teacher.calls.classes).toBe(2)
 })
@@ -303,8 +307,10 @@ test('renders each guarded communication page and preserves the unknown-route pa
     apiBase + '/teacher/leaves', apiBase + '/chat/conversations', apiBase + '/notifications',
   ].some((endpoint) => url.origin + url.pathname === endpoint), async (route) => {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
-    await route.fulfill({ status: 200, headers, json: { ...workflowSuccess([]).body,
-      pagination: { page: 1, limit: 25, total: 0, totalPages: 0 } } })
+    const pagination = new URL(route.request().url()).pathname.endsWith('/chat/conversations')
+      ? { limit: 25, hasMore: false, nextCursor: null }
+      : { page: 1, limit: 25, total: 0, totalPages: 0 }
+    await route.fulfill({ status: 200, headers, json: { ...workflowSuccess([]).body, pagination } })
   })
   for (const [path, title, emptyTitle] of pages) {
     await page.goto('/teacher/' + path)
@@ -435,3 +441,37 @@ for (const [label, width, columns] of [['phone', 320, 1], ['tablet', 768, 2], ['
     expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
   })
 }
+
+test('Teacher Profile shows loading, retry and access denial without displaying obsolete data', async ({ page, teacher }) => {
+  teacher.auth.parent.users['teacher@school.test'] = {
+    _id: 'mock-teacher', name: 'Mock teacher', role: 'teacher', email: 'teacher@school.test',
+  }
+  await signIn(page)
+  const pending = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const authHeaders = { ...headers, 'Access-Control-Allow-Credentials': 'true' }
+  let attempts = 0
+  await page.route((url) => url.origin + url.pathname === apiBase + '/auth/me', async (route) => {
+    if (route.request().method() === 'OPTIONS') return route.fallback()
+    if (++attempts === 1) {
+      pending.resolve()
+      await release.promise
+      return route.fulfill({ status: 503, headers: authHeaders, json: { success: false, code: 'UNAVAILABLE', message: 'Unavailable' } })
+    }
+    return route.fulfill({ status: 403, headers: authHeaders, json: { success: false, code: 'FORBIDDEN', message: 'Denied' } })
+  })
+  try {
+    await page.getByRole('link', { name: 'Profile', exact: true }).click()
+    await pending.promise
+    await expect(page.getByText('Loading profile…')).toBeVisible()
+    await expect(page.getByText('teacher@school.test', { exact: true })).toHaveCount(0)
+    release.resolve()
+    await expect(page.getByRole('heading', { name: 'Unable to load profile' })).toBeVisible()
+    await page.getByRole('button', { name: 'Retry profile' }).click()
+    await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
+    await expect(page.locator('main dd')).toHaveCount(0)
+    expect(attempts).toBe(2)
+  } finally {
+    release.resolve()
+  }
+})
