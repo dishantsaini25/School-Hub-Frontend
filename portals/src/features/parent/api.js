@@ -4,7 +4,7 @@ import { parseCheckoutOrder, parseCheckoutStatus, parseCheckoutVerification } fr
 import { ApiError } from '../../shared/api/errors.js'
 import { parseAttendance, parseExaminations, parseResults, parseTeacherAllocations, parseTimetable, studentIdPattern } from './academicData.js'
 import { parseChildAssignments, parseLeave, parseLeaveHistory, parseProgress, validateLeaveFields } from './childLearningData.js'
-import { parseChildInvoices, parseParentPayments, parsePaymentReceipt } from './financeData.js'
+import { parseChildInvoicePage, parseChildInvoices, parseParentPaymentPage, parseParentPayments, parsePaymentReceipt } from './financeData.js'
 import { parsePolicyResponse, validatePolicyQuestion } from './policyData.js'
 
 export async function getLinkedChildren(signal) {
@@ -83,6 +83,24 @@ export async function getParentPayments(payerId, signal) {
   return parseParentPayments(response, payerId)
 }
 
+export async function getChildInvoicePage(studentId, signal, params) {
+  requireFinanceId(studentId)
+  if (params.id !== undefined) requireFinanceId(params.id)
+  const response = await apiClient.get(`/parent/children/${studentId}/invoices`, { params, signal })
+  return parseChildInvoicePage(response, studentId, params)
+}
+
+export async function getChildInvoice(studentId, invoiceId, signal) {
+  const { invoices } = await getChildInvoicePage(studentId, signal, { id: invoiceId, page: 1, limit: 1 })
+  return invoices.find(({ id }) => id === invoiceId)
+}
+
+export async function getParentPaymentPage(payerId, signal, params) {
+  requireFinanceId(payerId)
+  const response = await apiClient.get('/parent/payments', { params, signal })
+  return parseParentPaymentPage(response, payerId, params)
+}
+
 export async function getPaymentReceipt(paymentId, signal) {
   requireFinanceId(paymentId)
   const { data } = await apiClient.get(`/payments/${paymentId}/receipt`, { signal })
@@ -116,7 +134,7 @@ export async function submitChildLeave(studentId, parentId, fields, signal) {
 
 export async function createParentPaymentOrder(invoiceId, amountPaise, signal) {
   requireFinanceId(invoiceId)
-  const { data } = await apiClient.post('/payments/orders', { invoiceId }, { signal })
+  const { data } = await apiClient.post('/payments/orders', { invoiceId, checkoutIntent: 'new-only' }, { signal })
   return parseCheckoutOrder(data, amountPaise)
 }
 

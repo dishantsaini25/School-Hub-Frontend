@@ -44,13 +44,14 @@ function ReceiptDetails({ paymentId, close }) {
   )
 }
 
-function ReceiptCandidates({ payments }) {
+function ReceiptCandidates({ rows, pagination, onPageChange }) {
   const [paymentId, setPaymentId] = useState(null)
-  const candidates = payments.filter((payment) => payment.status === 'paid')
+  const candidates = rows.filter((payment) => payment.status === 'paid')
 
   return (
     <>
-      <PaymentTable rows={candidates} renderActions={(payment) => payment.archived ? (
+      <PaymentTable rows={candidates} pagination={pagination} onPageChange={onPageChange}
+        renderActions={(payment) => payment.archived ? (
         <span className="text-sm text-accessible-muted">Receipt unavailable</span>
       ) : (
         <Button variant="outline" size="sm" aria-label={`View receipt for payment ${payment.id}`}
@@ -66,7 +67,7 @@ export default function ReceiptsPage() {
     <section className="min-w-0 space-y-4">
       <h1 className="text-3xl font-semibold">Receipts</h1>
       <p className="text-accessible-muted">These receipts are for payments made by your account, across linked children. The server checks your current access when you open a receipt.</p>
-      <PaymentHistory>{(rows) => <ReceiptCandidates payments={rows} />}</PaymentHistory>
+      <PaymentHistory state="paid">{(page) => <ReceiptCandidates {...page} />}</PaymentHistory>
     </section>
   )
 }

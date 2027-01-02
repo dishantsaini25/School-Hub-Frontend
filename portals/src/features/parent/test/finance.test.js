@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { getChildInvoices, getParentPayments, getPaymentReceipt } from '../api.js'
-import { formatInr, invoicePage, invoiceTotals, pageFinanceRows, parseChildInvoices, parseParentPayments, parsePaymentReceipt,
-  sortPaymentRows } from '../financeData.js'
+import { formatInr, invoicePage, invoiceTotals, pageFinanceRows, parseChildInvoicePage, parseChildInvoices,
+  parseParentPaymentPage, parseParentPayments, parsePaymentReceipt, sortPaymentRows } from '../financeData.js'
 
 const id = (number) => String(number).padStart(24, '0')
 const child = id(1)
@@ -49,6 +49,31 @@ test('filters and sorts finance rows before local pagination without changing th
   assert.deepEqual(rows.map((row) => row.amountPaise), [3, 2])
   assert.deepEqual(pagination, { page: 2, limit: 10, total: 12, totalPages: 2 })
   assert.equal(invoices[0].amountPaise, 1)
+})
+
+test('bounded invoices preserve whole-child totals and reject mismatched page or ownership', () => {
+  const request = { page: 1, limit: 1 }
+  const pagination = { ...request, total: 2, totalPages: 2 }
+  const totals = { totalPaise: 124456, paidPaise: 900, activeOutstandingPaise: 123456 }
+  const response = { ...wrap([invoice]), pagination, totals }
+  assert.deepEqual(parseChildInvoicePage(response, child, request).totals, totals)
+  assert.deepEqual(parseChildInvoicePage(response, child, request).pagination, pagination)
+  assert.throws(() => parseChildInvoicePage(response, child, { ...request, page: 2 }), invalid)
+  assert.throws(() => parseChildInvoicePage(response, child, { ...request, id: id(9) }), invalid)
+  assert.throws(() => parseChildInvoicePage(response, id(9), request), invalid)
+  assert.throws(() => parseChildInvoicePage({ ...response, totals: { ...totals, paidPaise: 1001 } }, child, request), invalid)
+  assert.throws(() => parseChildInvoicePage({ ...response, data: [] }, child, request), invalid)
+})
+
+test('bounded payment pages reject foreign payers and records that do not match the requested state', () => {
+  const request = { page: 1, limit: 1, state: 'paid' }
+  const response = {
+    ...wrap([{ ...payment, status: 'paid', paidAt }]),
+    pagination: { page: 1, limit: 1, total: 1, totalPages: 1 },
+  }
+  assert.equal(parseParentPaymentPage(response, parent, request).rows[0].paidAt, paidAt)
+  assert.throws(() => parseParentPaymentPage(response, id(9), request), invalid)
+  assert.throws(() => parseParentPaymentPage(response, parent, { ...request, state: 'created' }), invalid)
 })
 
 test('payment history accepts nullable optional fields and preserves payer-owned statuses without inventing amounts', () => {

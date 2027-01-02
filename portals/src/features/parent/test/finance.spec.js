@@ -27,16 +27,21 @@ async function interceptFinance(page, respond) {
     expect(request.method()).toBe('GET')
     expect(Boolean(await request.headerValue('authorization'))).toBe(true)
     const url = new URL(request.url())
-    expect(url.search).toBe('')
     const endpoint = url.pathname.slice('/api/v1'.length)
-    const { status = 200, data, code, finish } = endpoint === '/payments/invoices/' + invoice._id + '/status'
+    if (endpoint === '/parent/payments' || endpoint.endsWith('/invoices')) {
+      expect(url.searchParams.get('page')).toMatch(/^[1-9]\d*$/)
+      expect(url.searchParams.get('limit')).toMatch(/^(?:1|10)$/)
+    } else {
+      expect(url.search).toBe('')
+    }
+    const { status = 200, data, code, finish, pagination, totals } = endpoint === '/payments/invoices/' + invoice._id + '/status'
       ? ok({ invoiceId: invoice._id, amountPaise: invoice.amountPaise, currency: 'INR', state: 'none', paymentId: null })
-      : await respond(endpoint)
+      : await respond(endpoint, url.searchParams)
     try {
       if (request.failure()) return
       await route.fulfill({
         status, headers,
-        json: status === 200 ? { success: true, message: 'OK', data }
+        json: status === 200 ? { success: true, message: 'OK', data, ...(pagination && { pagination }), ...(totals && { totals }) }
           : { success: false, code, message: code, fieldErrors: {} },
       })
     } finally { finish?.() }
@@ -65,7 +70,8 @@ function hold(reply) {
 
 function canceledRead(page, endpoint) {
   return page.waitForEvent('requestfailed', {
-    predicate: (request) => request.method() === 'GET' && request.url() === apiBase + endpoint,
+    predicate: (request) => request.method() === 'GET' &&
+      new URL(request.url()).pathname === new URL(apiBase + endpoint).pathname,
   })
 }
 
@@ -96,6 +102,39 @@ test('fees separate complete child totals, archived invoices and payer history a
   await page.getByRole('button', { name: 'Close dialog' }).click()
   await page.setViewportSize({ width: 375, height: 850 })
   expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+})
+
+test('server-paged finances request one owned page and keep totals independent of rows', async ({ page, mock }) => {
+  const payerId = mock.parent.users[parentEmails.primary]._id
+  const invoices = Array.from({ length: 11 }, (_, index) => ({
+    ...invoice, _id: id(301 + index), head: 'Paged invoice ' + (index + 1), amountPaise: 100,
+  }))
+  const payments = Array.from({ length: 11 }, (_, index) => ({ ...payment, _id: id(401 + index), payerId }))
+  const reads = []
+  await interceptFinance(page, (endpoint, params) => {
+    const current = Number(params.get('page'))
+    const limit = Number(params.get('limit'))
+    reads.push({ endpoint, page: current, limit, state: params.get('state') })
+    const rows = endpoint === '/parent/payments' ? payments : invoices
+    return {
+      data: rows.slice((current - 1) * limit, current * limit),
+      pagination: { page: current, limit, total: rows.length, totalPages: Math.ceil(rows.length / limit) },
+      ...(endpoint !== '/parent/payments' && { totals: { totalPaise: 1100, paidPaise: 0, activeOutstandingPaise: 1100 } }),
+    }
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Fees and Payments', exact: true }).click()
+  await expect(page.getByText('Paged invoice 1', { exact: true })).toBeVisible()
+  await expect(page.getByText('Paged invoice 11', { exact: true })).toHaveCount(0)
+  await page.getByRole('navigation', { name: 'Invoice pages' }).getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByText('Paged invoice 11', { exact: true })).toBeVisible()
+  await expect(page.getByRole('article').filter({ hasText: 'Active outstanding' })).toContainText('₹11.00')
+  expect(reads).toContainEqual({ endpoint: invoicePath(child.a), page: 2, limit: 10, state: null })
+  expect(reads.filter((entry) => entry.endpoint === '/parent/payments').every((entry) => entry.page === 1)).toBe(true)
+  await page.getByRole('link', { name: 'Receipts', exact: true }).click()
+  await expect(page.getByRole('table', { name: 'Receipt candidates', exact: true })).toBeVisible()
+  expect(reads).toContainEqual({ endpoint: '/parent/payments', page: 1, limit: 10, state: 'paid' })
+  expect(reads.every((entry) => !entry.endpoint.startsWith('/payments/'))).toBe(true)
 })
 
 test('payment and receipt pages browse locally without eager status or receipt reads', async ({ page, mock }) => {

@@ -253,7 +253,7 @@ test('exact paise, duplicate lock, authoritative paid verification, authorized r
   const release = Promise.withResolvers()
   const { state, key } = await setup(page, mock, { beforeOrder() { arrived.resolve(); return release.promise } })
   try {
-    await page.getByRole('combobox', { name: 'Sort invoices' }).selectOption('due-desc')
+    await page.getByRole('combobox', { name: 'Sort invoices' }).selectOption('oldest')
     const dialog = await detail(page)
     await expect(dialog.getByRole('button', { name: 'Start checkout' })).toBeDisabled()
     await dialog.getByRole('checkbox').check()
@@ -268,7 +268,7 @@ test('exact paise, duplicate lock, authoritative paid verification, authorized r
     await expect(dialog.getByText('Payment confirmed paid.')).toBeVisible()
     await expect(recordedStatus(dialog)).toHaveText('Unpaid')
     expect(mutations(state).map(({ path, body }) => ({ path, body }))).toEqual([
-      { path: '/payments/orders', body: { invoiceId } }, { path: '/payments/verify', body: proof },
+      { path: '/payments/orders', body: { invoiceId, checkoutIntent: 'new-only' } }, { path: '/payments/verify', body: proof },
     ])
     state.denyReceipt = true
     await dialog.getByRole('button', { name: 'View confirmed receipt' }).click()
@@ -279,7 +279,7 @@ test('exact paise, duplicate lock, authoritative paid verification, authorized r
     await expect(dialog.getByText(/TEST-.*₹3,500.01/)).toBeVisible()
     await dialog.getByRole('button', { name: 'Close dialog' }).click()
     await expect(page.getByRole('row', { name: /Tuition/ }).getByRole('cell', { name: 'Paid', exact: true })).toBeVisible()
-    await expect(page.getByRole('combobox', { name: 'Sort invoices' })).toHaveValue('due-desc')
+    await expect(page.getByRole('combobox', { name: 'Sort invoices' })).toHaveValue('oldest')
     await expect(page.getByRole('table', { name: 'Payment history' })).toContainText('Paid')
   } finally { release.resolve() }
 })
