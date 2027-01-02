@@ -73,7 +73,11 @@ test('payment pages sort newest first without losing pending or archived records
   source[1] = { ...source[1], createdAt: null }
   source[2] = { ...source[2], createdAt: '2026-12-25T08:30:00.000Z' }
   const rows = parseParentPayments(wrap(source), parent)
+  Object.defineProperty(rows, 'toSorted', { value: undefined })
+  Object.freeze(rows)
+  const originalOrder = rows.map(({ id: key }) => key)
   const sorted = sortPaymentRows(rows)
+  assert.notEqual(sorted, rows)
   const first = pageFinanceRows(sorted, 1)
   const last = pageFinanceRows(sorted, 3)
   assert.deepEqual(first.rows.map(({ id: key }) => key), [id(102), id(112), id(111), id(110), id(109),
@@ -82,7 +86,7 @@ test('payment pages sort newest first without losing pending or archived records
   assert.deepEqual(last.pagination, { page: 2, limit: 10, total: 13, totalPages: 2 })
   assert.ok(last.rows[1].archived)
   assert.equal(first.rows[0].status, 'creating')
-  assert.equal(rows[0].id, id(100))
+  assert.deepEqual(rows.map(({ id: key }) => key), originalOrder)
   assert.deepEqual(pageFinanceRows([], 3), { rows: [], pagination: { page: 1, limit: 10, total: 0, totalPages: 0 } })
 })
 

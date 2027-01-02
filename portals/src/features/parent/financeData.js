@@ -103,7 +103,7 @@ export function formatPaymentDate(timestamp) {
 }
 
 export function sortPaymentRows(rows) {
-  return rows.toSorted((a, b) =>
+  return [...rows].sort((a, b) =>
     (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || b.id.localeCompare(a.id),
   )
 }

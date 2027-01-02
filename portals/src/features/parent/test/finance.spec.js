@@ -106,11 +106,13 @@ test('payment and receipt pages browse locally without eager status or receipt r
   const pending = { ...payment, _id: id(200), payerId, createdAt: paidAt, status: 'creating', paidAt: null }
   const candidate = id(101)
   const requests = []
+  const finished = new Set()
   page.on('request', (request) => {
     if (request.method() === 'GET' && request.url().startsWith(apiBase + '/')) {
-      requests.push(new URL(request.url()).pathname.slice('/api/v1'.length))
+      requests.push(request)
     }
   })
+  page.on('requestfinished', (request) => finished.add(request))
   await interceptFinance(page, (endpoint) => {
     if (endpoint.startsWith('/parent/children/')) return ok([invoice])
     if (endpoint === '/parent/payments') return ok([...paid, pending])
@@ -118,8 +120,9 @@ test('payment and receipt pages browse locally without eager status or receipt r
     return ok({ ...receipt, receiptNo: 'TEST-' + candidate })
   })
 
-  const paymentReads = () => requests.filter((path) => path === '/parent/payments').length
-  const confirmationReads = () => requests.filter((path) => /^\/payments\//.test(path))
+  const apiPath = (request) => new URL(request.url()).pathname.slice('/api/v1'.length)
+  const paymentReads = () => requests.filter((request) => apiPath(request) === '/parent/payments').length
+  const confirmationReads = () => requests.filter((request) => /^\/payments\//.test(apiPath(request)))
   await signIn(page)
   await page.getByRole('link', { name: 'Fees and Payments', exact: true }).click()
   const history = page.getByRole('table', { name: 'Payment history', exact: true })
@@ -142,8 +145,22 @@ test('payment and receipt pages browse locally without eager status or receipt r
   expect(paymentReads()).toBe(receiptReads)
   expect(confirmationReads()).toEqual([])
   await candidates.getByRole('button', { name: 'View receipt for payment ' + candidate }).click()
-  await expect(page.getByRole('dialog', { name: 'Payment receipt' })).toContainText('TEST-' + candidate)
-  expect(confirmationReads()).toEqual([receiptPath(candidate)])
+  const dialog = page.getByRole('dialog', { name: 'Payment receipt' })
+  await expect(dialog).toContainText('TEST-' + candidate)
+  await expect(dialog).toContainText('₹1,234.56')
+
+  // StrictMode may abort the first effect setup. Count completed responses separately.
+  await expect.poll(() => confirmationReads().every((request) => finished.has(request) || request.failure())).toBe(true)
+  const attempts = confirmationReads()
+  expect(attempts.length).toBeLessThanOrEqual(2)
+  expect(attempts.every((request) => apiPath(request) === receiptPath(candidate))).toBe(true)
+  const completed = attempts.filter((request) => finished.has(request))
+  expect(completed).toHaveLength(1)
+  expect((await completed[0].response())?.status()).toBe(200)
+  expect(await completed[0].headerValue('authorization')).toMatch(/^Bearer /)
+  for (const request of attempts.filter((attempt) => !finished.has(attempt))) {
+    expect(request.failure()?.errorText).toBe('net::ERR_ABORTED')
+  }
 })
 
 test('child switching and revoked links invalidate invoice details and discard an obsolete response', async ({ page, mock }) => {
