@@ -121,7 +121,8 @@ export async function runApplicantCheckout({
     if (latest) return result(latest.invalid ? 'storage-unavailable' : 'already-attempted')
     if (!persistRecovery(key, invoice, null, options)) return result('storage-unavailable')
     onPhase('ordering')
-    const reply = await paymentRequest('orders', 201, statusToken, options, { invoiceId: invoice._id })
+    const reply = await paymentRequest('orders', 201, statusToken, options,
+      { invoiceId: invoice._id, checkoutIntent: 'new-only' })
     if (reply.kind !== 'ok') return reply
     const order = reply.data
     if (!orderMatches(order, invoice)) return result('uncertain')

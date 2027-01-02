@@ -6,6 +6,7 @@ import {
   admissionPayment, checkoutAvailable, formatAdmissionPaise, readApplicantReceipt,
   reconcileApplicantCheckout, runApplicantCheckout,
 } from '../lib/applicant-payment.js'
+import { prepareRazorpay, razorpayCheckout, razorpayTestEnabled } from '../lib/razorpay-checkout.js'
 
 const feedback = {
   cancelled: 'Checkout closed. Check payment status before trying again.',
@@ -21,7 +22,7 @@ const feedback = {
   'storage-unavailable': 'Local payment review evidence is unavailable or invalid. Checkout remains blocked.',
 }
 
-export function ApplicantCheckout({ snapshot, credentials, signal, attempts, adapter }) {
+export function ApplicantCheckout({ snapshot, credentials, signal, attempts, adapter = razorpayTestEnabled ? razorpayCheckout : undefined }) {
   const initial = admissionPayment(snapshot)
   const [payment, setPayment] = useState({ kind: 'checking' })
   const [reservationSeen, setReservationSeen] = useState(false)
@@ -29,6 +30,7 @@ export function ApplicantCheckout({ snapshot, credentials, signal, attempts, ada
   const [phase, setPhase] = useState('')
   const [receipt, setReceipt] = useState(null)
   const [receiptError, setReceiptError] = useState('')
+  const [sdkError, setSdkError] = useState('')
   const pending = useRef(null)
   const knownPayment = useRef(null)
   useLayoutEffect(() => () => {
@@ -93,11 +95,19 @@ export function ApplicantCheckout({ snapshot, credentials, signal, attempts, ada
     </p>
     {phase && <p role="status">{{
       ordering: 'Preparing checkout…', checkout: 'Checkout is open…', verifying: 'Verifying payment…',
-      checking: 'Checking payment status…', receipt: 'Loading receipt…',
+      checking: 'Checking payment status…', receipt: 'Loading receipt…', sdk: 'Loading test checkout…',
     }[phase]}</p>}
     {feedback[payment.kind] && <p role="status">{feedback[payment.kind]}</p>}
     {payment.kind !== 'paid' && <>
       {!ready && <p>Online payment is currently unavailable.</p>}
+      {sdkError && <p role="alert">{sdkError}</p>}
+      {!ready && clean && adapter === razorpayCheckout &&
+        <button className="action" type="button" disabled={Boolean(phase)} onClick={() => {
+          setSdkError('')
+          void perform(() => prepareRazorpay().catch(() => false), 'sdk', (loaded) => {
+            if (!loaded) setSdkError('Test checkout could not load. No payment order was requested.')
+          })
+        }}>Load test checkout</button>}
       {ready && clean && !confirming &&
         <button className="action" type="button" disabled={Boolean(phase)} onClick={() => setConfirming(true)}>Continue to payment</button>}
       {confirming && clean && <div className="form-actions" role="group" aria-label="Confirm admission fee payment">

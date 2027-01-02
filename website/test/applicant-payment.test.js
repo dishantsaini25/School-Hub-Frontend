@@ -81,7 +81,7 @@ test('authorized order and verification send only documented payloads and keep c
   assert.deepEqual(paid, { kind: 'paid', invoice, paymentId: order.paymentId })
   assert.deepEqual(f.requests.map(({ url }) => url), [statusUrl, baseUrl + '/payments/orders', baseUrl + '/payments/verify', statusUrl])
   assert.deepEqual(f.requests.filter(({ init }) => init.method === 'POST').map(({ init }) => JSON.parse(init.body)),
-    [{ invoiceId: invoice._id }, proof])
+    [{ invoiceId: invoice._id, checkoutIntent: 'new-only' }, proof])
   for (const { init, url } of f.requests) {
     assert.equal(init.headers['X-Status-Token'], credentials.statusToken)
     assert.equal(init.method, url === statusUrl ? 'GET' : 'POST')
