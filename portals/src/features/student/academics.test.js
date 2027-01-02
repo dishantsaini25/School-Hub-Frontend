@@ -1,10 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { attendanceSummary, parseAcademicSessions, parseAttendance, parseExams, parseResources, parseResults, parseTeachers, parseTimetable } from './academicContract.js'
+import { attendanceSummary, parseAcademicSessions, parseAttendance, parseExams, parseLeaveHistory, parseResources, parseResults, parseTeachers, parseTimetable } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 
 const id = (number) => number.toString(16).padStart(24, '0')
 const invalid = { code: 'INVALID_RESPONSE' }
+
+test('leave history validates dates, status, identity and pagination and projects only public fields', () => {
+  const leave = { _id: id(4), fromDate: '2028-02-29', toDate: '2028-03-01', reason: 'Reason', status: 'pending' }
+  const pagination = { page: 1, limit: 25, total: 1, totalPages: 1 }
+  const response = { data: [{ ...leave, note: 'Private note', parentId: id(5) }], pagination }
+  assert.deepEqual(parseLeaveHistory(response, 1, 25), { rows: [leave], pagination })
+  for (const changes of [{ fromDate: '2027-02-29' }, { toDate: '2028-02-28' }, { reason: ' ' },
+    { status: 'internal' }, { _id: 4 }, { archived: true }]) {
+    assert.throws(() => parseLeaveHistory({ ...response, data: [{ ...leave, ...changes }] }, 1, 25), invalid)
+  }
+  assert.throws(() => parseLeaveHistory({ ...response, data: [leave, leave] }, 1, 25), invalid)
+  assert.throws(() => parseLeaveHistory(response, 2, 25), invalid)
+  assert.throws(() => parseLeaveHistory({ ...response, pagination: { ...pagination, totalPages: 2 } }, 1, 25), invalid)
+})
 
 test('session discovery validates session metadata, current identity and page counts', () => {
   const session = { _id: id(1), name: '2027–28', startDate: '2027-04-01', endDate: '2028-03-31', isCurrent: false }

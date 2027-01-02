@@ -6,6 +6,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const isText = (value) => typeof value === 'string' && Boolean(value.trim())
 const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
 const statuses = new Set(['present', 'late', 'absent', 'leave'])
+const leaveStatuses = new Set(['pending', 'approved', 'rejected'])
 
 function invalid() {
   throw new ApiError('INVALID_RESPONSE')
@@ -45,6 +46,21 @@ export function parseAcademicSessions(data, requestedPage, requestedLimit) {
   if (sessions.length !== Math.min(limit, Math.max(0, total - (page - 1) * limit)) ||
       (totalPages === 1 && page === 1 && currentSessionId && !sessions.some(({ isCurrent }) => isCurrent))) invalid()
   return { currentSessionId, sessions, pagination: { page, limit, total, totalPages } }
+}
+
+export function parseLeaveHistory(response, requestedPage, requestedLimit) {
+  if (!isRecord(response?.pagination)) invalid()
+  const { page, limit, total, totalPages } = response.pagination
+  if (page !== requestedPage || limit !== requestedLimit || !integer(page, 1, 10000) ||
+      !integer(limit, 1, 50) || !integer(total, 0, Number.MAX_SAFE_INTEGER) ||
+      totalPages !== Math.ceil(total / limit)) invalid()
+
+  const rows = activeRows(response.data, ({ _id, fromDate, toDate, reason, status }) => {
+    if (!isDate(fromDate) || !isDate(toDate) || fromDate > toDate || !isText(reason) || !leaveStatuses.has(status)) invalid()
+    return { _id, fromDate, toDate, reason, status }
+  })
+  if (rows.length > limit) invalid()
+  return { rows, pagination: { page, limit, total, totalPages } }
 }
 
 export function attendanceSummary(records) {

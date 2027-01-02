@@ -9,6 +9,7 @@ import DashboardPage from './pages/DashboardPage.jsx'
 import ProfilePage from './pages/ProfilePage.jsx'
 import AssignmentsPage from './pages/AssignmentsPage.jsx'
 import AcademicsPage from './pages/AcademicsPage.jsx'
+import LeaveHistoryPage from './pages/LeaveHistoryPage.jsx'
 import CommunicationPage from './pages/CommunicationPage.jsx'
 
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'))
@@ -32,6 +33,7 @@ export default function StudentRoutes() {
       <Route element={<RoleRoute role="student"><StudentLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
         <Route path="report-card" element={<AcademicsPage kind="reportCard" />} />
+        <Route path="leave-history" element={<LeaveHistoryPage />} />
         {navigation.student.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
           <Route key={path} path={path} element={pages[path] ?? <WorkflowPlaceholder title={label} />}
           />

@@ -1,7 +1,7 @@
 import { apiClient, store } from '../../app/store.js'
 import { ApiError } from '../../shared/api/errors.js'
 import { isId, parseAssignments, parseCreatedSubmission, submissionPayload } from './assignmentContract.js'
-import { parseAcademicSessions, parseAttendance, parseTimetable, parseExams, parseResults, parseTeachers, parseResources, resourceSubjects } from './academicContract.js'
+import { parseAcademicSessions, parseAttendance, parseTimetable, parseExams, parseLeaveHistory, parseResults, parseTeachers, parseResources, resourceSubjects } from './academicContract.js'
 import { validateStudentDashboard } from './dashboardContract.js'
 import { parseStudentProfile } from './profileContract.js'
 
@@ -36,6 +36,15 @@ const academicReads = {
 function academicOptions(signal, sessionId) {
   if (sessionId && !isId(sessionId)) throw new ApiError('INVALID')
   return { signal, ...(sessionId ? { params: { sessionId } } : {}) }
+}
+
+export async function getStudentLeaves(studentId, page, { signal, sessionId } = {}) {
+  assertStudent(studentId)
+  const options = academicOptions(signal, sessionId)
+  const limit = 25
+  const response = await apiClient.get('/student/leaves', { ...options, params: { page, limit, ...options.params } })
+  assertStudent(studentId)
+  return parseLeaveHistory(response, page, limit)
 }
 
 export async function getStudentAcademics(kind, studentId, signal, sessionId) {
