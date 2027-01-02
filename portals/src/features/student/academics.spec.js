@@ -335,7 +335,7 @@ test('non-student roles are denied before any student academic read', async ({ p
   const calls = await mockApi(page, {}, { ...student, role: 'teacher' })
   await signIn(page)
   await expect(page).toHaveURL(/\/teacher\/dashboard/)
-  for (const route of ['/student/results', '/student/resources', '/student/report-card']) {
+  for (const route of ['/student/results', '/student/resources', '/student/report-card', '/student/leave-history']) {
     await page.goto(route)
     await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   }
@@ -344,11 +344,85 @@ test('non-student roles are denied before any student academic read', async ({ p
 
 test('signed-out visitors are redirected before any student academic read', async ({ page }) => {
   const calls = await mockApi(page, {})
-  for (const pageName of ['attendance', 'timetable', 'examinations', 'results', 'teachers', 'resources', 'report-card']) {
+  for (const pageName of ['attendance', 'timetable', 'examinations', 'results', 'teachers', 'resources', 'report-card', 'leave-history']) {
     await page.goto(`/student/${pageName}`)
     await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
   }
   expect(calls.filter((path) => path.startsWith('/student/'))).toEqual([])
+})
+
+const leaveRow = (number, reason, status = 'approved') => ({
+  _id: id(number), fromDate: '2027-05-04', toDate: '2027-05-05', reason, status,
+})
+function leavePage(rows, { page = 1, total = rows.length } = {}) {
+  const result = ok(rows)
+  return { ...result, body: { ...result.body, pagination: { page, limit: 25, total, totalPages: Math.ceil(total / 25) } } }
+}
+
+test('leave history paginates own records and a session change supersedes an obsolete page', async ({ page }) => {
+  const old = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let delayPage = false
+  const calls = await mockApi(page, {
+    '/student/attendance': ok(attendance),
+    '/student/leaves': (path) => {
+      if (path.includes(history._id)) return leavePage([leaveRow(100, 'Historical leave', 'rejected')])
+      if (path.includes('page=2')) {
+        if (delayPage) {
+          started.resolve()
+          return old.promise
+        }
+        return leavePage([leaveRow(101, 'Current page two', 'pending')], { page: 2, total: 26 })
+      }
+      return leavePage(Array.from({ length: 25 }, (_, i) => ({
+        ...leaveRow(110 + i, `Current leave ${i + 1}`), note: 'Internal teacher note', parentId: id(200),
+      })), { total: 26 })
+    },
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Attendance', exact: true }).click()
+  await page.getByRole('link', { name: 'View leave history' }).click()
+  await expect(page.getByRole('heading', { name: 'Leave history' })).toBeVisible()
+  await expect(page.getByText('2027-05-04').first()).toBeVisible()
+  await expect(page.getByText('Internal teacher note')).toHaveCount(0)
+  const pagination = page.getByRole('navigation', { name: 'Leave history pages' })
+  await pagination.getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByText('Current page two')).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Pending', exact: true })).toBeVisible()
+  await pagination.getByRole('button', { name: 'Previous page' }).click()
+  await expect(page.getByText('Current leave 1', { exact: true })).toBeVisible()
+  delayPage = true
+  try {
+    await pagination.getByRole('button', { name: 'Next page' }).click()
+    await started.promise
+    await expect(page.getByText('Loading leave history…')).toBeVisible()
+    await page.getByRole('combobox', { name: 'Academic session' }).selectOption(history._id)
+    await expect(page.getByText('Historical leave')).toBeVisible()
+    await expect(page.getByRole('cell', { name: 'Rejected', exact: true })).toBeVisible()
+  } finally {
+    old.resolve(leavePage([leaveRow(102, 'Obsolete current leave')], { page: 2, total: 26 }))
+  }
+  await expect(page.getByText('Obsolete current leave')).toHaveCount(0)
+  expect(calls).toContain('/student/leaves?page=1&limit=25')
+  expect(calls).toContain(`/student/leaves?page=1&limit=25&sessionId=${history._id}`)
+  await expect(page.getByRole('button', { name: /approve|reject|create leave/i })).toHaveCount(0)
+})
+
+test('leave history shows denied and failed reads, retries, and renders an empty response', async ({ page }) => {
+  let response = fail(403, 'FORBIDDEN')
+  await mockApi(page, { '/student/attendance': ok(attendance), '/student/leaves': () => response })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Attendance', exact: true }).click()
+  await page.getByRole('link', { name: 'View leave history' }).click()
+  const retry = page.getByRole('button', { name: 'Try again' })
+  await expect(page.getByRole('alert')).toContainText('This request was denied')
+  await expect(page.getByRole('table')).toHaveCount(0)
+  response = fail(500, 'INTERNAL')
+  await retry.click()
+  await expect(page.getByRole('alert')).toContainText('The service could not complete the request')
+  response = leavePage([])
+  await retry.click()
+  await expect(page.getByRole('heading', { name: 'No leave records' })).toBeVisible()
 })
 
 test('resources show only safe links and discard late historical responses', async ({ page }) => {
