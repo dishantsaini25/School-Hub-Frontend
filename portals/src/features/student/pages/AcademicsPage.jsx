@@ -210,6 +210,7 @@ function AcademicSessionPage({ kind, student }) {
   return (
     <div className="min-w-0 max-w-7xl space-y-4">
       <h1 className="text-2xl font-semibold sm:text-3xl">{views[kind].title}</h1>
+      {kind === 'attendance' && <Link to="/student/leave-history" className="portal-button inline-flex">View leave history</Link>}
       {kind === 'results' && <Link to="/student/report-card" className="portal-button inline-flex">View report card</Link>}
       {kind === 'reportCard' && <Link to="/student/results" className="portal-button inline-flex">Back to results</Link>}
       <SessionFilter studentId={student.id}>
