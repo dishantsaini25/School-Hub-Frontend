@@ -121,11 +121,20 @@ export async function writeFee(mode, record, body) {
   return row
 }
 
-export async function writeInvoice(body) {
-  const { data } = await apiClient.post(invoicePath, body)
+export async function writeInvoice(body, issuanceKey) {
+  const { data } = await apiClient.post(invoicePath, body, { issuanceKey })
   const row = invoiceRecord(data)
   if (row.studentId !== body.studentId || row.dueDate !== body.dueDate || row.paid ||
     row.archived || row.applicationId != null) invalidResponse()
+  return row
+}
+
+export async function recoverInvoice({ body, issuanceKey }, signal) {
+  const { data } = await apiClient.get(invoicePath + '/issuance', {
+    issuanceKey, signal,
+  })
+  const row = invoiceRecord(data)
+  if (row.studentId !== body.studentId || row.dueDate !== body.dueDate || row.applicationId != null) invalidResponse()
   return row
 }
 
