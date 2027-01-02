@@ -31,6 +31,7 @@ export default function StudentRoutes() {
     <Routes>
       <Route element={<RoleRoute role="student"><StudentLayout /></RoleRoute>}>
         <Route path="dashboard" element={<DashboardPage />} />
+        <Route path="report-card" element={<AcademicsPage kind="reportCard" />} />
         {navigation.student.links.filter(({ path }) => path !== 'dashboard').map(({ path, label }) => (
           <Route key={path} path={path} element={pages[path] ?? <WorkflowPlaceholder title={label} />}
           />

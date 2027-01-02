@@ -66,8 +66,8 @@ function OperationsContent({ kind, owner }) {
   const mutations = useSyncExternalStore(subscribeMasterMutations, () => getMasterMutations(owner))
   const currentReferences = references?.version === version ? references : null
   const referenceOptions = currentReferences?.options
-  const studentNames = useAcademicAccountNames('students', result.rows.map(({ studentId }) => studentId))
-  const teacherNames = useAcademicAccountNames('teachers', result.rows.map(({ teacherId }) => teacherId))
+  const studentNames = useAcademicAccountNames('students', result.rows.map(({ studentId }) => studentId), version)
+  const teacherNames = useAcademicAccountNames('teachers', result.rows.map(({ teacherId }) => teacherId), version)
   const reload = () => setVersion((current) => current + 1)
 
   useEffect(() => {
@@ -304,7 +304,10 @@ function OperationsContent({ kind, owner }) {
   return <section className="min-w-0 max-w-7xl space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <h1 className="text-2xl font-semibold sm:text-3xl">{definition.title}</h1>
-      <Button ref={addButton} disabled={!referenceOptions} onClick={(event) => open('create', undefined, event.currentTarget)}>Add record</Button>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" disabled={result.status === 'loading'} onClick={reload}>Refresh records</Button>
+        <Button ref={addButton} disabled={!referenceOptions} onClick={(event) => open('create', undefined, event.currentTarget)}>Add record</Button>
+      </div>
     </header>
     <AcademicPills />
     {currentReferences?.failed ? <ErrorState title="Active reference options unavailable"

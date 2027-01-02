@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useSelector } from 'react-redux'
+import { Link } from 'react-router-dom'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
@@ -8,6 +9,7 @@ import { Select } from '../../../shared/components/ui/Select.jsx'
 import { getStudentAcademics, getStudentResources } from '../api.js'
 import SessionFilter from '../SessionFilter.jsx'
 import { attendanceSummary } from '../academicContract.js'
+import ReportCard from '../ReportCard.jsx'
 
 const statusLabels = { present: 'Present', late: 'Late', absent: 'Absent', leave: 'Leave' }
 const cardClass = 'min-w-0 space-y-2 break-words rounded-card border border-silver-linen bg-porcelain p-4'
@@ -17,6 +19,7 @@ function AttendanceView({ data }) {
   const months = [...new Set(data.records.map(({ date }) => date.slice(0, 7)))]
   const records = month ? data.records.filter(({ date }) => date.startsWith(month)) : data.records
   const { days, attended, percentage } = month ? attendanceSummary(records) : data.summary
+  const daily = records.filter(({ period }) => period === 0)
 
   if (!data.records.length) return <EmptyState title="No attendance records" description="Recorded attendance will appear here." />
   return (
@@ -28,6 +31,16 @@ function AttendanceView({ data }) {
           description={days ? `${attended} of ${days} recorded days attended` : 'Period records are excluded from the daily percentage.'} />
         <DashboardCard title="Recorded days" value={days} />
       </div>
+      {days > 0 && (
+        <dl aria-label="Daily attendance breakdown" className="grid grid-cols-2 gap-2 rounded-card border border-silver-linen bg-porcelain p-4 sm:grid-cols-4">
+          {Object.entries(statusLabels).map(([status, label]) => (
+            <div key={status}>
+              <dt className="text-sm">{label}</dt>
+              <dd className="font-semibold">{daily.filter((record) => record.status === status).length}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <div className={cardClass}>
         <h2 className="text-lg font-semibold">Attendance records</h2>
         <table className="w-full text-left text-sm">
@@ -90,13 +103,17 @@ function ResultsView({ data }) {
   const [exam, setExam] = useState('')
   if (!data.length) return <EmptyState title="No published results" description="Your marks will appear when results are published." />
   const names = [...new Set(data.map(({ name }) => name))].sort()
+  const visible = data.filter(({ name }) => !exam || exam === name)
+  const absences = visible.filter(({ isAbsent }) => isAbsent).length
   return (
     <div className="space-y-4">
       <Select label="Examination" value={exam} onChange={(event) => setExam(event.target.value)}
         options={[{ value: '', label: 'All examinations' }, ...names.map((name) => ({ value: name, label: name }))]} />
+      <p className="text-sm text-accessible-muted" aria-live="polite">
+        {visible.length} published papers · {absences} marked absent
+      </p>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {data.map(({ name, subject, date, maxMarks, isAbsent, marksObtained, percentage, grade }, index) =>
-          (!exam || exam === name) && (
+        {visible.map(({ name, subject, date, maxMarks, isAbsent, marksObtained, percentage, grade }, index) => (
             <article key={index} className={cardClass}>
               <h2 className="text-lg font-semibold">{name}</h2>
               <p>{subject ?? 'Subject unavailable'} · <time dateTime={date}>{date}</time></p>
@@ -145,12 +162,13 @@ const views = {
   timetable: { title: 'Timetable', View: TimetableView },
   exams: { title: 'Examinations', View: ExamsView },
   results: { title: 'Results', View: ResultsView },
+  reportCard: { title: 'Report card', source: 'results', View: ReportCard },
   teachers: { title: 'My Teachers', View: TeachersView },
   resources: { title: 'Resources', View: ResourcesView },
 }
 
-function AcademicRead({ kind, studentId, sessionId }) {
-  const { title, View } = views[kind]
+function AcademicRead({ kind, studentId, sessionId, studentName, session }) {
+  const { title, source = kind, View } = views[kind]
   const [attempt, setAttempt] = useState(0)
   const [settled, setSettled] = useState(null)
   const result = settled?.attempt === attempt ? settled : null
@@ -160,13 +178,13 @@ function AcademicRead({ kind, studentId, sessionId }) {
     const controller = new AbortController()
     const request = kind === 'resources'
       ? getStudentResources(studentId, controller.signal, sessionId)
-      : getStudentAcademics(kind, studentId, controller.signal, sessionId)
+      : getStudentAcademics(source, studentId, controller.signal, sessionId)
     request.then(
       (data) => { if (!controller.signal.aborted) setSettled({ attempt, data }) },
       (error) => { if (!controller.signal.aborted) setSettled({ attempt, error }) },
     )
     return () => controller.abort()
-  }, [attempt, kind, studentId, sessionId])
+  }, [attempt, kind, source, studentId, sessionId])
 
   return (
     <section className="min-w-0 space-y-4">
@@ -178,22 +196,28 @@ function AcademicRead({ kind, studentId, sessionId }) {
             : result.error.message}
           onRetry={retry} />
       )}
-      {result?.data && <View data={result.data} />}
+      {result?.data && <View data={result.data} studentName={studentName} session={session} />}
     </section>
   )
 }
 
 export default function AcademicsPage({ kind }) {
-  const studentId = useSelector((state) => state.auth.user.id)
-  return <AcademicSessionPage key={`${studentId}/${kind}`} kind={kind} studentId={studentId} />
+  const student = useSelector((state) => state.auth.user)
+  return <AcademicSessionPage key={`${student.id}/${kind}`} kind={kind} student={student} />
 }
 
-function AcademicSessionPage({ kind, studentId }) {
+function AcademicSessionPage({ kind, student }) {
   return (
     <div className="min-w-0 max-w-7xl space-y-4">
       <h1 className="text-2xl font-semibold sm:text-3xl">{views[kind].title}</h1>
-      <SessionFilter studentId={studentId}>
-        {(sessionId) => <AcademicRead key={sessionId} studentId={studentId} kind={kind} sessionId={sessionId} />}
+      {kind === 'results' && <Link to="/student/report-card" className="portal-button inline-flex">View report card</Link>}
+      {kind === 'reportCard' && <Link to="/student/results" className="portal-button inline-flex">Back to results</Link>}
+      <SessionFilter studentId={student.id}>
+        {(sessionId, session) => {
+          const readSessionId = kind === 'reportCard' ? session._id : sessionId
+          return <AcademicRead key={readSessionId} studentId={student.id} studentName={student.name}
+            kind={kind} sessionId={readSessionId} session={session} />
+        }}
       </SessionFilter>
     </div>
   )

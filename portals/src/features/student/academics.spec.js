@@ -98,6 +98,8 @@ test('attendance month changes update both records and daily summary without net
   await page.getByRole('link', { name: 'Attendance' }).click()
   await expect(page.getByLabel('Month')).toBeVisible()
   await expect(page.getByText('50%', { exact: true })).toBeVisible()
+  const breakdown = page.locator('dl[aria-label="Daily attendance breakdown"]')
+  await expect(breakdown.locator('dd')).toHaveText(['0', '1', '1', '0'])
   const reads = calls.filter((path) => path.startsWith('/student/attendance'))
   expect(reads.length).toBeGreaterThan(0)
   await page.getByLabel('Month').selectOption('2028-02')
@@ -255,6 +257,56 @@ test('rejects a grade based on the unrounded score and renders the corrected res
   await expect(page.getByText('Marks: 89996/100000 · 90% · Grade A+')).toBeVisible()
 })
 
+test('report card prints only the selected student’s published results', async ({ page }) => {
+  const absent = { ...result, name: 'Absent paper', isAbsent: true }
+  const calls = await mockApi(page, {
+    '/student/results': (path) => ok(path.endsWith(history._id)
+      ? [{ ...result, name: 'Historical paper' }, absent] : [result]),
+  })
+  await page.addInitScript(() => {
+    globalThis.print = () => { globalThis.document.body.dataset.printRequested = 'true' }
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Results', exact: true }).click()
+  await page.getByRole('link', { name: 'View report card' }).click()
+  await expect(page.getByRole('heading', { name: student.name })).toBeVisible()
+  await expect(page.getByRole('main').getByText(current.name, { exact: true })).toBeVisible()
+  expect(calls).toContain(`/student/results?sessionId=${current._id}`)
+
+  await page.getByRole('combobox', { name: 'Academic session' }).selectOption(history._id)
+  await expect(page.getByRole('rowheader', { name: 'Historical paper' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: result.name })).toHaveCount(0)
+  await expect(page.getByRole('cell', { name: '0/20' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Absent (max 20)' })).toBeVisible()
+  await page.getByRole('button', { name: 'Print or save as PDF' }).click()
+  await expect(page.locator('body')).toHaveAttribute('data-print-requested', 'true')
+  await page.emulateMedia({ media: 'print' })
+  await expect(page.getByRole('heading', { name: 'SchoolHub student report card' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: 'Historical paper' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Back to results' })).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Academic session' })).toHaveCount(0)
+  const pdf = await page.pdf()
+  expect(pdf.subarray(0, 5).toString()).toBe('%PDF-')
+  expect(calls).toContain(`/student/results?sessionId=${history._id}`)
+})
+
+test('report card handles denied reads, retry and empty published results', async ({ page }) => {
+  const pending = Promise.withResolvers()
+  let response = pending.promise
+  await mockApi(page, { '/student/results': () => response })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Results', exact: true }).click()
+  await page.getByRole('link', { name: 'View report card' }).click()
+  await expect(page.getByText('Loading report card…')).toBeVisible()
+  pending.resolve(fail(403, 'FORBIDDEN'))
+  await expect(page.getByRole('alert')).toContainText('This request was denied')
+  await expect(page.getByRole('button', { name: 'Print or save as PDF' })).toHaveCount(0)
+  await expect(page.locator('#student-report-print')).toHaveCount(0)
+  response = ok([])
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('heading', { name: 'No published results for this report card' })).toBeVisible()
+})
+
 test('stale attendance cannot replace a newer screen and denied reads clear protected content', async ({ page }) => {
   const old = Promise.withResolvers()
   let response = old.promise
@@ -283,7 +335,7 @@ test('non-student roles are denied before any student academic read', async ({ p
   const calls = await mockApi(page, {}, { ...student, role: 'teacher' })
   await signIn(page)
   await expect(page).toHaveURL(/\/teacher\/dashboard/)
-  for (const route of ['/student/results', '/student/resources']) {
+  for (const route of ['/student/results', '/student/resources', '/student/report-card']) {
     await page.goto(route)
     await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   }
@@ -292,7 +344,7 @@ test('non-student roles are denied before any student academic read', async ({ p
 
 test('signed-out visitors are redirected before any student academic read', async ({ page }) => {
   const calls = await mockApi(page, {})
-  for (const pageName of ['attendance', 'timetable', 'examinations', 'results', 'teachers', 'resources']) {
+  for (const pageName of ['attendance', 'timetable', 'examinations', 'results', 'teachers', 'resources', 'report-card']) {
     await page.goto(`/student/${pageName}`)
     await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
   }
