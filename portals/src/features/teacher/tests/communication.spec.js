@@ -753,6 +753,24 @@ test('a send completing after a conversation switch cannot change the current dr
   expect(writes(workflow, 'messages')).toHaveLength(1)
 })
 
+test('a late send denial does not clear the newly selected conversation', async ({ page, workflow }) => {
+  workflow.replies.conversations = conversationPage([conversation, other])
+  const pending = workflow.hold(forbidden)
+  workflow.replies.messages = (call) => call.method === 'POST' ? pending.reply(call) : pageOf([])
+  await open(page, 'communication')
+  await select(page)
+  await page.getByLabel('Message', { exact: true }).fill('Unsettled conversation draft')
+  await page.getByRole('button', { name: 'Send message' }).click()
+  const request = await pending.started
+  await select(page, other)
+  await expect(page.getByRole('heading', { name: 'No messages on this page' })).toBeVisible()
+  pending.release()
+  await request.settled
+  await expect(page.getByLabel('Message', { exact: true })).toBeEnabled()
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toHaveCount(0)
+  expect(writes(workflow, 'messages')).toHaveLength(1)
+})
+
 test('direct send denial hides history and composer while membership is revoked or unchecked', async ({ page, workflow }) => {
   workflow.replies.conversations = conversationPage([conversation])
   workflow.replies.messages = pageOf([received])
@@ -763,9 +781,12 @@ test('direct send denial hides history and composer while membership is revoked 
   workflow.replies.messages = (call) => call.method === 'POST' ? forbidden : held.reply(call)
   await page.getByLabel('Message', { exact: true }).fill('Check membership')
   await page.getByRole('button', { name: 'Send message' }).click()
-  await held.started
+  await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   await expect(page.getByText(received.text, { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Send message' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Recheck access' }).click()
+  await held.started
+  await expect(page.getByText(received.text, { exact: true })).toHaveCount(0)
   held.release()
   await expect(page.getByRole('heading', { name: 'Access denied' })).toBeVisible()
   workflow.replies.messages = failed
@@ -774,7 +795,7 @@ test('direct send denial hides history and composer while membership is revoked 
   await expect(page.getByRole('button', { name: 'Send message' })).toHaveCount(0)
   workflow.replies.messages = pageOf([received])
   await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('Check membership')
+  await expect(page.getByLabel('Message', { exact: true })).toHaveValue('')
   await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled()
   expect(writes(workflow, 'messages')).toHaveLength(1)
 })

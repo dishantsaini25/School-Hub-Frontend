@@ -8,7 +8,7 @@ import { LoadingState } from '../../shared/components/common/LoadingState.jsx'
 import OpenConversation from './OpenConversation.jsx'
 import ConversationPagination from './ConversationPagination.jsx'
 import WorkflowPagination from './WorkflowPagination.jsx'
-import { markConversationRead, readConversations, readMessages, sendMessage } from './api.js'
+import { findConversation, markConversationRead, readConversations, readMessages, sendMessage } from './api.js'
 import { isDenial, matchesSend, trimmedText } from './data.js'
 import { clearMessageRecovery, ownsMessageRecovery, readMessageRecovery, startMessageRecovery } from './message-recovery.js'
 import { useConversationRead } from './useConversationRead.js'
@@ -26,21 +26,22 @@ function participantName(role, studentId, otherId, teacherId, teachers) {
   return teachers?.find(({ id }) => id === teacherId)?.name ?? 'Teacher ' + teacherId
 }
 
-function useMessageHistory(conversationId, teacherId, otherId, page) {
+function useMessageHistory(conversationId, teacherId, otherId, page, onSettled) {
   const read = useCallback((signal) => conversationId
     ? readMessages({ _id: conversationId, teacherId, otherId }, page, signal) : null,
   [conversationId, teacherId, otherId, page])
-  return useConversationRead(read)
+  return useConversationRead(read, onSettled)
 }
 
 export default function ConversationWorkspace(props) {
   const { actorId, role, studentId } = props
-  return <ScopedWorkspace key={JSON.stringify([actorId, role, studentId])} {...props} />
+  return <ScopedWorkspace key={JSON.stringify([actorId, role, studentId, isDenial(props.directory?.error)])} {...props} />
 }
 
 function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
   const [selectedId, setSelectedId] = useState(null)
-  const [accessRevoked, setAccessRevoked] = useState(false)
+  const currentSelection = useRef(null)
+  const [denial, setDenial] = useState(null)
   const [exactSelection, setExactSelection] = useState(null)
   const [pages, setPages] = useState([{ cursor: undefined, seen: [] }])
   const [search, setSearch] = useState('')
@@ -60,12 +61,27 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
   const child = role === 'parent' ? studentId : undefined
   const listRead = useCallback((signal) => scopeBlocked ? null
     : readConversations(actorId, role, { cursor: cursor || undefined, studentId: child }, signal), [actorId, role, scopeBlocked, cursor, child])
-  const conversations = useConversationRead(listRead)
+  const conversations = useConversationRead(listRead, ({ error }) => {
+    if (selectedId && isDenial(error)) revokeSelection(error)
+  })
   const listing = !scopeBlocked && conversations.status === 'ready' ? conversations.data : null
-  const rows = listing?.rows.filter(({ _id }) => !seen.includes(_id)) ?? null
-  const selected = rows && (rows.find(({ _id }) => _id === selectedId) ?? exactSelection)
+  const rows = listing?.rows.filter(({ _id }) => !seen.includes(_id) && _id !== denial?.id) ?? null
+  const selected = !scopeBlocked && !denial
+    ? exactSelection ?? rows?.find(({ _id }) => _id === selectedId) : null
   const { _id: conversationId, teacherId, otherId } = selected ?? {}
-  const history = useMessageHistory(conversationId, teacherId, otherId, page)
+  const exactId = exactSelection?._id
+  const exactStudentId = exactSelection?.studentId
+  const exactTeacherId = exactSelection?.teacherId
+  const lookupExact = useCallback((signal) => exactId && !scopeBlocked
+    ? findConversation(actorId, role, exactStudentId, exactTeacherId, signal) : null,
+  [scopeBlocked, actorId, role, exactId, exactStudentId, exactTeacherId])
+  const exact = useConversationRead(lookupExact, ({ status, data, error }) => {
+    if (exactId && !scopeBlocked && (isDenial(error) || (status === 'ready' && data?._id !== exactId)))
+      revokeSelection(error)
+  })
+  const history = useMessageHistory(conversationId, teacherId, otherId, page, ({ error }) => {
+    if (conversationId && isDenial(error)) revokeSelection(error)
+  })
   const ready = Boolean(selected && history.status === 'ready' && history.data)
   const messages = ready ? history.data.rows : []
   const participant = selected ? participantName(role, selected.studentId, otherId, teacherId, teachers) : ''
@@ -74,6 +90,7 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
     .map((row) => ({ id: row._id, label: participantName(role, row.studentId, row.otherId, row.teacherId, teachers) }))
     .filter(({ label }) => label.toLowerCase().includes(needle))
   useLayoutEffect(() => {
+    currentSelection.current = selectedId
     if (!moveFocus.current) return
     moveFocus.current = false
     const heading = selectedId ? messagesHeading : listHeading
@@ -84,17 +101,41 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
 
   function refresh() {
     conversations.retry()
+    exact.retry()
     history.retry()
   }
 
+  function refreshInBackground() {
+    conversations.revalidate()
+    exact.revalidate()
+    history.revalidate()
+  }
+
+  function revokeSelection(error = new ApiError('FORBIDDEN', { status: 403 })) {
+    const id = selectedId
+    if (!id || currentSelection.current !== id) return
+    setDenial({ id, error })
+    if (exactSelection) setSelectedId(null)
+    setExactSelection(null)
+    setInvalidId(null)
+    setDrafts((previous) => {
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
+    conversations.retry()
+  }
+
+  function recheckDenied() {
+    setDenial(null)
+    refresh()
+  }
+
   const action = useWorkflowWrite(selectedId ?? actorId, (error) => {
-    if (isDenial(error)) {
-      refresh()
-      directory?.retry()
-    }
+    if (isDenial(error)) revokeSelection(error)
     else {
       setPage(1)
-      history.retry()
+      history.revalidate()
     }
   })
   const sendOutcome = action.outcomes[sendKey]
@@ -114,16 +155,11 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
   const canCompose = recovery?.kind === 'empty' && !unresolved && !cleanup
   const canRetry = recovery?.kind === 'pending' && originalPayload && !matchingKey && !cleanup
 
-  useRealtimeUpdates(realtimeClient, actorId, scopeBlocked ? undefined : selectedId, (event) => {
-    if (event.type === 'reconcile') refresh()
-    if (event.type === 'conversation:catchup' || event.type === 'message:committed') history.retry()
-    if (event.type === 'conversation:revoked') {
-      setAccessRevoked(true)
-      setSelectedId(null)
-      setExactSelection(null)
-      refresh()
-      directory?.retry()
-    }
+  useRealtimeUpdates(realtimeClient, actorId, scopeBlocked || denial ? undefined : selectedId, (event) => {
+    if (event.type === 'reconcile') refreshInBackground()
+    if (['conversation:catchup', 'message:committed', 'notification:committed'].includes(event.type) && selectedId)
+      history.revalidate()
+    if (event.type === 'conversation:revoked') revokeSelection()
   })
 
   function changeDraft(value) {
@@ -156,8 +192,9 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
   function select(value) {
     const id = typeof value === 'object' ? value?._id ?? null : value
     if (id !== selectedId) moveFocus.current = true
+    currentSelection.current = id
     setSelectedId(id)
-    setAccessRevoked(false)
+    setDenial(null)
     setExactSelection(typeof value === 'object' ? value : null)
     setPage(1)
     setInvalidId(null)
@@ -169,7 +206,9 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
   function changeConversationPage(direction) {
     const nextCursor = listing?.pagination.nextCursor
     if (direction === 'next' && (!nextCursor || pages.some(({ cursor }) => cursor === nextCursor))) return
+    currentSelection.current = null
     setSelectedId(null)
+    setDenial(null)
     setExactSelection(null)
     if (direction === 'previous') setPages(pages.slice(0, -1))
     else setPages([...pages, { cursor: nextCursor, seen: [...seen, ...rows.map(({ _id }) => _id)] }])
@@ -221,7 +260,10 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
     {role !== 'parent' && <h1 className="text-2xl font-semibold text-royal-midnight sm:text-3xl">Communication</h1>}
     {directory?.status === 'loading' && <LoadingState label="Loading available teachers…" />}
     {directory?.status === 'error' && <ReadError resource="available teachers" read={directory} />}
-    {accessRevoked && <p role="alert">This conversation is no longer in your authorized list.</p>}
+    {denial && <>
+      <p role="alert">This conversation is no longer in your authorized list.</p>
+      <ReadError resource="message history" read={denial} retry={recheckDenied} />
+    </>}
     {!scopeBlocked && conversations.status === 'loading' && <LoadingState label="Loading conversations…" />}
     {!scopeBlocked && conversations.status === 'error' && <ReadError resource="conversations" read={conversations} retry={refresh} />}
     <div className="min-w-0 gap-5 xl:grid xl:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">
@@ -235,7 +277,8 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
             writePending={Boolean(action.pending)} />
         </>}
         {rows && <>
-          {!rows.length && <EmptyState title="No conversations" description="Authorized conversations will appear here." />}
+          {!rows.length && <EmptyState title={listing.pagination.hasMore ? 'No authorized conversations on this page' : 'No conversations'}
+            description={listing.pagination.hasMore ? 'Continue to check the next page.' : 'Authorized conversations will appear here.'} />}
           {role !== 'teacher' && <Button variant="outline" onClick={refresh}>Refresh conversations</Button>}
           {rows.length > 0 && <Input label="Find a conversation" type="search" value={search}
             onChange={(event) => setSearch(event.target.value)} placeholder="Participant name" />}
@@ -257,7 +300,7 @@ function ScopedWorkspace({ actorId, role, studentId, ReadError, directory }) {
           <h2 ref={messagesHeading} id="conversation-messages-heading" tabIndex={-1} className="text-xl font-semibold text-royal-midnight">Messages</h2>
           <Button variant="outline" onClick={() => select(null)}>Back to conversations</Button>
         </header>
-        {rows && !selected &&
+        {rows && !selected && !denial &&
           <p role="alert">This conversation is no longer in your authorized list.</p>}
         {selected && history.status === 'loading' && <LoadingState label="Loading message history…" />}
         {selected && history.status === 'error' && <>

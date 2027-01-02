@@ -36,7 +36,7 @@ export function parseConversationPage(response, actorId, role, { studentId, teac
     requireResponse((!studentId || parsed.studentId === studentId) && (!teacherId || parsed.teacherId === teacherId))
     return parsed
   })
-  requireResponse(rows.length <= pagination.limit && (!pagination.hasMore || rows.length === pagination.limit))
+  requireResponse(rows.length <= pagination.limit)
   return { rows, pagination }
 }
 
