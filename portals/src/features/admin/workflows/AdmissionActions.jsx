@@ -1,19 +1,86 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Input, Modal } from '../../../shared/components/ui/index.js'
+import { Button, Input, Modal, Select } from '../../../shared/components/ui/index.js'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { AdmissionEnrollmentForm, EnrollmentPlacement, EnrollmentReview } from './AdmissionEnrollmentDialog.jsx'
 import { enrollmentEligible, readEnrollmentReview } from './enrollmentApi.js'
 import { adminOwner } from './financeOperations.js'
-import { formatInr, isFinanceText } from './finance.js'
+import { formatInr, isFinanceId, isFinanceText } from './finance.js'
 import { WorkflowDetails, WorkflowStatus } from './WorkflowPresentation.jsx'
 import { canReview, clearDecisionReview, decisionBody, decisionEvidence, readAdmissionInvoice,
-  readApplication, readDecisionReview, reviewApplication, saveDecisionReview } from './admissionApi.js'
+  readApplication, readDecisionReview, reviewApplication, saveDecisionReview, saveGuardianAssociation } from './admissionApi.js'
 
 const invoiceLabels = {
   unavailable: 'Admission invoice unavailable', unpaid: 'Unpaid admission invoice',
   paid: 'Confirmed paid admission invoice', archived: 'Archived admission invoice',
   conflicting: 'Conflicting admission invoice evidence',
+}
+
+function GuardianVerification({ row, owner, onSaved, onUncertain }) {
+  const [mode, setMode] = useState('')
+  const [parentId, setParent] = useState('')
+  const [method, setMethod] = useState('in-person')
+  const [reference, setReference] = useState('')
+  const [reason, setReason] = useState('')
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const request = useRef(null)
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function save(event) {
+    event.preventDefault()
+    if (!mode || request.current || adminOwner() !== owner) return
+    const evidenceRef = reference.trim()
+    if (mode === 'existing' ? !isFinanceId(parentId.trim()) || !/^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(evidenceRef)
+      : !isFinanceText(reason.trim())) {
+      setMessage('Enter the required school verification details before saving.')
+      return
+    }
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true)
+    setMessage('')
+    try {
+      const body = mode === 'existing'
+        ? { mode, parentId: parentId.trim(), expectedVersion: row.guardianAssociationVersion, verification: { method, evidenceRef } }
+        : { mode, expectedVersion: row.guardianAssociationVersion, reason: reason.trim() }
+      await saveGuardianAssociation(row, body, controller.signal)
+      if (!controller.signal.aborted && adminOwner() === owner) onSaved()
+    } catch (error) {
+      if (controller.signal.aborted || adminOwner() !== owner) return
+      if (!error.definitive || error.status === 409) onUncertain()
+      else setMessage('Guardian verification was not saved. Check the selected Parent or school reference.')
+    } finally {
+      request.current = null
+      if (!controller.signal.aborted && adminOwner() === owner) setBusy(false)
+    }
+  }
+
+  return <section aria-label="Guardian verification" className="space-y-3 rounded-card border border-silver-linen p-3">
+    <h3 className="font-semibold">Guardian verification</h3>
+    <p>{row.guardianDecision
+      ? 'Recorded guardian: ' + row.guardianDecision.mode + ' · Valid until ' + new Date(row.guardianDecision.validUntil).toLocaleString()
+      : 'Verify the guardian before the applicant can start a payment.'}</p>
+    <form className="space-y-2" onSubmit={save}>
+      <Select label="Guardian mode" placeholder="Choose a guardian mode" value={mode} disabled={busy}
+        options={[{ value: 'existing', label: 'Existing Parent' }, { value: 'new', label: 'New Parent' }]}
+        onChange={(event) => { setMode(event.target.value); setMessage('') }} />
+      {mode === 'existing' && <>
+        <Input required label="Verified Parent ID" maxLength={24} value={parentId} disabled={busy}
+          onChange={(event) => setParent(event.target.value)} />
+        <Select label="Verification method" value={method} disabled={busy}
+          options={[{ value: 'in-person', label: 'In person' }, { value: 'school-record', label: 'School record' }]}
+          onChange={(event) => setMethod(event.target.value)} />
+        <Input required label="School evidence reference" value={reference} maxLength={64} disabled={busy}
+          helperText="Use an opaque school reference. Leave out personal identity-document details."
+          onChange={(event) => setReference(event.target.value)} />
+      </>}
+      {mode === 'new' && <Input required label="New guardian authorization reason" value={reason} maxLength={180}
+        disabled={busy} onChange={(event) => setReason(event.target.value)} />}
+      <Button type="submit" loading={busy} disabled={!mode || busy}>Save guardian verification</Button>
+    </form>
+    {message && <p role="alert">{message}</p>}
+  </section>
 }
 
 function InvoiceSummary({ invoice }) {
@@ -194,11 +261,18 @@ function ApplicationDialog({ owner, selection, labels, close, refresh }) {
         ]} />
       </section>
       <InvoiceSummary invoice={current.invoice} />
+      {row.guardianAssociationVersion !== undefined && !row.archived && ['submitted', 'approved'].includes(row.status) && !enrolling &&
+        <GuardianVerification key={row._id + '/' + row.guardianAssociationVersion} row={row} owner={owner}
+          onSaved={() => { setFeedback('Guardian verification saved.'); setReload((value) => value + 1) }}
+          onUncertain={() => {
+            setFeedback('Guardian verification may have changed. Review the refreshed application before submitting again.')
+            setReload((value) => value + 1)
+          }} />}
       {row.status === 'enrolled' && <EnrollmentPlacement row={row} owner={owner} confirmed={confirmedEnrollment} />}
       {enrollmentEligible(row, current.invoice) && !enrolling && !readEnrollmentReview(owner) && !readDecisionReview(owner) &&
         <Button onClick={() => setEnrolling(true)}>Enroll applicant</Button>}
       {row.status === 'approved' && !enrollmentEligible(row, current.invoice) &&
-        <p>Enrollment requires an active approved application and a confirmed paid admission invoice.</p>}
+        <p>Enrollment requires an active approved application, a confirmed paid admission invoice, and current guardian verification.</p>}
       {enrollmentEligible(row, current.invoice) && enrolling && <AdmissionEnrollmentForm
         key={row._id + '/' + row.sessionId + '/' + row.classId} owner={owner} row={row}
         onCancel={() => setEnrolling(false)} onConfirmed={(placement) => {

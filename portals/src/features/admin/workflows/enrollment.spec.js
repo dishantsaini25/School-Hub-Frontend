@@ -22,7 +22,13 @@ async function setup(page, overrides = {}) {
     if (request.method() === 'POST') {
       expect(url.pathname).toBe('/api/v1/admin/applications/' + applicant._id + '/enroll')
       const body = request.postDataJSON()
-      expect(Object.keys(body).sort()).toEqual(['parentPassword', 'rollNo', 'sectionId', 'studentEmail', 'studentPassword'])
+      if (state.application.enrollmentProvisioning === 'invite') {
+        expect(Object.keys(body).sort()).toEqual(['expectedAssociationVersion', 'guardianMode', 'rollNo', 'sectionId', 'studentEmail'])
+        expect(body.guardianMode).toBe('existing')
+        expect(body.expectedAssociationVersion).toBe(state.application.guardianAssociationVersion)
+      } else {
+        expect(Object.keys(body).sort()).toEqual(['parentPassword', 'rollNo', 'sectionId', 'studentEmail', 'studentPassword'])
+      }
       expect(body.rollNo).toBe(placement.rollNo)
       expect(body.sectionId).toBe(section._id)
       state.writes += 1
@@ -68,7 +74,7 @@ async function details(page) {
   return page.getByRole('dialog', { name: 'Application details' })
 }
 
-async function fill(dialog) {
+async function fill(dialog, legacy = true) {
   await dialog.getByRole('button', { name: 'Enroll applicant' }).click()
   await expect(dialog.getByText(/Academic Year · Class: Grade Eight/)).toBeVisible()
   await dialog.getByRole('combobox', { name: 'Enrollment section' }).click()
@@ -76,10 +82,29 @@ async function fill(dialog) {
   await dialog.getByRole('option', { name: 'Section East' }).click()
   await dialog.getByLabel('Roll number').fill(' R-1 ')
   await dialog.getByLabel('Student email').fill('student@school.test')
-  await dialog.getByLabel('Student initial password').fill(password)
-  await dialog.getByLabel('Parent initial password').fill(password)
+  if (legacy) {
+    await dialog.getByLabel('Student initial password').fill(password)
+    await dialog.getByLabel('Parent initial password').fill(password)
+  }
   await dialog.getByRole('checkbox', { name: /confirm this applicant/ }).check()
 }
+
+test('existing guardian enrollment sends the verified version and never asks for account passwords', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const verifiedAt = new Date()
+  const state = await setup(page, { application: {
+    ...applicant, guardianAssociationVersion: 7, enrollmentProvisioning: 'invite',
+    guardianDecision: { mode: 'existing', version: 7, parentId: id(90),
+      verifiedAt: verifiedAt.toISOString(), validUntil: new Date(+verifiedAt + 86_400_000).toISOString() },
+  } })
+  const dialog = await details(page)
+  await fill(dialog, false)
+  await expect(dialog.getByText(/Their account remains unchanged/)).toBeVisible()
+  await expect(dialog.getByLabel(/initial password/)).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Confirm enrollment' }).click()
+  await expect(page.getByText('Applicant enrolled.', { exact: true })).toBeVisible()
+  expect(state.writes).toBe(1)
+})
 
 test('enrollment fields and confirmation are reachable by keyboard at all four target widths', async ({ page, mock }) => {
   expect(mock).toBeDefined()
