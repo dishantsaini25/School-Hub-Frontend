@@ -27,16 +27,21 @@ async function interceptFinance(page, respond) {
     expect(request.method()).toBe('GET')
     expect(Boolean(await request.headerValue('authorization'))).toBe(true)
     const url = new URL(request.url())
-    expect(url.search).toBe('')
     const endpoint = url.pathname.slice('/api/v1'.length)
-    const { status = 200, data, code, finish } = endpoint === '/payments/invoices/' + invoice._id + '/status'
+    if (endpoint === '/parent/payments' || endpoint.endsWith('/invoices')) {
+      expect(url.searchParams.get('page')).toMatch(/^[1-9]\d*$/)
+      expect(url.searchParams.get('limit')).toMatch(/^(?:1|10)$/)
+    } else {
+      expect(url.search).toBe('')
+    }
+    const { status = 200, data, code, finish, pagination, totals } = endpoint === '/payments/invoices/' + invoice._id + '/status'
       ? ok({ invoiceId: invoice._id, amountPaise: invoice.amountPaise, currency: 'INR', state: 'none', paymentId: null })
-      : await respond(endpoint)
+      : await respond(endpoint, url.searchParams)
     try {
       if (request.failure()) return
       await route.fulfill({
         status, headers,
-        json: status === 200 ? { success: true, message: 'OK', data }
+        json: status === 200 ? { success: true, message: 'OK', data, ...(pagination && { pagination }), ...(totals && { totals }) }
           : { success: false, code, message: code, fieldErrors: {} },
       })
     } finally { finish?.() }
@@ -65,7 +70,8 @@ function hold(reply) {
 
 function canceledRead(page, endpoint) {
   return page.waitForEvent('requestfailed', {
-    predicate: (request) => request.method() === 'GET' && request.url() === apiBase + endpoint,
+    predicate: (request) => request.method() === 'GET' &&
+      new URL(request.url()).pathname === new URL(apiBase + endpoint).pathname,
   })
 }
 
@@ -96,6 +102,104 @@ test('fees separate complete child totals, archived invoices and payer history a
   await page.getByRole('button', { name: 'Close dialog' }).click()
   await page.setViewportSize({ width: 375, height: 850 })
   expect(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.document.documentElement.clientWidth)).toBe(true)
+})
+
+test('server-paged finances request one owned page and keep totals independent of rows', async ({ page, mock }) => {
+  const payerId = mock.parent.users[parentEmails.primary]._id
+  const invoices = Array.from({ length: 11 }, (_, index) => ({
+    ...invoice, _id: id(301 + index), head: 'Paged invoice ' + (index + 1), amountPaise: 100,
+  }))
+  const payments = Array.from({ length: 11 }, (_, index) => ({ ...payment, _id: id(401 + index), payerId }))
+  const reads = []
+  await interceptFinance(page, (endpoint, params) => {
+    const current = Number(params.get('page'))
+    const limit = Number(params.get('limit'))
+    reads.push({ endpoint, page: current, limit, state: params.get('state') })
+    const rows = endpoint === '/parent/payments' ? payments : invoices
+    return {
+      data: rows.slice((current - 1) * limit, current * limit),
+      pagination: { page: current, limit, total: rows.length, totalPages: Math.ceil(rows.length / limit) },
+      ...(endpoint !== '/parent/payments' && { totals: { totalPaise: 1100, paidPaise: 0, activeOutstandingPaise: 1100 } }),
+    }
+  })
+  await signIn(page)
+  await page.getByRole('link', { name: 'Fees and Payments', exact: true }).click()
+  await expect(page.getByText('Paged invoice 1', { exact: true })).toBeVisible()
+  await expect(page.getByText('Paged invoice 11', { exact: true })).toHaveCount(0)
+  await page.getByRole('navigation', { name: 'Invoice pages' }).getByRole('button', { name: 'Next page' }).click()
+  await expect(page.getByText('Paged invoice 11', { exact: true })).toBeVisible()
+  await expect(page.getByRole('article').filter({ hasText: 'Active outstanding' })).toContainText('₹11.00')
+  expect(reads).toContainEqual({ endpoint: invoicePath(child.a), page: 2, limit: 10, state: null })
+  expect(reads.filter((entry) => entry.endpoint === '/parent/payments').every((entry) => entry.page === 1)).toBe(true)
+  await page.getByRole('link', { name: 'Receipts', exact: true }).click()
+  await expect(page.getByRole('table', { name: 'Receipt candidates', exact: true })).toBeVisible()
+  expect(reads).toContainEqual({ endpoint: '/parent/payments', page: 1, limit: 10, state: 'paid' })
+  expect(reads.every((entry) => !entry.endpoint.startsWith('/payments/'))).toBe(true)
+})
+
+test('payment and receipt pages browse locally without eager status or receipt reads', async ({ page, mock }) => {
+  const payerId = mock.parent.users[parentEmails.primary]._id
+  const paid = Array.from({ length: 12 }, (_, index) => ({
+    ...payment, _id: id(100 + index), payerId, createdAt: paidAt, archived: index === 0,
+  }))
+  const pending = { ...payment, _id: id(200), payerId, createdAt: paidAt, status: 'creating', paidAt: null }
+  const candidate = id(101)
+  const requests = []
+  const finished = new Set()
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && request.url().startsWith(apiBase + '/')) {
+      requests.push(request)
+    }
+  })
+  page.on('requestfinished', (request) => finished.add(request))
+  await interceptFinance(page, (endpoint) => {
+    if (endpoint.startsWith('/parent/children/')) return ok([invoice])
+    if (endpoint === '/parent/payments') return ok([...paid, pending])
+    expect(endpoint).toBe(receiptPath(candidate))
+    return ok({ ...receipt, receiptNo: 'TEST-' + candidate })
+  })
+
+  const apiPath = (request) => new URL(request.url()).pathname.slice('/api/v1'.length)
+  const paymentReads = () => requests.filter((request) => apiPath(request) === '/parent/payments').length
+  const confirmationReads = () => requests.filter((request) => /^\/payments\//.test(apiPath(request)))
+  await signIn(page)
+  await page.getByRole('link', { name: 'Fees and Payments', exact: true }).click()
+  const history = page.getByRole('table', { name: 'Payment history', exact: true })
+  await expect(history.getByRole('rowheader')).toHaveCount(10)
+  await expect(history.getByRole('rowheader').first()).toHaveText(pending._id)
+  const historyReads = paymentReads()
+  await page.getByRole('navigation', { name: 'Payment history pages' }).getByRole('button', { name: 'Next page' }).click()
+  await expect(history.getByRole('rowheader')).toHaveText([id(102), candidate, id(100)])
+  expect(paymentReads()).toBe(historyReads)
+  expect(confirmationReads()).toEqual([])
+
+  await page.getByRole('link', { name: 'Receipts', exact: true }).click()
+  const candidates = page.getByRole('table', { name: 'Receipt candidates' })
+  await expect(candidates.getByRole('rowheader')).toHaveCount(10)
+  await expect(candidates.getByRole('rowheader', { name: pending._id })).toHaveCount(0)
+  const receiptReads = paymentReads()
+  await page.getByRole('navigation', { name: 'Receipt candidates pages' }).getByRole('button', { name: 'Next page' }).click()
+  await expect(candidates.getByRole('rowheader')).toHaveText([candidate, id(100)])
+  await expect(candidates.getByText('Receipt unavailable')).toBeVisible()
+  expect(paymentReads()).toBe(receiptReads)
+  expect(confirmationReads()).toEqual([])
+  await candidates.getByRole('button', { name: 'View receipt for payment ' + candidate }).click()
+  const dialog = page.getByRole('dialog', { name: 'Payment receipt' })
+  await expect(dialog).toContainText('TEST-' + candidate)
+  await expect(dialog).toContainText('₹1,234.56')
+
+  // StrictMode may abort the first effect setup. Count completed responses separately.
+  await expect.poll(() => confirmationReads().every((request) => finished.has(request) || request.failure())).toBe(true)
+  const attempts = confirmationReads()
+  expect(attempts.length).toBeLessThanOrEqual(2)
+  expect(attempts.every((request) => apiPath(request) === receiptPath(candidate))).toBe(true)
+  const completed = attempts.filter((request) => finished.has(request))
+  expect(completed).toHaveLength(1)
+  expect((await completed[0].response())?.status()).toBe(200)
+  expect(await completed[0].headerValue('authorization')).toMatch(/^Bearer /)
+  for (const request of attempts.filter((attempt) => !finished.has(attempt))) {
+    expect(request.failure()?.errorText).toBe('net::ERR_ABORTED')
+  }
 })
 
 test('child switching and revoked links invalidate invoice details and discard an obsolete response', async ({ page, mock }) => {
@@ -271,28 +375,29 @@ test('switching children changes invoices without reloading or changing payer hi
   expect(historyReads).toBe(loadedHistory)
 })
 
-test('dashboard unpaid invoice total includes archives while active outstanding excludes them', async ({ page, mock }) => {
+test('dashboard and Fees agree on active outstanding and keep historical invoices visible', async ({ page, mock }) => {
   const activeInvoice = { ...invoice, head: 'Active tuition fee', amountPaise: 350_000 }
   const archivedInvoice = {
     ...invoice, _id: id(32), head: 'Archived tuition fee', amountPaise: 50_000, archived: true,
   }
+  const paidInvoice = { ...invoice, _id: id(33), head: 'Paid tuition fee', amountPaise: 25_000, paid: true }
   mock.nextRead('/parent/children/' + child.a + '/dashboard', mockSuccess({
-    ...mock.parent.dashboard(child.a), duePaise: 400_000,
+    ...mock.parent.dashboard(child.a), duePaise: 350_000,
   }), { untilCleared: true })
   await interceptFinance(page, (endpoint) => endpoint === '/parent/payments' ? ok([])
-    : endpoint === invoicePath(child.a) ? ok([activeInvoice, archivedInvoice]) : error(403, 'FORBIDDEN'))
+    : endpoint === invoicePath(child.a) ? ok([activeInvoice, archivedInvoice, paidInvoice]) : error(403, 'FORBIDDEN'))
 
   await page.setViewportSize({ width: 375, height: 850 })
   await signIn(page)
   await expect(selector(page)).toHaveValue(child.a)
   const card = page.getByRole('article').filter({
-    has: page.getByRole('heading', { name: 'Unpaid invoice total', exact: true }),
+    has: page.getByRole('heading', { name: 'Active outstanding', exact: true }),
   })
-  const description = card.getByText('Includes archived unpaid invoices. See Fees and Payments for active outstanding dues.', { exact: true })
+  const description = card.getByText('Unpaid active invoices for this child. Archived invoices are excluded.', { exact: true })
   for (const width of [375, 820, 1440]) {
     await test.step('Dashboard card at ' + width + 'px', async () => {
       await page.setViewportSize({ width, height: 850 })
-      await expect(card.getByText('₹4,000.00', { exact: true })).toBeVisible()
+      await expect(card.getByText('₹3,500.00', { exact: true })).toBeVisible()
       await description.scrollIntoViewIfNeeded()
       await expect(description).toBeInViewport()
       expect(await description.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
@@ -309,4 +414,5 @@ test('dashboard unpaid invoice total includes archives while active outstanding 
   const archived = page.getByRole('row', { name: /Archived tuition fee/ })
   await expect(archived).toContainText('₹500.00')
   await expect(archived.getByRole('cell', { name: 'Archived', exact: true })).toBeVisible()
+  await expect(page.getByRole('row', { name: /Paid tuition fee/ }).getByRole('cell', { name: 'Paid', exact: true })).toBeVisible()
 })

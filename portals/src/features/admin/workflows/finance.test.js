@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { protectedRequests } from '../../../shared/api/interceptors.js'
 import { classifyInvoiceCheck, collectFinancePages, feeInput, invoiceInput, isDueDate, matchesFeeClass,
   observedFeeChange, paiseInput, rupeesToPaise } from './finance.js'
 
@@ -7,6 +8,36 @@ const id = (digit) => digit.repeat(24)
 const fee = { _id: id('1'), sessionId: id('2'), classId: id('3'), head: 'Tuition', amountPaise: 350_000 }
 const invoice = { studentId: id('4'), feeId: fee._id, dueDate: '2024-02-29' }
 const values = { sessionId: fee.sessionId, classId: fee.classId, head: ' Tuition ', amount: '3500.00' }
+
+test('Admin issuance keys are only forwarded to issuance routes and a POST is never replayed after 401', async () => {
+  const calls = []
+  let refreshed = 0
+  const signal = new AbortController().signal
+  const session = {
+    snapshot: () => ({ generation: 1, revision: refreshed, signal }),
+    assertCurrent: () => {},
+    bearer: () => 'synthetic-admin-bearer',
+  }
+  const client = protectedRequests({
+    session, refresh: () => { refreshed++ },
+    send: async (path, options) => {
+      calls.push({ path, ...options })
+      if (options.method === 'POST' || refreshed === 0) throw Object.assign(new Error(), { status: 401 })
+      return { data: 'confirmed' }
+    },
+  })
+  const issuanceKey = 'a'.repeat(64)
+  await assert.rejects(client('GET', '/admin/invoices', { issuanceKey }), { code: 'INVALID' })
+  await assert.rejects(client('GET', '/admin/invoices/issuance', { issuanceKey: 'A'.repeat(64) }), { code: 'INVALID' })
+  assert.equal(calls.length, 0)
+  await assert.rejects(client('POST', '/admin/invoices', { issuanceKey }), { status: 401 })
+  assert.equal(refreshed, 0)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(await client('GET', '/admin/invoices/issuance', { issuanceKey }), { data: 'confirmed' })
+  assert.equal(refreshed, 1)
+  assert.deepEqual(calls.map(({ method, issuanceKey: key }) => [method, key]),
+    [['POST', issuanceKey], ['GET', issuanceKey], ['GET', issuanceKey]])
+})
 
 test('currency input converts decimal text exactly at both boundaries', () => {
   for (const [input, expected] of [['0.01', 1], ['1.10', 110], ['1.3', 130], ['3500.01', 350001],

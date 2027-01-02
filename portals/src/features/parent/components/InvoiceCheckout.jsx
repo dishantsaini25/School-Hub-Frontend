@@ -1,7 +1,8 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useStore } from 'react-redux'
 import { Button } from '../../../shared/components/ui/Button.jsx'
-import { createParentPaymentOrder, getChildInvoices, getParentPaymentStatus, getPaymentReceipt, verifyParentPayment } from '../api.js'
+import { createParentPaymentOrder, getChildInvoice, getParentPaymentStatus, getPaymentReceipt, verifyParentPayment } from '../api.js'
+import { prepareRazorpay, razorpayCheckout } from '../razorpayCheckout.js'
 import { selectParentSession } from '../childSlice.js'
 import { checkoutAvailable, checkoutProof, clearCheckoutRecovery, eligibleInvoice,
   readCheckoutRecovery, sameInvoice, saveCheckoutRecovery, statusMatchesRecovery } from '../checkoutData.js'
@@ -102,9 +103,8 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
     const { signal } = controller
     let dispatched = false
     try {
-      const { invoices } = await getChildInvoices(childId, signal)
+      const fresh = await getChildInvoice(childId, invoice.id, signal)
       if (!current(controller)) return
-      const fresh = invoices.find(({ id }) => id === invoice.id)
       if (!eligibleInvoice(fresh) || !sameInvoice(fresh, invoice) || !checkoutAvailable(adapter) ||
           readCheckoutRecovery(owner, childId, invoice.id)) {
         setMessage('The invoice or checkout availability changed. Refresh before confirming a payment.')
@@ -177,11 +177,10 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
     if (!controller) return
     setReceipt(null)
     try {
-      const [value, { invoices }] = await Promise.all([
-        getPaymentReceipt(paymentId, controller.signal), getChildInvoices(childId, controller.signal),
+      const [value, fresh] = await Promise.all([
+        getPaymentReceipt(paymentId, controller.signal), getChildInvoice(childId, invoice.id, controller.signal),
       ])
       if (!current(controller)) return
-      const fresh = invoices.find(({ id }) => id === invoice.id)
       if (!fresh?.paid || fresh.archived || value.amountPaise !== invoice.amountPaise || !sameInvoice(fresh, invoice)) {
         setMessage('Receipt unavailable for the selected invoice.')
         return
@@ -189,6 +188,17 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
       setReceipt(value)
     } catch {
       if (current(controller)) setMessage('Receipt unavailable. The server could not authorize or confirm it.')
+    } finally { finish(controller) }
+  }
+
+  async function prepareTestCheckout() {
+    const controller = begin('Loading test checkout…')
+    if (!controller) return
+    try {
+      const ready = await prepareRazorpay()
+      if (current(controller)) setMessage(ready ? '' : 'Test checkout could not load. No payment order was requested.')
+    } catch {
+      if (current(controller)) setMessage('Test checkout could not load. No payment order was requested.')
     } finally { finish(controller) }
   }
 
@@ -210,6 +220,8 @@ export default function InvoiceCheckout({ invoice, context, adapter, onPaid }) {
         ? <p role="alert">Payment review evidence is unavailable or invalid. Checkout is blocked. Contact the school.</p>
         : needsReview && <p>Payment review required. Checkout remains blocked for this invoice.</p>}
       {!available && eligibleInvoice(invoice) && <p>Checkout is currently unavailable.</p>}
+      {adapter === razorpayCheckout && !available && !needsReview && status === 'none' && eligibleInvoice(invoice) &&
+        <Button variant="outline" disabled={Boolean(busy)} onClick={prepareTestCheckout}>Load test checkout</Button>}
       {!canStart && <Button variant="outline" disabled={Boolean(busy)} onClick={recheck}>Check payment status</Button>}
       {canStart && <form className="space-y-2" onSubmit={start}>
           <label className="flex gap-2">

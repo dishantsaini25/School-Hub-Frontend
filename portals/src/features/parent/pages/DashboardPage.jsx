@@ -63,8 +63,8 @@ function DashboardDetails({ data, child }) {
           value={data.assignments}
         />
         <DashboardCard
-          title="Unpaid invoice total"
-          description="Includes archived unpaid invoices. See Fees and Payments for active outstanding dues."
+          title="Active outstanding"
+          description="Unpaid active invoices for this child. Archived invoices are excluded."
           icon={<Wallet className="size-5" />}
           value={formatInr(data.duePaise)}
         />

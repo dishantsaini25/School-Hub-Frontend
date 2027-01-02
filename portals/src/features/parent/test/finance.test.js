@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { getChildInvoices, getParentPayments, getPaymentReceipt } from '../api.js'
-import { formatInr, invoicePage, invoiceTotals, parseChildInvoices, parseParentPayments, parsePaymentReceipt } from '../financeData.js'
+import { formatInr, invoicePage, invoiceTotals, pageFinanceRows, parseChildInvoicePage, parseChildInvoices,
+  parseParentPaymentPage, parseParentPayments, parsePaymentReceipt, sortPaymentRows } from '../financeData.js'
 
 const id = (number) => String(number).padStart(24, '0')
 const child = id(1)
@@ -50,6 +51,31 @@ test('filters and sorts finance rows before local pagination without changing th
   assert.equal(invoices[0].amountPaise, 1)
 })
 
+test('bounded invoices preserve whole-child totals and reject mismatched page or ownership', () => {
+  const request = { page: 1, limit: 1 }
+  const pagination = { ...request, total: 2, totalPages: 2 }
+  const totals = { totalPaise: 124456, paidPaise: 900, activeOutstandingPaise: 123456 }
+  const response = { ...wrap([invoice]), pagination, totals }
+  assert.deepEqual(parseChildInvoicePage(response, child, request).totals, totals)
+  assert.deepEqual(parseChildInvoicePage(response, child, request).pagination, pagination)
+  assert.throws(() => parseChildInvoicePage(response, child, { ...request, page: 2 }), invalid)
+  assert.throws(() => parseChildInvoicePage(response, child, { ...request, id: id(9) }), invalid)
+  assert.throws(() => parseChildInvoicePage(response, id(9), request), invalid)
+  assert.throws(() => parseChildInvoicePage({ ...response, totals: { ...totals, paidPaise: 1001 } }, child, request), invalid)
+  assert.throws(() => parseChildInvoicePage({ ...response, data: [] }, child, request), invalid)
+})
+
+test('bounded payment pages reject foreign payers and records that do not match the requested state', () => {
+  const request = { page: 1, limit: 1, state: 'paid' }
+  const response = {
+    ...wrap([{ ...payment, status: 'paid', paidAt }]),
+    pagination: { page: 1, limit: 1, total: 1, totalPages: 1 },
+  }
+  assert.equal(parseParentPaymentPage(response, parent, request).rows[0].paidAt, paidAt)
+  assert.throws(() => parseParentPaymentPage(response, id(9), request), invalid)
+  assert.throws(() => parseParentPaymentPage(response, parent, { ...request, state: 'created' }), invalid)
+})
+
 test('payment history accepts nullable optional fields and preserves payer-owned statuses without inventing amounts', () => {
   const rows = parseParentPayments(wrap([
     payment, { ...payment, _id: id(5), status: 'created', paidAt: null },
@@ -62,6 +88,31 @@ test('payment history accepts nullable optional fields and preserves payer-owned
   assert.equal(rows[2].paidAt, paidAt)
   assert.ok(rows.every((row) => !Object.hasOwn(row, 'amountPaise') && !Object.hasOwn(row, 'studentId')))
   assert.deepEqual(parseParentPayments(wrap([]), parent), [])
+})
+
+test('payment pages sort newest first without losing pending or archived records', () => {
+  const source = Array.from({ length: 13 }, (_, index) => ({
+    ...payment, _id: id(100 + index), createdAt: paidAt,
+  }))
+  source[0] = { ...source[0], status: 'paid', paidAt, archived: true }
+  source[1] = { ...source[1], createdAt: null }
+  source[2] = { ...source[2], createdAt: '2026-12-25T08:30:00.000Z' }
+  const rows = parseParentPayments(wrap(source), parent)
+  Object.defineProperty(rows, 'toSorted', { value: undefined })
+  Object.freeze(rows)
+  const originalOrder = rows.map(({ id: key }) => key)
+  const sorted = sortPaymentRows(rows)
+  assert.notEqual(sorted, rows)
+  const first = pageFinanceRows(sorted, 1)
+  const last = pageFinanceRows(sorted, 3)
+  assert.deepEqual(first.rows.map(({ id: key }) => key), [id(102), id(112), id(111), id(110), id(109),
+    id(108), id(107), id(106), id(105), id(104)])
+  assert.deepEqual(last.rows.map(({ id: key }) => key), [id(103), id(100), id(101)])
+  assert.deepEqual(last.pagination, { page: 2, limit: 10, total: 13, totalPages: 2 })
+  assert.ok(last.rows[1].archived)
+  assert.equal(first.rows[0].status, 'creating')
+  assert.deepEqual(rows.map(({ id: key }) => key), originalOrder)
+  assert.deepEqual(pageFinanceRows([], 3), { rows: [], pagination: { page: 1, limit: 10, total: 0, totalPages: 0 } })
 })
 
 test('payment history rejects another payer and malformed finance data', () => {

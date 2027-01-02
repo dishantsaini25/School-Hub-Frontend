@@ -20,7 +20,7 @@ function credentialSecrets(data) {
 
 export function createTransport({ getBaseUrl, adapter, timeout = 12000, portalAuth = false }) {
   const transport = axios.create({ adapter: adapter ?? 'fetch', timeout })
-  return async function send(path, { method, token, cookie = false, portal, data, params, signal }) {
+  return async function send(path, { method, token, cookie = false, portal, data, params, issuanceKey, signal }) {
     const base = getBaseUrl()
     if (typeof path !== 'string' || !/^\/(?!\/)[^?#%\\\s]+$/.test(path) ||
         path.split('/').some((part) => part === '.' || part === '..')) {
@@ -39,6 +39,7 @@ export function createTransport({ getBaseUrl, adapter, timeout = 12000, portalAu
         signal,
         headers: {
           Authorization: token ? `Bearer ${token}` : undefined,
+          ...(issuanceKey !== undefined && { 'Idempotency-Key': issuanceKey }),
           'X-Portal': portal || portalAuth ? '1' : undefined,
           // Axios treats false as an explicit opt-out from inherited/default
           // headers. The browser generates the multipart boundary.
@@ -54,7 +55,7 @@ export function createTransport({ getBaseUrl, adapter, timeout = 12000, portalAu
       }
       return response.data
     } catch (error) {
-      throw normalizeError(error, [token, ...credentialSecrets(data)])
+      throw normalizeError(error, [token, issuanceKey, ...credentialSecrets(data)])
     }
   }
 }

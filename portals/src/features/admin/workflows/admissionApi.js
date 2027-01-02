@@ -23,7 +23,28 @@ export function applicationDetails(row, id) {
       !isFinanceText(row.studentName) || !isFinanceText(row.guardianName) ||
       (row.note != null && !isFinanceText(row.note)) || (row.studentId != null && !isFinanceId(row.studentId))) throw new ApiError('INVALID_RESPONSE')
   const { _id, studentName, guardianName, classId, sessionId, status, archived, note, studentId } = row
-  return { _id, studentName, guardianName, classId, sessionId, status, archived, note, studentId }
+  const { guardianAssociationVersion, guardianDecision, enrollmentProvisioning } = row
+  if (guardianAssociationVersion === undefined) return { _id, studentName, guardianName, classId, sessionId, status, archived, note, studentId }
+  if (!Number.isSafeInteger(guardianAssociationVersion) || guardianAssociationVersion < 0 ||
+      !['legacy', 'invite', 'unavailable'].includes(enrollmentProvisioning) ||
+      (guardianDecision !== null && (!validGuardianDecision(guardianDecision) ||
+        guardianDecision.version !== guardianAssociationVersion))) throw new ApiError('INVALID_RESPONSE')
+  return { _id, studentName, guardianName, classId, sessionId, status, archived, note, studentId,
+    guardianAssociationVersion, guardianDecision, enrollmentProvisioning }
+}
+
+function validGuardianDecision(value) {
+  return value && ['existing', 'new'].includes(value.mode) && Number.isSafeInteger(value.version) && value.version > 0 &&
+    (value.mode === 'existing' ? isFinanceId(value.parentId) : value.parentId === undefined) &&
+    typeof value.verifiedAt === 'string' && typeof value.validUntil === 'string' &&
+    Date.parse(value.validUntil) - Date.parse(value.verifiedAt) === 24 * 60 * 60 * 1000
+}
+
+export async function saveGuardianAssociation(row, body, signal) {
+  const { data } = await apiClient.put(base + '/' + row._id + '/guardian-association', body, { signal })
+  if (!validGuardianDecision(data) || data.version !== body.expectedVersion + 1 || data.mode !== body.mode ||
+      data.parentId !== body.parentId) throw new ApiError('INVALID_RESPONSE')
+  return data
 }
 
 export async function readApplication(id, signal) {

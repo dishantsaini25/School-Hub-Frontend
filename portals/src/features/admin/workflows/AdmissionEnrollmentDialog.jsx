@@ -21,6 +21,7 @@ export function AdmissionEnrollmentForm({ owner, row, onCancel, onConfirmed, onU
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const request = useRef(null)
+  const invitation = row.enrollmentProvisioning === 'invite'
 
   useEffect(() => {
     const controller = new AbortController()
@@ -49,7 +50,7 @@ export function AdmissionEnrollmentForm({ owner, row, onCancel, onConfirmed, onU
     event.preventDefault()
     if (request.current || !academic || !confirmed || adminOwner() !== owner ||
         readEnrollmentReview(owner) || readDecisionReview(owner)) return
-    const parsed = enrollmentInput(values)
+    const parsed = enrollmentInput(values, invitation ? row.guardianDecision : undefined)
     if (!section) parsed.errors.sectionId = 'Choose an eligible section.'
     setErrors(parsed.errors)
     if (Object.keys(parsed.errors).length) return
@@ -67,7 +68,9 @@ export function AdmissionEnrollmentForm({ owner, row, onCancel, onConfirmed, onU
       ])
       if (!active()) return
       if (!enrollmentEligible(fresh, invoice) || fresh.sessionId !== row.sessionId ||
-          fresh.classId !== row.classId || !freshSection) {
+          fresh.classId !== row.classId || !freshSection ||
+          fresh.guardianAssociationVersion !== row.guardianAssociationVersion ||
+          fresh.enrollmentProvisioning !== row.enrollmentProvisioning) {
         change('sectionId', '')
         setMessage('The application, payment or academic placement changed. No enrollment was sent.')
         return
@@ -124,12 +127,15 @@ export function AdmissionEnrollmentForm({ owner, row, onCancel, onConfirmed, onU
           error={errors.rollNo} disabled={busy} onChange={(event) => change('rollNo', event.target.value)} />
       </fieldset>
       <fieldset className="min-w-0 space-y-3">
-        <legend className="font-semibold">New accounts</legend>
-        <p className="text-sm text-accessible-muted">Enrollment creates the student account, parent account, and Guardian link together.</p>
+        <legend className="font-semibold">{invitation ? 'Accounts and guardian' : 'New accounts'}</legend>
+        <p className="text-sm text-accessible-muted">{row.guardianDecision?.mode === 'existing'
+          ? 'Enrollment invites the student and links the verified existing Parent. Their account remains unchanged.'
+          : invitation ? 'Enrollment invites the Student and new Parent and creates their Guardian link.'
+            : 'Enrollment creates the student account, parent account, and Guardian link together.'}</p>
         <Input required label="Student email" type="email" value={values.studentEmail}
           helperText="Use the email address for the new student account."
           error={errors.studentEmail} disabled={busy} onChange={(event) => change('studentEmail', event.target.value)} />
-        {['studentPassword', 'parentPassword'].map((field) => <Input key={field} required
+        {!invitation && ['studentPassword', 'parentPassword'].map((field) => <Input key={field} required
           label={field === 'studentPassword' ? 'Student initial password' : 'Parent initial password'}
           helperText="At least 12 characters and at most 72 UTF-8 bytes."
           autoComplete="new-password" type="password" value={values[field]} error={errors[field]}

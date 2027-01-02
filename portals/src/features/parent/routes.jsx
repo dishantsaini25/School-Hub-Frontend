@@ -20,6 +20,8 @@ import DashboardPage from './pages/DashboardPage.jsx'
 import CommunicationPage from './pages/CommunicationPage.jsx'
 import MyTeachersPage from './pages/MyTeachersPage.jsx'
 import ExaminationsPage from './pages/ExaminationsPage.jsx'
+import PolicyAssistancePage from './pages/PolicyAssistancePage.jsx'
+import ProfilePage from './pages/ProfilePage.jsx'
 
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'))
 
@@ -34,6 +36,8 @@ const parentPages = {
   progress: <ProgressPage />,
   assignments: <AssignmentsPage />,
   communication: <CommunicationPage />,
+  policy: <PolicyAssistancePage />,
+  profile: <ProfilePage />,
 }
 
 export default function ParentRoutes() {

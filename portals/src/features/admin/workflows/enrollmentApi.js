@@ -6,8 +6,15 @@ import { readApplication } from './admissionApi.js'
 
 const emailPattern = /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
 
+export function guardianProvisioningEligible(row, mode) {
+  if (mode === 'existing') return row.enrollmentProvisioning === 'invite'
+  return mode === 'new' && ['legacy', 'invite'].includes(row.enrollmentProvisioning)
+}
+
 export function enrollmentEligible(row, invoice) {
-  return row?.archived === false && row.status === 'approved' && invoice?.state === 'paid'
+  return row?.archived === false && row.status === 'approved' && invoice?.state === 'paid' &&
+    (row.guardianAssociationVersion === undefined || (Date.parse(row.guardianDecision?.validUntil) > Date.now() &&
+      guardianProvisioningEligible(row, row.guardianDecision.mode)))
 }
 
 export function sectionMatches(section, row) {
@@ -15,7 +22,7 @@ export function sectionMatches(section, row) {
     section.sessionId === row.sessionId && section.classId === row.classId
 }
 
-export function enrollmentInput(values) {
+export function enrollmentInput(values, decision) {
   const { sectionId, studentPassword, parentPassword } = values
   const rollNo = values.rollNo.trim()
   const studentEmail = values.studentEmail.trim().toLowerCase()
@@ -23,6 +30,8 @@ export function enrollmentInput(values) {
   if (!isFinanceId(sectionId)) errors.sectionId = 'Choose an eligible section.'
   if (!isFinanceText(rollNo)) errors.rollNo = 'Enter a roll number of 1 to 180 characters.'
   if (studentEmail.length > 160 || !emailPattern.test(studentEmail)) errors.studentEmail = 'Enter a valid student email.'
+  if (decision) return { errors, body: { sectionId, rollNo, studentEmail,
+    guardianMode: decision.mode, expectedAssociationVersion: decision.version } }
   for (const field of ['studentPassword', 'parentPassword']) {
     if (values[field].length < 12 || new globalThis.TextEncoder().encode(values[field]).length > 72)
       errors[field] = 'Use at least 12 characters and no more than 72 UTF-8 bytes.'

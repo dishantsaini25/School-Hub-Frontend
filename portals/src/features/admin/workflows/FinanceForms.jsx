@@ -1,13 +1,13 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { adminOwner, clearRecovery, listen, pendingLocks, persistRecovery, publish, readRecovery } from './financeOperations.js'
+import { adminOwner, clearRecovery, listen, newIssuanceKey, pendingLocks, persistRecovery, publish, readRecovery } from './financeOperations.js'
 import { Button, Input, Modal, Pagination, SearchableSelect } from '../../../shared/components/ui/index.js'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
 import { WorkflowDetails } from './WorkflowPresentation.jsx'
 import { classifyInvoiceCheck, feeInput, formatInr, invoiceCandidates, invoiceInput, isFinanceText, observedFeeChange, paiseInput } from './finance.js'
 import { archiveFeeLabels, eligibleEnrollment, feeReferences, feesForSubmission, invoicesForSubmission,
-  readInvoiceFee, searchInvoiceFees, searchInvoiceStudents, writeFee, writeInvoice } from './financeApi.js'
+  readInvoiceFee, recoverInvoice, searchInvoiceFees, searchInvoiceStudents, writeFee, writeInvoice } from './financeApi.js'
 
 const emptyFee = { sessionId: '', classId: '', head: '', amount: '', reason: '' }
 const emptyInvoice = { studentId: '', feeId: '', dueDate: '' }
@@ -233,11 +233,14 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
           return
         }
       }
-      try { persistRecovery(key, attempt) } catch {
+      try {
+        if (invoice) attempt.issuanceKey = newIssuanceKey()
+        persistRecovery(key, attempt)
+      } catch {
         throw new Error('Submission is unavailable because this tab cannot retain review evidence.')
       }
       dispatched = true
-      const row = invoice ? await writeInvoice(body) : await writeFee(mode, record, body)
+      const row = invoice ? await writeInvoice(body, attempt.issuanceKey) : await writeFee(mode, record, body)
       if (pendingLocks.get(key) !== attempt) return
       clearRecovery(key)
       publish(key, null)
@@ -245,7 +248,7 @@ export function FinanceDialog({ owner, mode, record, onClose, onConfirmed }) {
         : mode === 'archive' ? 'Fee structure archived.' : mode === 'edit' ? 'Fee structure updated.' : 'Fee structure created.')
     } catch (failure) {
       if (pendingLocks.get(key) !== attempt) return
-      if (!dispatched || failure.definitive) {
+      if (!dispatched || (failure.definitive && (!invoice || failure.status !== 409))) {
         if (!dispatched && invoice) { setDuplicateRows([]); setRepeat(false) }
         if (dispatched) {
           try { clearRecovery(key) } catch {
@@ -334,6 +337,13 @@ function RecoveryReview({ owner, operation, invoice, recoveryKey, refresh }) {
     setChecking(true)
     setFinding(null)
     try {
+      if (invoice && operation.issuanceKey) {
+        const row = await recoverInvoice(operation, controller.signal)
+        if (!controller.signal.aborted && adminOwner() === owner) {
+          setFinding({ message: 'The server confirmed this invoice issuance.', rows: [row] })
+        }
+        return
+      }
       const rows = await (invoice ? invoicesForSubmission(operation.body, controller.signal)
         : feesForSubmission(operation, controller.signal))
       if (controller.signal.aborted || adminOwner() !== owner) return
@@ -352,9 +362,12 @@ function RecoveryReview({ owner, operation, invoice, recoveryKey, refresh }) {
               : 'No fee record was found.'
         setFinding({ rows: current, message: message + ' The original request outcome remains unconfirmed.' })
       }
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted && adminOwner() === owner) {
-        setFinding({ message: 'The history check failed. The outcome remains uncertain.', rows: [] })
+        const message = invoice && operation.issuanceKey && error.status === 404
+          ? 'No committed invoice was found for this key. The outcome remains uncertain.'
+          : 'The history check failed. The outcome remains uncertain.'
+        setFinding({ message, rows: [] })
       }
     } finally {
       check.current = null

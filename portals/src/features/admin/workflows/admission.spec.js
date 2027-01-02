@@ -34,6 +34,16 @@ async function fixture(page, options = {}) {
       return route.fulfill({ json: { ...ok(rows), pagination: { page: 1, limit, total: rows.length,
         totalPages: rows.length ? 1 : 0 } } })
     }
+    if (request.method() === 'PUT') {
+      expect(url.pathname).toBe('/api/v1/admin/applications/' + id + '/guardian-association')
+      const { mode, parentId, expectedVersion, ...details } = request.postDataJSON()
+      state.writes.push({ mode, expectedVersion, ...(parentId && { parentId }), ...details })
+      const now = new Date()
+      const decision = { mode, version: expectedVersion + 1, ...(parentId && { parentId }),
+        verifiedAt: now.toISOString(), validUntil: new Date(+now + 86_400_000).toISOString() }
+      Object.assign(state.row, { guardianAssociationVersion: decision.version, guardianDecision: decision })
+      return route.fulfill({ json: ok(decision) })
+    }
     expect(request.method()).toBe('PATCH')
     expect(url.pathname).toBe('/api/v1/admin/applications/' + id + '/status')
     const body = request.postDataJSON()
@@ -98,6 +108,62 @@ test('application approval validates notes, locks repeat clicks and presents the
     await expect(reviewed.getByText(/Unpaid admission invoice.*₹5,000.00/)).toBeVisible()
     await expect(reviewed.getByRole('button', { name: 'Approve' })).toHaveCount(0)
   } finally { release.resolve() }
+})
+
+test('guardian verification uses the approved versioned requests for both modes', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const state = await fixture(page, { row: {
+    _id: id, studentName: 'Synthetic applicant', guardianName: 'Synthetic guardian', classId: '3'.repeat(24),
+    sessionId: '4'.repeat(24), status: 'submitted', archived: false,
+    guardianAssociationVersion: 0, guardianDecision: null, enrollmentProvisioning: 'invite',
+  } })
+  const dialog = await details(page)
+  const controls = dialog.getByRole('region', { name: 'Guardian verification' })
+  await controls.getByLabel('Guardian mode').selectOption('existing')
+  await controls.getByLabel('Verified Parent ID').fill('9'.repeat(24))
+  await controls.getByLabel('Verification method').selectOption('school-record')
+  await controls.getByLabel('School evidence reference').fill('SCH-CASE-17')
+  await controls.getByRole('button', { name: 'Save guardian verification' }).click()
+  await expect(controls.getByText(/Recorded guardian: existing/)).toBeVisible()
+  await controls.getByLabel('Guardian mode').selectOption('new')
+  await controls.getByLabel('New guardian authorization reason').fill('Staff reviewed the corrected guardian decision')
+  await controls.getByRole('button', { name: 'Save guardian verification' }).click()
+  await expect(controls.getByText(/Recorded guardian: new/)).toBeVisible()
+  expect(state.writes).toEqual([
+    { mode: 'existing', expectedVersion: 0, parentId: '9'.repeat(24), verification: {
+      method: 'school-record', evidenceRef: 'SCH-CASE-17',
+    } },
+    { mode: 'new', expectedVersion: 1, reason: 'Staff reviewed the corrected guardian decision' },
+  ])
+})
+
+test('returning-family verification and enrollment respect provisioning availability', async ({ page, mock }) => {
+  expect(mock).toBeDefined()
+  const now = new Date()
+  const state = await fixture(page, {
+    row: {
+      _id: id, studentName: 'Synthetic applicant', guardianName: 'Synthetic guardian', classId: '3'.repeat(24),
+      sessionId: '4'.repeat(24), status: 'approved', archived: false, guardianAssociationVersion: 1,
+      guardianDecision: { mode: 'existing', version: 1, parentId: '9'.repeat(24),
+        verifiedAt: now.toISOString(), validUntil: new Date(+now + 86_400_000).toISOString() },
+      enrollmentProvisioning: 'legacy',
+    },
+    invoices: [{ _id: invoiceId, applicationId: id, head: 'Admission', amountPaise: 500_000, paid: true, archived: false }],
+  })
+  for (const [mode, eligible] of [['legacy', false], ['unavailable', false], ['invite', true]]) {
+    state.row.enrollmentProvisioning = mode
+    const dialog = await details(page)
+    const controls = dialog.getByRole('region', { name: 'Guardian verification' })
+    const options = controls.getByLabel('Guardian mode')
+    await expect(controls.getByText(/Recorded guardian: existing/)).toBeVisible()
+    await expect(dialog.getByText(/Confirmed paid admission invoice/)).toBeVisible()
+    await expect(options.locator('option[value="existing"]')).toHaveJSProperty('disabled', !eligible)
+    await expect(options.locator('option[value="new"]')).toHaveJSProperty('disabled', mode === 'unavailable')
+    await expect(dialog.getByRole('button', { name: 'Enroll applicant' })).toHaveCount(eligible ? 1 : 0)
+    if (!eligible) await expect(controls.getByText(/provisioning.*unavailable/i)).toBeVisible()
+    await dialog.getByRole('button', { name: 'Close dialog' }).click()
+  }
+  expect(state.writes).toEqual([])
 })
 
 test('missing Admission fee leaves review available and rejection creates no invoice', async ({ page, mock }) => {

@@ -81,6 +81,36 @@ export function parseParentPayments(response, payerId) {
   })
 }
 
+function financePagination(pagination, rows, request) {
+  const { page, limit, total, totalPages } = pagination ?? {}
+  if (page !== request.page || limit !== request.limit || !Number.isSafeInteger(total) || total < 0 ||
+    totalPages !== Math.ceil(total / limit) ||
+    rows.length !== Math.min(limit, Math.max(0, total - (page - 1) * limit))) {
+    throw new ApiError('INVALID_RESPONSE')
+  }
+  return { page, limit, total, totalPages }
+}
+
+export function parseChildInvoicePage(response, studentId, request) {
+  if (!isRecord(response)) throw new ApiError('INVALID_RESPONSE')
+  if (!Object.hasOwn(response, 'pagination')) return parseChildInvoices(response, studentId)
+  const { invoices } = parseChildInvoices({ data: response.data }, studentId)
+  const pagination = financePagination(response.pagination, invoices, request)
+  const { totalPaise, paidPaise, activeOutstandingPaise } = response.totals ?? {}
+  if (![totalPaise, paidPaise, activeOutstandingPaise].every((sum) => Number.isSafeInteger(sum) && sum >= 0) ||
+    paidPaise > totalPaise || activeOutstandingPaise > totalPaise - paidPaise ||
+    (request.id && invoices.some(({ id }) => id !== request.id))) throw new ApiError('INVALID_RESPONSE')
+  return { invoices, pagination, totals: { totalPaise, paidPaise, activeOutstandingPaise } }
+}
+
+export function parseParentPaymentPage(response, payerId, request) {
+  if (!isRecord(response)) throw new ApiError('INVALID_RESPONSE')
+  if (!Object.hasOwn(response, 'pagination')) return { rows: parseParentPayments(response, payerId) }
+  const rows = parseParentPayments({ data: response.data }, payerId)
+  if (request.state && rows.some(({ status }) => status !== request.state)) throw new ApiError('INVALID_RESPONSE')
+  return { rows, pagination: financePagination(response.pagination, rows, request) }
+}
+
 export function parsePaymentReceipt(data, paymentId) {
   if (!isRecord(data) || !isId(paymentId) || data.receiptNo !== 'TEST-' + paymentId ||
     !isAmount(data.amountPaise) || !isTimestamp(data.paidAt) || data.currency !== 'INR') {
@@ -102,6 +132,23 @@ export function formatPaymentDate(timestamp) {
   return paymentDate.format(new Date(timestamp))
 }
 
+export function sortPaymentRows(rows) {
+  return [...rows].sort((a, b) =>
+    (b.createdAt ?? '').localeCompare(a.createdAt ?? '') || b.id.localeCompare(a.id),
+  )
+}
+
+export function pageFinanceRows(rows, page) {
+  const limit = 10
+  const total = rows.length
+  const totalPages = Math.ceil(total / limit)
+  const current = Math.max(1, Math.min(page, totalPages))
+  return {
+    rows: rows.slice((current - 1) * limit, current * limit),
+    pagination: { page: current, limit, total, totalPages },
+  }
+}
+
 export function invoicePage(invoices, { status, visibility, sort, page }) {
   const rows = invoices.filter((invoice) =>
     (status === 'all' || invoice.paid === (status === 'paid')) &&
@@ -113,12 +160,5 @@ export function invoicePage(invoices, { status, visibility, sort, page }) {
       : a.dueDate.localeCompare(b.dueDate) * (sort === 'due-desc' ? -1 : 1)
     return difference || a.id.localeCompare(b.id)
   })
-  const limit = 10
-  const total = rows.length
-  const totalPages = Math.ceil(total / limit)
-  const current = Math.max(1, Math.min(page, totalPages))
-  return {
-    rows: rows.slice((current - 1) * limit, current * limit),
-    pagination: { page: current, limit, total, totalPages },
-  }
+  return pageFinanceRows(rows, page)
 }

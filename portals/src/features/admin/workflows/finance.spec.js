@@ -31,7 +31,7 @@ async function setup(page, options = {}) {
     students: [{ _id: studentId, name: 'Synthetic Student', email: 'student@school.test', role: 'student',
       archived: false, createdAt: timestamp, updatedAt: timestamp }],
     'fee-structures': [{ ...fee }, { ...fee, _id: archivedId, head: 'Old fee', archived: true, archiveReason: 'Old schedule' }],
-    invoices: [], ...options,
+    invoices: [], issuance: new Map(), ...options,
   }
   await page.route((url) => url.href.startsWith(apiBase + '/admin/'), async (route) => {
     const request = route.request()
@@ -41,14 +41,15 @@ async function setup(page, options = {}) {
     const method = request.method()
     if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: {
       'Access-Control-Allow-Origin': portalOrigin,
-      'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Portal',
+      'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Portal, Idempotency-Key',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     } })
     expect(request.headers().authorization).toMatch(/^Bearer /)
     const respond = (data, status = 200) => route.fulfill({ status, json: data })
     const reject = ({ status, code, fieldErrors = {} }) => respond({ success: false, message: code, code, fieldErrors }, status)
     const body = method === 'GET' ? undefined : request.postDataJSON()
-    state.calls.push({ resource, recordId, method, body, query: Object.fromEntries(url.searchParams) })
+    const issuanceKey = request.headers()['idempotency-key']
+    state.calls.push({ resource, recordId, method, body, issuanceKey, query: Object.fromEntries(url.searchParams) })
     if (method === 'GET') {
       if (resource === 'sections') return respond(success(state.sections))
       if (resource === 'fee-structures' && recordId) {
@@ -56,6 +57,13 @@ async function setup(page, options = {}) {
         return current ? respond(success(current)) : reject({ status: 404, code: 'NOT_FOUND' })
       }
       if (resource === 'invoices' && state.invoiceReadError) return reject(state.invoiceReadError)
+      if (resource === 'invoices' && recordId === 'issuance') {
+        expect(issuanceKey).toMatch(/^[a-f0-9]{64}$/)
+        expect(url.search).toBe('')
+        const invoiceId = state.issuance.get(issuanceKey)
+        const row = state.invoices.find((entry) => entry._id === invoiceId)
+        return row ? respond(success(row)) : reject({ status: 404, code: 'NOT_FOUND' })
+      }
       const { searchParams: params } = url
       await state.beforeRead?.(resource, params)
       const status = params.get('status') ?? (resource === 'invoices' ? 'all' : 'active')
@@ -76,10 +84,12 @@ async function setup(page, options = {}) {
     }
     if (state.mutationError) return reject(state.mutationError)
     if (resource === 'invoices') {
+      expect(issuanceKey).toMatch(/^[a-f0-9]{64}$/)
       await state.beforeInvoice?.()
       const selected = state['fee-structures'].find((row) => row._id === body.feeId)
       state.invoices.push({ ...invoice, _id: id(1000 + state.invoices.length), studentId: body.studentId,
         dueDate: body.dueDate, head: selected.head, amountPaise: state.authoritativeAmount ?? selected.amountPaise })
+      state.issuance.set(issuanceKey, state.invoices.at(-1)._id)
       return state.loseInvoiceReply ? route.abort('failed') : respond(success(state.invoices.at(-1)), 201)
     }
     await state.beforeFee?.()
@@ -327,7 +337,7 @@ test('invoice uses the server price and dispatches once under repeated submissio
   } finally { release.resolve() }
 })
 
-test('lost invoice reply survives navigation and reload with a blocked, paginated reconciliation', async ({ page, mock }) => {
+test('lost invoice reply survives navigation and reload with keyed read-only reconciliation', async ({ page, mock }) => {
   expect(mock).toBeDefined()
   const invoices = Array.from({ length: 101 }, (_, index) => ({ ...invoice, _id: id(100 + index), amountPaise: 100 }))
   const state = await setup(page, { invoices, loseInvoiceReply: true })
@@ -342,24 +352,28 @@ test('lost invoice reply survives navigation and reload with a blocked, paginate
   await page.getByRole('link', { name: 'Invoices', exact: true }).click()
   const committed = state.invoices.pop()
   await check.click()
-  await expect(page.getByText(/No new matching invoice was found/)).toBeVisible()
+  await expect(page.getByText(/No committed invoice was found for this key/)).toBeVisible()
   await expect(issue).toBeDisabled()
   state.invoices.push(committed)
   await check.click()
-  await expect(page.getByText(/One new matching invoice was found/)).toBeVisible()
+  await expect(page.getByText(/server confirmed this invoice issuance/)).toBeVisible()
   state.invoiceReadError = { status: 500, code: 'INTERNAL' }
   await check.click()
   await expect(page.getByText(/history check failed/)).toBeVisible()
   delete state.invoiceReadError
   state.invoices.push({ ...invoice, _id: id(1005) })
   await check.click()
-  await expect(page.getByText(/Multiple new matching invoices/)).toBeVisible()
+  await expect(page.getByText(/server confirmed this invoice issuance/)).toBeVisible()
+  await expect(page.getByText(id(1005), { exact: true })).toHaveCount(0)
   await expect(issue).toBeDisabled()
   expect(state.calls.some(({ resource, query }) => resource === 'invoices' && query.page === '2' && query.dueFrom === dueDate)).toBe(true)
 
   await page.reload()
   await check.click()
-  await expect(page.getByText(/Multiple new matching invoices/)).toBeVisible()
+  await expect(page.getByText(/server confirmed this invoice issuance/)).toBeVisible()
+  const post = state.calls.find(({ method }) => method === 'POST')
+  expect(state.calls.filter(({ recordId }) => recordId === 'issuance')
+    .every(({ method, issuanceKey }) => method === 'GET' && issuanceKey === post.issuanceKey)).toBe(true)
   await expect(issue).toBeDisabled()
   const resolve = page.getByRole('button', { name: 'Resolve local review' })
   await expect(resolve).toBeDisabled()
@@ -594,7 +608,8 @@ test('reload during an in-flight invoice preserves minimal evidence written befo
     await started.promise
     const record = await page.evaluate((key) => JSON.parse(globalThis.sessionStorage.getItem(key)), invoiceReviewKey)
     expect(record).toEqual({
-      version: 1, mode: 'invoice', startedAt: expect.any(Number), knownIds: [],
+      version: 2, mode: 'invoice', startedAt: expect.any(Number), knownIds: [],
+      issuanceKey: expect.stringMatching(/^[a-f0-9]{64}$/),
       body: { studentId, feeId, dueDate }, fee: { head: fee.head, amountPaise: fee.amountPaise },
     })
     expect(state.invoices).toHaveLength(0)
@@ -605,7 +620,7 @@ test('reload during an in-flight invoice preserves minimal evidence written befo
     release.resolve()
     await expect.poll(() => state.invoices.length).toBe(1)
     await page.getByRole('button', { name: 'Check invoice records' }).click()
-    await expect(page.getByText(/One new matching invoice was found/)).toBeVisible()
+    await expect(page.getByText(/server confirmed this invoice issuance/)).toBeVisible()
     expect(state.calls.filter(({ method }) => method === 'POST')).toHaveLength(1)
   } finally { release.resolve() }
 })

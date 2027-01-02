@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useSelector } from 'react-redux'
 import { EmptyState } from '../../../shared/components/common/EmptyState.jsx'
 import { ErrorState } from '../../../shared/components/common/ErrorState.jsx'
 import { LoadingState } from '../../../shared/components/common/LoadingState.jsx'
@@ -8,7 +9,7 @@ import { DataTable } from '../../../shared/components/ui/DataTable.jsx'
 import { Modal } from '../../../shared/components/ui/Modal.jsx'
 import { Pagination } from '../../../shared/components/ui/Pagination.jsx'
 import { Select } from '../../../shared/components/ui/Select.jsx'
-import { getChildInvoices } from '../api.js'
+import { getChildInvoicePage } from '../api.js'
 import { LinkedChildContext } from '../components/ChildContext.jsx'
 import InvoiceCheckout from '../components/InvoiceCheckout.jsx'
 import { unavailableCheckout } from '../checkoutData.js'
@@ -16,6 +17,7 @@ import LinkedChildren from '../components/LinkedChildren.jsx'
 import PaymentHistory, { PaymentTable } from '../components/PaymentHistory.jsx'
 import { formatInr, invoicePage } from '../financeData.js'
 import { useLinkedChildRead } from '../hooks/useLinkedChildRead.js'
+import { razorpayCheckout, razorpayTestEnabled } from '../razorpayCheckout.js'
 
 const defaultFilters = { status: 'all', visibility: 'all', sort: 'due-asc', page: 1 }
 const statuses = [
@@ -27,8 +29,8 @@ const visibilities = [
   { value: 'archived', label: 'Archived' },
 ]
 const sorts = [
-  { value: 'due-asc', label: 'Earliest due date' }, { value: 'due-desc', label: 'Latest due date' },
-  { value: 'amount-desc', label: 'Highest amount' },
+  { value: 'due-asc', label: 'Earliest due date' }, { value: 'newest', label: 'Newest invoice' },
+  { value: 'oldest', label: 'Oldest invoice' },
 ]
 const columns = [
   { key: 'head', header: 'Fee description', rowHeader: true },
@@ -62,7 +64,9 @@ function InvoiceCollection({ data, context, adapter, onPaid, reloadInvoices, fil
   const [refreshOnClose, setRefreshOnClose] = useState(false)
   const { invoices, totals } = data
   const selected = invoices.find((invoice) => invoice.id === openInvoice)
-  const { rows, pagination } = invoicePage(invoices, filters)
+  const { rows, pagination } = data.pagination
+    ? { rows: invoices, pagination: data.pagination }
+    : invoicePage(invoices, filters)
 
   function filter(field, value) {
     setFilters((previous) => ({ ...previous, [field]: value, page: 1 }))
@@ -78,7 +82,7 @@ function InvoiceCollection({ data, context, adapter, onPaid, reloadInvoices, fil
         <DashboardCard title="Active outstanding" value={formatInr(totals.activeOutstandingPaise)}
           description="Unpaid active invoices for this child. Archived invoices are excluded." />
       </div>
-      {invoices.length ? (
+      {(invoices.length || totals.totalPaise > 0) ? (
         <>
           <div className="grid gap-3 sm:grid-cols-3">
             <Select label="Payment status" value={filters.status} options={statuses}
@@ -110,10 +114,15 @@ function InvoiceCollection({ data, context, adapter, onPaid, reloadInvoices, fil
 }
 
 function ChildInvoices({ linked, adapter, onPaid }) {
-  const read = useLinkedChildRead(linked, getChildInvoices)
   const [filterState, setFilterState] = useState(null)
-  const revision = read.selectionRevision
+  const revision = useSelector((state) => state.child.selectionRevision)
   const filters = filterState?.revision === revision ? filterState.values : defaultFilters
+  const { page, sort, status, visibility } = filters
+  const load = useCallback((id, signal) => getChildInvoicePage(id, signal, {
+    page, limit: 10, sort: sort === 'due-asc' ? 'dueAsc' : sort, status: visibility,
+    ...(status !== 'all' && { paid: status === 'paid' }),
+  }), [page, sort, status, visibility])
+  const read = useLinkedChildRead(linked, load)
 
   function updateFilters(update) {
     setFilterState((previous) => ({ revision, values: update(previous?.revision === revision ? previous.values : defaultFilters) }))
@@ -137,7 +146,7 @@ function ChildInvoices({ linked, adapter, onPaid }) {
   )
 }
 
-export default function FeesPage({ checkoutAdapter = unavailableCheckout } = {}) {
+export default function FeesPage({ checkoutAdapter = razorpayTestEnabled ? razorpayCheckout : unavailableCheckout } = {}) {
   const [historyRevision, setHistoryRevision] = useState(0)
   return (
     <div className="min-w-0 space-y-8">
@@ -148,7 +157,7 @@ export default function FeesPage({ checkoutAdapter = unavailableCheckout } = {})
       <section aria-labelledby="payment-history" className="min-w-0 space-y-3 rounded-card border border-silver-linen p-4">
         <h2 id="payment-history" className="text-xl font-semibold">Your payment history</h2>
         <p className="text-accessible-muted">These payment records belong to your account.</p>
-        <PaymentHistory key={historyRevision}>{(rows) => <PaymentTable rows={rows} />}</PaymentHistory>
+        <PaymentHistory key={historyRevision}>{(page) => <PaymentTable {...page} />}</PaymentHistory>
       </section>
     </div>
   )
